@@ -1729,6 +1729,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
                 if capture_config is not None
                 else None
             )
+            monitor = getattr(self, "_instrument_monitor", None)
             service = BracketedAcquisitionService(
                 transport,
                 MotorVerticalController(self._client, self._axes["updown"]),
@@ -1741,7 +1742,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
                 clock=self._acquisition_clock,
                 cancel_check=self._halt_check,
                 motion_capture=motion_capture,
-                observation_sink=self._instrument_monitor.observation if self._instrument_monitor else None,
+                observation_sink=monitor.observation if monitor is not None else None,
             )
         except Exception as exc:
             self._acquisition_error = str(exc)

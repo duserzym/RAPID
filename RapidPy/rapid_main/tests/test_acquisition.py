@@ -55,6 +55,7 @@ def _build_service(
     vertical=None,
     turning=None,
     config_kwargs=None,
+    observation_sink=None,
 ):
     clock = FakeClock()
     kwargs = dict(transport_kwargs or {})
@@ -80,6 +81,7 @@ def _build_service(
         config=config,
         clock=clock,
         id_factory=lambda prefix: f"{prefix}-test",
+        observation_sink=observation_sink,
     )
     return service, transport, vertical, turning, clock
 
@@ -120,7 +122,10 @@ class BracketedCancellationTests(unittest.TestCase):
 
 class BracketedAcquisitionSequenceTests(unittest.TestCase):
     def test_executes_the_vb6_command_order(self) -> None:
-        service, transport, vertical, turning, clock = _build_service()
+        reported = []
+        service, transport, vertical, turning, clock = _build_service(
+            observation_sink=lambda observation, scale: reported.append((observation, scale)),
+        )
 
         acquisition = service.acquire(is_up=True)
 
@@ -147,6 +152,7 @@ class BracketedAcquisitionSequenceTests(unittest.TestCase):
         # Exactly six latch cycles: two zeros bracketing four orientations.
         self.assertEqual(transport.latch_count, 6)
         self.assertEqual(transport.reset_count, 1)
+        self.assertEqual(reported, [(observation, 1.0e-5) for observation in acquisition.block.observations])
 
     def test_zero_before_uses_the_arc_delay_not_the_settling_latch(self) -> None:
         service, transport, _vertical, _turning, clock = _build_service()

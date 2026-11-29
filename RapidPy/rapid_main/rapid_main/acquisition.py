@@ -754,7 +754,11 @@ class BracketedAcquisitionService:
         except ObservationIntegrityError as exc:
             raise TransportReadError(str(exc)) from exc
         if self._observation_sink is not None:
-            self._observation_sink(observation, cfg.range_factor)
+            try:
+                self._observation_sink(observation, cfg.range_factor)
+            except Exception:
+                # A display or logger failure must not interrupt acquisition.
+                pass
         return observation
 
 

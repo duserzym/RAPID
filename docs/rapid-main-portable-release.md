@@ -56,9 +56,12 @@ The preview and snapshot button become active on receipt of a usable frame.
 
 ## Operator workflow
 
-The instrument strip stays visible across workspaces. The 2D schematic follows
-workflow phases and positions reported by the motor encoders during active
-operations. A dash indicates an axis without an observed position. The SQUID
+The instrument strip stays visible across workspaces. Its cutaway labels the
+sample tray, turn motor, susceptibility coil, AF coils, and three-axis SQUID.
+The gold specimen follows the lift position through the bore. The drawing uses
+station landmarks and encoder readings on hardware, and animated practice
+motion in No-Communication mode. Vertical distances are schematic. A dash
+indicates a value without an encoder reading. The SQUID
 readout shows X, Y and Z DVM volts and instrument-axis moment in emu before
 holder and background correction. During acquisition the readout follows the
 instrument's existing latch cycles. A **Last reading** label means there has

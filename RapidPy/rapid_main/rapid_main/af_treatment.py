@@ -130,8 +130,12 @@ def plan_af_calibration_ramp(coil: str, drive_v: float, cfg: AfDemagConfig):
     if monitor_max > 10 or ramp_max > 10 or drive_v > ceiling:
         raise ValueError(f"Calibration drive must be at or below the station's {coil} limit of {ceiling:g} V.")
     frequency, slope_up, slope_down, hold_ms, rate = _ramp_dynamics(coil, drive_v, cfg)
+    hold_ms = min(250, hold_ms)
+    duration_s = drive_v / slope_up + hold_ms / 1000 + drive_v / slope_down + 2 / frequency
+    if duration_s >= 90 or duration_s * rate > 1_000_000:
+        raise ValueError("The AF sweep point exceeds the controller's capture time or sample capacity.")
     return AdwinRampRequest(slope_up, slope_down, monitor_max, frequency, drive_v, coil, ramp_mode=3,
-                            hold_ms=min(250, hold_ms), io_rate_hz=rate)
+                            hold_ms=hold_ms, io_rate_hz=rate)
 
 
 @dataclass(frozen=True)

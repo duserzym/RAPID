@@ -4,6 +4,8 @@ import csv
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+from unittest.mock import patch
 
 from PySide6 import QtWidgets
 
@@ -14,6 +16,78 @@ from rapidpy_common.hardware import MotorAxisConfig
 
 
 class InstrumentMonitorTests(unittest.TestCase):
+    def test_cutaway_uses_station_levels_and_animates_practice_motion(self):
+        from rapid_main.config import AppConfig
+        from rapid_main.panels.instrument_monitor import InstrumentSchematic
+
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        diagram = InstrumentSchematic()
+        config = AppConfig()
+        config.motion.sample_bottom = -5000
+        config.motion.sample_top = -2000
+        config.susceptibility.coil_position = -22700
+        config.af_demag.coil_position = -42500
+        config.motion.meas_pos = -97500
+        config.motor_station.lift_floor_counts = -148955
+        config.general.nocomm = False
+        diagram.show_state("measuring", "NRM", {"UpDown": config.motion.measurement_position()}, config)
+        levels = diagram._layout[3]
+        self.assertEqual(diagram._height(-42500, levels), diagram._AF)
+        self.assertEqual(diagram._height(config.motion.measurement_position(), levels), diagram._SQUID)
+        self.assertIsNone(diagram._preview)
+        self.assertIsNone(diagram._height(None, levels))
+
+        config.general.nocomm = True
+        with patch("rapid_main.panels.instrument_monitor.time.monotonic", side_effect=(1., 1.225, 1.8)):
+            diagram.show_state("measuring", "NRM", {}, config)
+            self.assertEqual(diagram._preview[0], diagram._TRAY)
+            diagram.show_state("measuring", "NRM", {}, config)
+            self.assertLess(diagram._TRAY, diagram._preview[0])
+            self.assertLess(diagram._preview[0], diagram._SQUID)
+            diagram.show_state("measuring", "NRM", {}, config)
+            self.assertEqual(diagram._preview[0], diagram._SQUID)
+            self.assertGreater(diagram._preview[1], 0)
+        self.assertIn("Simulation", diagram.accessibleDescription())
+        self.assertFalse(diagram.grab().isNull())
+        diagram.deleteLater()
+        app.processEvents()
+
+    def test_cutaway_uses_station_levels_and_animates_practice_motion(self):
+        from rapid_main.config import AppConfig
+        from rapid_main.panels.instrument_monitor import InstrumentSchematic
+
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        diagram = InstrumentSchematic()
+        config = AppConfig()
+        config.motion.sample_bottom = -5000
+        config.motion.sample_top = -2000
+        config.susceptibility.coil_position = -22700
+        config.af_demag.coil_position = -42500
+        config.motion.meas_pos = -97500
+        config.motor_station.lift_floor_counts = -148955
+        config.general.nocomm = False
+        diagram.show_state("measuring", "NRM", {"UpDown": config.motion.measurement_position()}, config)
+        levels = diagram._layout[3]
+        self.assertEqual(diagram._height(-42500, levels), diagram._AF)
+        self.assertEqual(diagram._height(config.motion.measurement_position(), levels), diagram._SQUID)
+        self.assertIsNone(diagram._preview)
+        self.assertIsNone(diagram._height(None, levels))
+
+        config.general.nocomm = True
+        with patch("rapid_main.panels.instrument_monitor.time.monotonic", side_effect=(1., 1.225, 1.8)):
+            diagram.show_state("measuring", "NRM", {}, config)
+            self.assertEqual(diagram._preview[0], diagram._TRAY)
+            diagram.show_state("measuring", "NRM", {}, config)
+            self.assertLess(diagram._TRAY, diagram._preview[0])
+            self.assertLess(diagram._preview[0], diagram._SQUID)
+            diagram.show_state("measuring", "NRM", {}, config)
+            self.assertEqual(diagram._preview[0], diagram._SQUID)
+            self.assertGreater(diagram._preview[1], 0)
+        self.assertIn("Simulation", diagram.accessibleDescription())
+        self.assertFalse(diagram.grab().isNull())
+        diagram.deleteLater()
+        app.processEvents()
+
     def test_records_axis_volts_and_calibrated_moment_without_replacing_existing_log(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "baseline.csv"
