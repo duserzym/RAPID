@@ -16,7 +16,7 @@ from rapidpy_common.hardware import HardwareError, convert_pos_to_angle
 from rapidpy_common.hardware_safety import HardwareSafetyError
 from rapidpy_common.motor_diagnostic_safety import verify_stopped_in_place
 
-from .af_treatment import plan_calibrated_af_ramp
+from .af_treatment import plan_af_calibration_ramp, plan_calibrated_af_ramp
 from .diagnostic_services import AfDemagBackendAdapter, DCMotorBackendAdapter
 from .transverse import TransverseSample, TransverseScanPlan, best_transverse_sample
 
@@ -33,6 +33,23 @@ class TransverseScanResult:
     best: TransverseSample
     record_id: str
     evidence_path: str
+
+
+@dataclass(frozen=True)
+class FieldCalibrationResult:
+    coil: str
+    points: tuple[tuple[float, float, float], ...]  # Drive V, monitor V, field mT.
+    record_id: str
+    evidence_path: str
+    simulated: bool
+
+
+def calibration_drive_points(coil, minimum_v, maximum_v, count):
+    if (coil not in {"axial", "transverse"} or not 3 <= count <= 12
+            or not all(math.isfinite(value) for value in (minimum_v, maximum_v))
+            or not 0 < minimum_v < maximum_v <= 10):
+        raise ValueError("Select a coil and 3–12 points within a positive, increasing drive range up to 10 V.")
+    return tuple(minimum_v + (maximum_v - minimum_v) * index / (count - 1) for index in range(count))
 
 
 @dataclass(frozen=True)
@@ -358,6 +375,71 @@ class NativeTransverseScan:
             meter.disconnect()
         return TransverseScanResult(plan, *result, record_id, path)
 
+    def calibrate(self, coil, minimum_v, maximum_v, count, meter_port, *, cancelled, progress):
+        drives = calibration_drive_points(coil, minimum_v, maximum_v, count)
+        for drive in drives:
+            plan_af_calibration_ramp(coil, drive, self.config.af_demag)
+        reserved = {*self.config.motor_station.ports.values(), self.config.squid.port,
+                    self.config.susceptibility.port, self.config.vacuum.port}
+        if not 1 <= meter_port <= 256 or f"COM{meter_port}" in {port.strip().upper() for port in reserved}:
+            raise ValueError("Select the 908A USB serial port, separate from the station's other ports.")
+        meter = self.meter_factory(port=meter_port, mode=1)
+
+        def run(observations, token):
+            del token
+            position = self._stationary(observations)
+            _check_cancel(cancelled)
+            meter.connect(timeout_s=5.)
+            meter.set_mode(1)
+            points = []
+            polarity = None
+            monitor_max = getattr(self.config.af_demag, f"{coil}_monitor_max_v")
+            field_max = getattr(self.config.af_demag, f"{coil}_max_mT")
+            for index, drive in enumerate(drives, 1):
+                _check_cancel(cancelled)
+                if self._stationary(observations) != position:
+                    raise HardwareError("The probe position changed. Remount the probe and start a new calibration.")
+                progress(f"Reading {index} of {count} · {drive:.3g} V")
+                meter.reset_peak()
+                self.wait(1., cancelled)
+                baseline = _read_peak(meter)
+                trial = {"drive_v": drive, "baseline": baseline}
+                observations.append(trial)
+                try:
+                    _check_cancel(cancelled)
+                    result = self.af.run_field_calibration_point(coil, drive, cancelled=cancelled)
+                    trial["adwin"] = asdict(result)
+                    self.wait(.5, cancelled)
+                    peak = _read_peak(meter)
+                    trial["peak"] = peak
+                finally:
+                    self._field_off(observations)
+                if any(peak[key] != baseline[key] for key in ("range_index", "units_index")):
+                    raise HardwareError("The 908A range or units changed during calibration.")
+                field = abs(peak["peak_mT"])
+                if field_max > 0 and field > field_max:
+                    raise HardwareError("Measured field exceeded the configured coil limit. Reduce the sweep drive range.")
+                monitor = result.monitor_peak_v
+                sign = math.copysign(1, peak["peak_mT"])
+                if (not 0 < monitor < monitor_max or field <= 5 * abs(baseline["peak_mT"])
+                        or not math.isclose(result.ramp_peak_v, drive, rel_tol=.08, abs_tol=.002)
+                        or (polarity is not None and polarity != sign)
+                        or (points and (monitor <= points[-1][1] or field <= points[-1][2]))):
+                    raise HardwareError("Calibration peak did not increase cleanly above baseline. Check probe alignment, cooling and meter range.")
+                polarity = sign
+                points.append((drive, monitor, field))
+            _check_cancel(cancelled)
+            return tuple(points)
+
+        try:
+            points, record_id, evidence_path = self._transaction(
+                {"action": "af_field_calibration", "coil": coil, "drive_voltages": drives,
+                 "meter_port": meter_port, "operator": self.config.general.operator}, run=run
+            )
+        finally:
+            meter.disconnect()
+        return FieldCalibrationResult(coil, points, record_id, evidence_path, False)
+
     def apply(self, result, *, cancelled, progress):
         target = result.best.actual_deg
 
@@ -385,6 +467,15 @@ class NativeTransverseScan:
 class SimulatedTransverseScan:
     def pending_recovery(self):
         return False
+
+    def calibrate(self, coil, minimum_v, maximum_v, count, meter_port, *, cancelled, progress):
+        points = []
+        for voltage in calibration_drive_points(coil, minimum_v, maximum_v, count):
+            _wait(.08, cancelled)
+            progress(f"Simulating point {len(points) + 1} of {count}")
+            monitor = voltage * (1.3 if coil == "axial" else .9)
+            points.append((voltage, monitor, monitor * (22 if coil == "axial" else 15)))
+        return FieldCalibrationResult(coil, tuple(points), "", "", True)
 
     def scan(self, plan, *, cancelled, progress, pause=None, sampled=None):
         low, high = plan.bounds

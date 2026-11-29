@@ -182,6 +182,7 @@ class MeasurementWorker(QtCore.QThread):
         checkpoint_profile: str = '',
         continue_from: str | None = None,
         track_manual: bool = False,
+        instrument_monitor=None,
     ) -> None:
         super().__init__(parent)
         self._specimen_provenance = deepcopy(dict(specimen_provenance)) if specimen_provenance is not None else None
@@ -191,6 +192,7 @@ class MeasurementWorker(QtCore.QThread):
         self._labels = list(labels)
         self._output_dir = Path(output_dir).resolve()
         self._backend = backend or NoCommBackend()
+        self._instrument_monitor = instrument_monitor
         self._pending_run_result = None
         sources: list[object] = [self._backend]
         for source in tuple(communication_sources or ()):
@@ -1012,7 +1014,10 @@ class MeasurementWorker(QtCore.QThread):
             self._emit_warning(
                 f"SQUID read quality at step {label}: {', '.join(quality_flags)}"
             )
-        return (float(sdx), float(sdy), float(sdz))
+        vector = (float(sdx), float(sdy), float(sdz))
+        if self._simulated and self._instrument_monitor is not None:
+            self._instrument_monitor.simulated_reading("Measurement", vector)
+        return vector
 
     def _read_squid_cycle(self, label: str) -> ReadingCycleStatistics:
         """Read and summarize the configured number of SQUID samples."""

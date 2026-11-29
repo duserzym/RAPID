@@ -385,6 +385,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
             "changer_y": MotorAxisConfig("ChangerY", 4, 4),
         }
         self._client = None
+        self._instrument_monitor = None
         self._motor_config = None
         try:
             self._motor_config = _build_motor_controller_config(config)
@@ -1740,6 +1741,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
                 clock=self._acquisition_clock,
                 cancel_check=self._halt_check,
                 motion_capture=motion_capture,
+                observation_sink=self._instrument_monitor.observation if self._instrument_monitor else None,
             )
         except Exception as exc:
             self._acquisition_error = str(exc)
@@ -1754,6 +1756,11 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         )
         self._bracketed_geometry_signature = signature
         self._acquisition_error = ""
+
+    def set_instrument_monitor(self, monitor):
+        self._instrument_monitor = monitor
+        if self._client is not None:
+            self._client.telemetry_position = monitor.position
 
     def _holder_positions(self):
         if self._measuring_holder:

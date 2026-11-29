@@ -377,6 +377,46 @@ def _check_sample_index_registry(window, root):
         first.deleteLater()
 
 
+def _check_instrument_monitor(window, app):
+    from PySide6 import QtCore
+    from rapid_main.dialogs.af_field_calibration import AfFieldCalibrationDialog
+    from rapid_main.transverse_scan import SimulatedTransverseScan
+
+    panel = window._instrument_panel
+    panel._record.click()
+    recording = panel._log
+    if recording is None:
+        return False
+    try:
+        window._observe_idle_squid()
+        reading, _ = window._instrument_monitor.snapshot()
+        if reading is None or not reading[1].simulated or not reading[1].volts or not reading[1].moment_emu:
+            return False
+    finally:
+        panel._record.click()
+        recording.thread.join(2.)
+    if recording.thread.is_alive() or recording.error or recording.count < 1:
+        return False
+
+    dialog = AfFieldCalibrationDialog(window, SimulatedTransverseScan(), simulated=True)
+    try:
+        dialog.coil.setCurrentIndex(1)
+        dialog.start.click()
+        timer = QtCore.QElapsedTimer()
+        timer.start()
+        while dialog.worker is not None and timer.elapsed() < 5000:
+            app.processEvents()
+            QtCore.QThread.msleep(10)
+        return (dialog.result is not None and dialog.result.simulated and dialog.result.coil == "transverse"
+                and dialog.table.rowCount() == 5 and not dialog.use.isEnabled())
+    finally:
+        if dialog.worker is not None:
+            dialog._stop()
+            dialog.worker.wait(1000)
+            app.processEvents()
+        dialog.deleteLater()
+
+
 def _check_settings_backup(window, app, root):
     from copy import deepcopy
     from rapid_main.config import read_config_backup, write_config_backup
@@ -434,6 +474,7 @@ def run_smoke_test() -> int:
             manual_interruption = _check_manual_interruption(root)
             sample_index_registry = _check_sample_index_registry(window, root)
             vrm_practice = _check_vrm_practice(app, root)
+            instrument_monitor = _check_instrument_monitor(window, app)
             panels, width, height = window._stack.count(), window.width(), window.height()
             settings_backup = _check_settings_backup(window, app, root)
             report = {
@@ -442,13 +483,15 @@ def run_smoke_test() -> int:
                 "ok": (window.config.general.nocomm and all(helpers.values()) and transverse_probe
                        and webcam_decode and measurement_archive and data_review_projection
                        and measurement_backup and sample_index_registry
-                       and vrm_practice and measurement_checkpoint and manual_interruption and settings_backup),
+                       and vrm_practice and measurement_checkpoint and manual_interruption and settings_backup
+                       and instrument_monitor),
                 "transverse_probe": transverse_probe,
                 "webcam_decode": webcam_decode,
                 "measurement_archive": measurement_archive,
                 "data_review_projection": data_review_projection,
                 "measurement_backup": measurement_backup,
                 "settings_backup": settings_backup,
+                "instrument_monitor": instrument_monitor,
                 "measurement_checkpoint": measurement_checkpoint,
                 "manual_interruption": manual_interruption,
                 "sample_index_registry": sample_index_registry,

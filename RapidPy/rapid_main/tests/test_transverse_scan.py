@@ -10,6 +10,7 @@ from PySide6 import QtCore, QtTest, QtWidgets
 
 from rapid_main.config import AppConfig
 from rapid_main.diagnostic_services import AfDemagBackendAdapter, DCMotorBackendAdapter
+from rapid_main.dialogs.af_field_calibration import AfFieldCalibrationDialog
 from rapid_main.panels.transverse_scan import TransverseScanDialog
 from rapid_main.transverse import plan_transverse_scan
 from rapid_main.transverse_scan import NativeTransverseScan, SimulatedTransverseScan, TransverseScanPause
@@ -86,6 +87,51 @@ class NativeTransverseScanTests(unittest.TestCase):
         self.station = NativeTransverseScan(self.config, self.motors, self.af,
                                             meter_factory=lambda **_: self.meter, wait=lambda *_: None)
         self.options = dict(cancelled=lambda: self.cancel, progress=lambda _: None)
+
+    def test_field_calibration_uses_both_coils_without_rotating_the_probe(self):
+        for coil in ("axial", "transverse"):
+            with self.subTest(coil=coil):
+                self.config.af_demag.axial_calibrated = False
+                self.config.af_demag.transverse_calibrated = False
+                readings = iter([0., -12., 0., -20., 0., -39.])
+                self.meter.read.side_effect = lambda **_: GaussmeterReading(
+                    next(readings), 0., 1, "G", "G", 1, "DC Peak", 3, None)
+
+                def ramp(request, *, should_cancel, capture_monitor_peak):
+                    self.assertTrue(capture_monitor_peak)
+                    self.assertIsNotNone(self.store.pending())
+                    self.assertEqual(request.active_coil, coil)
+                    self.assertEqual(request.ramp_mode, 3)
+                    self.assertFalse(should_cancel())
+                    voltage = request.ramp_peak_voltage
+                    self.events.append(("ramp", voltage))
+                    return AdwinRampResult(100, 100, 20, 35, voltage * 2, voltage, .1, .001, 10.)
+
+                self.af._controller.run_ramp.side_effect = ramp
+                result = self.station.calibrate(coil, .1, .3, 3, 14, **self.options)
+                self.assertEqual(result.coil, coil)
+                self.assertFalse(result.simulated)
+                self.assertAlmostEqual(result.points[-1][2], 3.9)
+                self.assertFalse(any(event[0] == "move" for event in self.events))
+                record = json.loads(Path(result.evidence_path).read_text())
+                self.assertTrue(record["safe_state_confirmed"])
+                self.assertEqual(record["operation"]["coil"], coil)
+                self.events.clear()
+
+    def test_calibration_refuses_excess_drive_and_nonincreasing_field(self):
+        with self.assertRaisesRegex(ValueError, "limit"):
+            self.station.calibrate("transverse", .1, 10., 3, 14, **self.options)
+        self.assertIsNone(self.store.pending())
+        self.assertFalse(self.events)
+        readings = iter([0., 20., 0., 17.])
+        self.meter.read.side_effect = lambda **_: GaussmeterReading(
+            next(readings), 0., 1, "G", "G", 1, "DC Peak", 3, None)
+        self.af._controller.run_ramp.side_effect = lambda request, **_: AdwinRampResult(
+            100, 100, 20, 35, request.ramp_peak_voltage * 2, request.ramp_peak_voltage, .1, .001, 10.)
+        with self.assertRaisesRegex(HardwareError, "increase cleanly"):
+            self.station.calibrate("axial", .1, .3, 3, 14, **self.options)
+        self.assertIsNone(self.store.pending())
+        self.assertEqual(self.events[-1][0], "field_off")
 
     def test_signed_peak_and_separate_bounded_apply(self):
         result = self.station.scan(self.plan, **self.options)
@@ -240,6 +286,20 @@ class NativeTransverseScanTests(unittest.TestCase):
 
 
 class TransverseDialogTests(unittest.TestCase):
+    def test_practice_calibration_cannot_apply_a_simulated_curve(self):
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        dialog = AfFieldCalibrationDialog(None, SimulatedTransverseScan(), simulated=True)
+        self.addCleanup(dialog.close)
+        dialog.start.click()
+        for _ in range(100):
+            if dialog.worker is None:
+                break
+            QtTest.QTest.qWait(15)
+        self.assertIsNone(dialog.worker)
+        self.assertEqual(dialog.table.rowCount(), 5)
+        self.assertFalse(dialog.use.isEnabled())
+        self.assertTrue(dialog.result.simulated)
+        app.processEvents()
     def test_simulated_scan_reports_signed_peak_and_applies_separately(self):
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         dialog = TransverseScanDialog(None, SimulatedTransverseScan(), lambda **_: None, simulated=True)

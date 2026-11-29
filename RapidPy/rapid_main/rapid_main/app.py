@@ -50,6 +50,8 @@ from .diagnostic_services import (
     require_vacuum_ready,
 )
 from .device_ownership import DeviceOwnershipError, DeviceOwnershipManager
+from .instrument_monitor import InstrumentMonitor
+from .panels.instrument_monitor import InstrumentMonitorPanel
 from rapidpy_common.notify import (
     CODE_GREEN,
     CODE_ORANGE,
@@ -505,6 +507,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._owned_dialogs: dict[str, QtWidgets.QWidget] = {}
         self._shutdown_cleanup_requested = False
         self._settings_to_restore: AppConfig | None = None
+        self._instrument_monitor = InstrumentMonitor()
+        self._idle_squid_thread = None
+        self._idle_squid_connection = None
         self._shutdown_retry_pending = False
         self._shutdown_requested_dialogs = set()
         self._shutdown_timer = QtCore.QTimer(self)
@@ -567,6 +572,10 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self._build_header()
         self._build_central()
+        self._idle_squid_timer = QtCore.QTimer(self)
+        self._idle_squid_timer.setInterval(1800)
+        self._idle_squid_timer.timeout.connect(self._observe_idle_squid)
+        self._idle_squid_timer.start()
         self._glass_elevation_timer = QtCore.QTimer(self)
         self._glass_elevation_timer.setSingleShot(True)
         self._glass_elevation_timer.timeout.connect(lambda: install_glass_elevation(self))
@@ -712,7 +721,7 @@ class MainWindow(QtWidgets.QMainWindow):
     # ── Central widget: sidebar + stacked panels ──────────────────────────────
     def _build_central(self) -> None:
         root = GlassBackdrop()
-        layout = QtWidgets.QHBoxLayout(root)
+        layout = QtWidgets.QVBoxLayout(root)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         self.setCentralWidget(root)
@@ -911,7 +920,11 @@ class MainWindow(QtWidgets.QMainWindow):
         splitter.setStretchFactor(1, 1)
         self._main_splitter = splitter
         self._main_splitter.splitterMoved.connect(self._on_splitter_moved)
-        layout.addWidget(splitter)
+        self._instrument_panel = InstrumentMonitorPanel(
+            self._instrument_monitor, lambda: self.config, lambda: (self._workflow_state, self._current_treatment), root
+        )
+        layout.addWidget(self._instrument_panel)
+        layout.addWidget(splitter, 1)
 
     def _current_screen(self) -> QtCore.QRect | None:
         return _screen_area_for_widget(self)
@@ -2556,6 +2569,7 @@ class MainWindow(QtWidgets.QMainWindow):
         dm.addAction("Thermal Routine Planning", self._launch_thermal_routine_planning)
         dm.addAction("908A &Gaussmeter", self._launch_gaussmeter)
         dm.addAction("Transverse Probe Scan", self._launch_transverse_scan)
+        dm.addAction("AF Field Calibration…", self._launch_af_field_calibration)
         dm.addAction("Susceptibility &Bridge", self._launch_susceptibility_bridge)
         dm.addSeparator()
         dm.addAction("&VRM Data Collection", self._launch_vrm)
@@ -2670,6 +2684,11 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # ── No-Comm toggle ────────────────────────────────────────────────────────
     def _operating_mode_change_blocker(self, on):
+        idle_read = getattr(self, '_idle_squid_thread', None)
+        if idle_read is not None and idle_read.is_alive():
+            return 'Wait for the current idle SQUID reading before changing settings.'
+        if getattr(self, "_idle_squid_connection", None) is not None:
+            return 'Wait for RAPID to release the idle SQUID connection before changing settings.'
         if self._shutdown_cleanup_requested or self._has_active_automation() or self._owned_dialog_leases or self._external_process_leases:
             return 'Close hardware diagnostics and finish active work before changing operator or operating mode.'
         from rapidpy_common.hardware_safety import HardwareSafetyStore, default_safety_path, HardwareSafetyError
@@ -2696,6 +2715,14 @@ class MainWindow(QtWidgets.QMainWindow):
             self.config,
             susceptibility_backend=self._susceptibility_backend,
         )
+        monitor = getattr(self, "_instrument_monitor", None)
+        if monitor is not None:
+            if monitor.recording is not None:
+                monitor.recording.stop()
+            monitor.reset(self.config.calibration)
+            attach = getattr(self._measurement_backend, "set_instrument_monitor", None)
+            if callable(attach):
+                attach(monitor)
         self.set_flow_state(self._workflow_state)
         mode = "No-Comm simulation" if on else "hardware"
         self.set_status(f"Operating mode changed to {mode}.")
@@ -2705,6 +2732,62 @@ class MainWindow(QtWidgets.QMainWindow):
                 action.setEnabled(bool(on))
         if hasattr(self, "_dashboard"):
             self._refresh_dashboard_diagnostics()
+
+    def _observe_idle_squid(self):
+        if self._shutdown_cleanup_requested or self._has_active_automation() or self._owned_dialog_leases:
+            return
+        if self._idle_squid_thread is not None and self._idle_squid_thread.is_alive():
+            return
+        monitor = self._instrument_monitor
+        pending = self._idle_squid_connection
+        if pending is not None:
+            self._release_idle_squid(*pending)
+            return
+        if self.config.general.nocomm:
+            if getattr(self._squid_backend, "simulated", False) is True:
+                monitor.simulated_reading("Idle SQUID", self._squid_backend.read_squid())
+            return
+        if not self._instrument_panel.idle_watch.isChecked():
+            return
+        try:
+            lease = self.acquire_device("squid", "idle_squid_readout", allow_reentrant=False)
+        except DeviceOwnershipError:
+            return
+        from threading import Thread
+        squid, calibration = self.config.squid, self.config.calibration
+
+        def sample():
+            backend = None
+            try:
+                backend = build_squid_backend(squid)
+                backend.connect_for_acquisition()
+                client = backend.raw_client
+                client.latch("A")
+                axes = tuple(client.read_axis(axis) for axis in "XYZ")
+                gains = (calibration.cal_x, calibration.cal_y, calibration.cal_z)
+                moment = tuple(axis.raw_value * gain * calibration.range_factor for axis, gain in zip(axes, gains))
+                monitor.publish("Idle SQUID", simulated=False, volts=tuple(axis.dvm for axis in axes),
+                                moment=moment if all(gains) and calibration.range_factor > 0 else None)
+                monitor.idle_error = ""
+            except Exception as exc:
+                monitor.idle_error = f"Idle SQUID unavailable · {exc}"
+            finally:
+                self._release_idle_squid(backend, lease)
+
+        self._idle_squid_thread = Thread(target=sample, name="rapid-idle-squid", daemon=True)
+        self._idle_squid_thread.start()
+
+    def _release_idle_squid(self, backend, lease):
+        try:
+            if backend is not None:
+                backend.disconnect()
+        except Exception as exc:
+            self._instrument_monitor.idle_error = f"SQUID connection could not close · {exc}"
+            self._idle_squid_connection = (backend, lease)
+            return False
+        self._idle_squid_connection = None
+        lease.release()
+        return True
 
     # ── Diagnostic launchers ───────────────────────────────────────────────────
     def _launch_dc_motors(self) -> None:
@@ -2919,6 +3002,57 @@ class MainWindow(QtWidgets.QMainWindow):
             return TransverseScanDialog(parent, station, acquire, simulated=simulated)
 
         self._run_owned_dialog("transverse_probe", HELPER, create, modal=False)
+
+    def _launch_af_field_calibration(self) -> None:
+        from .dialogs.af_field_calibration import AfFieldCalibrationDialog
+        from .transverse_scan import HELPER, NativeTransverseScan, SimulatedTransverseScan
+
+        if self._shutdown_cleanup_requested or self._has_active_automation():
+            self.set_status("Wait for the active workflow before calibrating an AF coil.")
+            return
+        simulated = self.config.general.nocomm
+        source_config = self.config
+        lease = None
+        try:
+            if simulated:
+                station = SimulatedTransverseScan()
+            else:
+                if not self.config.general.operator.strip():
+                    raise ValueError("Sign in before calibrating the live AF coil.")
+                station = NativeTransverseScan(self.config, self._dc_motor_backend, self._af_demag_backend)
+            resources = ("measurement", "changer", "af_demag", "gaussmeter")
+            if not simulated and station.pending_recovery():
+                lease = self._ownership.acquire_many(resources, HELPER, allow_reentrant=False)
+            else:
+                lease = self.acquire_devices(resources, HELPER, allow_reentrant=False)
+            dialog = AfFieldCalibrationDialog(self, station, simulated=simulated)
+            accepted = dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted
+            result = dialog.result
+            dialog.deleteLater()
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(self, "AF Field Calibration", str(exc))
+            return
+        finally:
+            if lease is not None:
+                lease.release()
+        if (not accepted or result is None or result.simulated or self.config is not source_config
+                or self.config.general.nocomm):
+            return
+        restored = deepcopy(source_config)
+        af = restored.af_demag
+        coil = result.coil
+        curve = [[monitor, field] for _, monitor, field in result.points]
+        existing_max = getattr(af, f"{coil}_max_mT")
+        field_max = min(curve[-1][1], existing_max) if existing_max > 0 else curve[-1][1]
+        if field_max <= curve[0][1]:
+            QtWidgets.QMessageBox.warning(self, "AF Field Calibration", "The measured curve has no usable range within the station field limit.")
+            return
+        setattr(af, f"{coil}_calibration", curve)
+        setattr(af, f"{coil}_min_mT", curve[0][1])
+        setattr(af, f"{coil}_max_mT", field_max)
+        setattr(af, f"{coil}_calibrated", True)
+        af.calibration_source = f"{af.calibration_source} · {coil} {result.record_id}"
+        self._restore_settings_and_close(restored)
 
     def _launch_vrm(self) -> None:
         reason = vrm_launch_block_reason(
@@ -3377,6 +3511,19 @@ class MainWindow(QtWidgets.QMainWindow):
             self._shutdown_cleanup_requested = True
 
         self._stop_companion_sharing()
+        idle = getattr(self, "_idle_squid_thread", None)
+        panel = getattr(self, "_instrument_panel", None)
+        if (idle is not None and idle.is_alive()) or (panel is not None and panel.stop_recording()):
+            event.ignore()
+            if not self._shutdown_retry_pending:
+                self._shutdown_retry_pending = True
+                self._shutdown_timer.start(100)
+            return
+        retained = getattr(self, "_idle_squid_connection", None)
+        if retained is not None and not self._release_idle_squid(*retained):
+            self._diagnostic_shutdown_blocked("The idle SQUID connection could not be released.")
+            event.ignore()
+            return
         for resource, dialog in list(self._owned_dialogs.items()):
             if resource not in self._shutdown_requested_dialogs:
                 self._shutdown_requested_dialogs.add(resource)

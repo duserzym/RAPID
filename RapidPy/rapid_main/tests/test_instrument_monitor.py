@@ -1,0 +1,79 @@
+"""The instrument view mirrors reads and logs them without opening a port."""
+
+import csv
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from PySide6 import QtWidgets
+
+from rapid_main.instrument_monitor import InstrumentMonitor
+from rapid_main.magnetometer import AxisObservation, SquidObservation
+from rapid_main.offline_profile import offline_profile
+from rapidpy_common.hardware import MotorAxisConfig
+
+
+class InstrumentMonitorTests(unittest.TestCase):
+    def test_records_axis_volts_and_calibrated_moment_without_replacing_existing_log(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "baseline.csv"
+            monitor = InstrumentMonitor()
+            recording = monitor.record(path)
+            observation = SquidObservation("zero-before", 0, (
+                AxisObservation("X", 2, .2, calibration=2.),
+                AxisObservation("Y", -1, .4, calibration=-3.),
+                AxisObservation("Z", 0, -.1, calibration=4.),
+            ), completed_iso="2026-11-28T00:00:00+00:00")
+            monitor.position(MotorAxisConfig("UpDown", 3, 3), 0., -235)
+            monitor.observation(observation, .01)
+            monitor.publish("measurement", simulated=False, moment=(1., 2., 3.))
+            recording.stop()
+            recording.thread.join(3)
+            self.assertFalse(recording.thread.is_alive())
+            self.assertFalse(recording.error)
+            self.assertEqual(monitor.snapshot()[1], {"UpDown": -235})
+            with path.open(newline="", encoding="utf-8") as stream:
+                zero, measurement = tuple(csv.DictReader(stream))
+            self.assertEqual(zero["source"], "zero-before")
+            self.assertEqual(float(zero["x_dvm_v"]), .2)
+            self.assertAlmostEqual(float(zero["x_emu"]), -.044)
+            self.assertEqual(measurement["z_dvm_v"], "")
+            before = path.read_bytes()
+            duplicate = monitor.record(path)
+            duplicate.stop()
+            duplicate.thread.join(3)
+            self.assertTrue(duplicate.error)
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_main_window_readout_and_one_click_practice_logging(self):
+        from rapid_main.app import MainWindow
+
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        with TemporaryDirectory() as directory, offline_profile(Path(directory)):
+            window = MainWindow()
+            window._set_show_startup_guide(False)
+            window.show()
+            try:
+                panel = window._instrument_panel
+                panel._record.click()
+                recording = panel._log
+                window._observe_idle_squid()
+                _, sample = window._instrument_monitor.snapshot()[0]
+                self.assertTrue(sample.simulated)
+                self.assertIsNotNone(sample.volts)
+                self.assertIsNotNone(sample.moment_emu)
+                window.set_flow_state("treating")
+                panel.refresh()
+                self.assertIn("Moment emu", panel._values.text())
+                self.assertEqual(panel._diagram._layout[0], "treating")
+                self.assertTrue(panel.isVisible())
+                panel._record.click()
+                recording.thread.join(3)
+                self.assertFalse(recording.error)
+                self.assertEqual(recording.count, 1)
+                self.assertEqual(recording.path.parent.name, "SIMULATED")
+            finally:
+                window._shutdown_cleanup_requested = True
+                window.close()
+                window.deleteLater()
+                app.processEvents()

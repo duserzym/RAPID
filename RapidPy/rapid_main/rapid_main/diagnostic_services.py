@@ -1019,6 +1019,21 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
     def set_halt_check(self, check) -> None:
         self._halt_check = check
 
+    def run_field_calibration_point(self, coil, drive_v, *, cancelled):
+        if self._controller is None:
+            raise HardwareError("AF ADwin backend is not connected.")
+        from .af_treatment import plan_af_calibration_ramp
+
+        request = plan_af_calibration_ramp(coil, drive_v, self._cfg)
+        self._communication_logger.sent(_adwin_ramp_request_payload(request), detail=f"AF calibration · {coil}")
+        try:
+            result = self._controller.run_ramp(request, should_cancel=cancelled, capture_monitor_peak=True)
+            self._communication_logger.received(_adwin_ramp_result_payload(result), detail=f"AF calibration · {coil}")
+        except Exception as exc:
+            self._communication_logger.error(f"AF calibration failed: {exc}")
+            raise
+        return result
+
     def recover_field(self) -> str:
         if self._controller is None:
             raise HardwareError("AF ADwin backend is not connected.")

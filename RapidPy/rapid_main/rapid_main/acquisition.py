@@ -340,6 +340,7 @@ class BracketedAcquisitionService:
         id_factory: Callable[[str], str] | None = None,
         cancel_check: Callable[[], bool] | None = None,
         motion_capture: Any | None = None,
+        observation_sink: Callable[[SquidObservation, float], None] | None = None,
     ) -> None:
         self._transport = transport
         self._vertical = vertical
@@ -349,6 +350,7 @@ class BracketedAcquisitionService:
         self._make_id = id_factory or _default_id_factory()
         self._cancel_check = cancel_check
         self._motion_capture = motion_capture
+        self._observation_sink = observation_sink
         self._capturing = False
 
     def set_cancel_check(self, check):
@@ -751,6 +753,8 @@ class BracketedAcquisitionService:
             observation.validate(max_age_s=cfg.max_observation_age_s)
         except ObservationIntegrityError as exc:
             raise TransportReadError(str(exc)) from exc
+        if self._observation_sink is not None:
+            self._observation_sink(observation, cfg.range_factor)
         return observation
 
 

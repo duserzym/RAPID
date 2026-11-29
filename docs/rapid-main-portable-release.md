@@ -56,6 +56,30 @@ The preview and snapshot button become active on receipt of a usable frame.
 
 ## Operator workflow
 
+The instrument strip stays visible across workspaces. The 2D schematic follows
+workflow phases and positions reported by the motor encoders during active
+operations. A dash indicates an axis without an observed position. The SQUID
+readout shows X, Y and Z DVM volts and instrument-axis moment in emu before
+holder and background correction. During acquisition the readout follows the
+instrument's existing latch cycles. A **Last reading** label means there has
+been no recent sample.
+
+**Watch idle** requests occasional readings on the live SQUID when its port is
+free. No-Communication mode supplies synthetic readings automatically. Click
+**Log baseline** to start a timestamped CSV under **Settings → Data folder →
+SQUID baseline**. Click **Stop logging** to finish the file. The log keeps the
+sample source, time, mode, volts, and moment. Logging observes the signal
+without changing the baseline used for specimen measurements.
+
+**Diagnostics → AF Field Calibration** measures separate curves for the axial
+(Z) and transverse coils. Mount and align the 908A probe at the AF coil center,
+select its USB serial port and a fixed meter range, and enter the cleared
+drive interval. RAPID sweeps the selected interval, verifies outputs off
+between points, and records the voltage and signed peak evidence. Review the
+table before choosing **Use curve and close RAPID**. Reopen RAPID to use the
+accepted curve. Practice sweeps cannot become live calibrations. Live use
+requires the station's AF wiring, motor configuration, and coil limits.
+
 1. Open Settings. Select No-Communication for practice and set the data folder.
    For supervised hardware testing, import the station INI and review ports,
    geometry, motion positions, enable flags, and calibration.

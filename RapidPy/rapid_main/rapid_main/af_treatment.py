@@ -85,6 +85,12 @@ def plan_calibrated_af_ramp(label: str, field_mT: float, coil: str, cfg: AfDemag
         raise ValueError("AF calibration exceeds ADwin monitor/ramp voltage limits.")
     # The /2 transverse factor is explicitly present in UpdateFields.
     ramp = monitor / monitor_max * ramp_max / (2 if coil == "transverse" else 1)
+    frequency, slope_up, slope_down, hold_ms, rate = _ramp_dynamics(coil, ramp, cfg)
+    return CalibratedAfRamp(label, coil, requested, monitor, ramp, frequency, slope_up, slope_down,
+                            hold_ms, rate, cfg.calibration_source)
+
+
+def _ramp_dynamics(coil, ramp, cfg):
     frequency = _positive(f"{coil} resonance frequency", getattr(cfg, f"{coil}_frequency_hz"))
     rate = _positive("IO rate", cfg.io_rate_hz)
     if rate > 50000:
@@ -103,9 +109,29 @@ def plan_calibrated_af_ramp(label: str, field_mT: float, coil: str, cfg: AfDemag
         raise ValueError("AF ramp-down period bounds are reversed.")
     periods = min(max_periods, max(min_periods, round(_positive("ramp-down periods per volt", cfg.ramp_down_periods_per_v) * ramp)))
     hold_ms = max(100, int(_positive("peak hold periods", cfg.hold_peak_periods) / frequency * 1000))
-    return CalibratedAfRamp(label, coil, requested, monitor, ramp, frequency,
-                            ramp / (up_duration_ms / 1000), ramp / (periods / frequency),
-                            hold_ms, rate, cfg.calibration_source)
+    return frequency, ramp / (up_duration_ms / 1000), ramp / (periods / frequency), hold_ms, rate
+
+
+def plan_af_calibration_ramp(coil: str, drive_v: float, cfg: AfDemagConfig):
+    """Plan a limited fixed-output trial independently of the current field curve."""
+    from rapidpy_common.adwin_af import AdwinRampRequest
+
+    if coil not in {"axial", "transverse"} or not cfg.enabled or cfg.system.upper() != "ADWIN":
+        raise ValueError("Choose an enabled axial or transverse ADwin AF coil.")
+    if not cfg.calibration_source.strip():
+        raise ValueError("Import the station's AF wiring, voltage limits, and timing before calibration.")
+    bits = (cfg.axial_relay_bit, cfg.transverse_relay_bit)
+    if any(type(bit) is not int or not 0 <= bit <= 5 for bit in bits) or bits[0] == bits[1]:
+        raise ValueError("AF coil relay bits must be distinct ADwin-light-16 outputs in 0..5.")
+    monitor_max = _positive(f"{coil} monitor limit", getattr(cfg, f"{coil}_monitor_max_v"))
+    ramp_max = _positive(f"{coil} ramp limit", getattr(cfg, f"{coil}_ramp_max_v"))
+    drive_v = _positive("calibration drive", drive_v)
+    ceiling = ramp_max / (2 if coil == "transverse" else 1)
+    if monitor_max > 10 or ramp_max > 10 or drive_v > ceiling:
+        raise ValueError(f"Calibration drive must be at or below the station's {coil} limit of {ceiling:g} V.")
+    frequency, slope_up, slope_down, hold_ms, rate = _ramp_dynamics(coil, drive_v, cfg)
+    return AdwinRampRequest(slope_up, slope_down, monitor_max, frequency, drive_v, coil, ramp_mode=3,
+                            hold_ms=min(250, hold_ms), io_rate_hz=rate)
 
 
 @dataclass(frozen=True)

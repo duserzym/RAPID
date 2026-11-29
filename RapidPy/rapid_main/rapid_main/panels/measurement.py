@@ -847,6 +847,7 @@ class MeasurementPanel(QtWidgets.QWidget):
                 checkpoint_profile=checkpoint_profile,
                 track_manual=cfg is not None and not queue_run and meta.name != 'UNKNOWN',
                 continue_from=saved if continue_saved else None,
+                instrument_monitor=getattr(mw, "_instrument_monitor", None),
                 parent=self,
             )
         except (OSError, ValueError) as exc:
