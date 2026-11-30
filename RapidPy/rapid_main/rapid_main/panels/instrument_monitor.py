@@ -8,6 +8,108 @@ from uuid import uuid4
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from rapidpy_common.sample_tray import (
+    TRAY_CENTER_DROP_HOLE, TRAY_GRID_COLS, TRAY_GRID_ROWS, tray_logical_position,
+)
+
+
+class SourceCup(QtWidgets.QWidget):
+    """A fixed top view of the specimen's original cup, independent of stage travel."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setGeometry(207, 24, 79, 81)
+        self.setAccessibleName("Source cup")
+        self._centers = {}
+        for hole in range(1, TRAY_GRID_COLS * TRAY_GRID_ROWS + 1):
+            x, y = tray_logical_position(hole)
+            self._centers[hole] = QtCore.QPointF(7 + 6.1 * x, 21 + 6.2 * y)
+        self._cups = QtGui.QPolygonF(list(self._centers.values()))
+        self._state = None
+        self._frame = 10
+        self._pulse = QtCore.QElapsedTimer()
+
+    def show_state(self, cup, phase, station):
+        xy = station.use_xy_table is not False
+        drop = station.hole_slot or TRAY_CENTER_DROP_HOLE
+        state = (cup, phase if cup else "", xy, drop, station.controller.get("slot_max"))
+        if state != self._state:
+            previous = self._state
+            self._state = state
+            if cup and (previous is None or previous[0] != cup
+                        or phase == "measuring" and previous[1] != phase):
+                self._pulse.start()
+            if cup:
+                number, specimen = cup
+                description = f"Cup {number} · {specimen} · {phase.replace('_', ' ').capitalize()}"
+            else:
+                self._pulse.invalidate()
+                description = "No active queue cup"
+            self.setAccessibleDescription(description)
+            self.setToolTip(description)
+            self.update()
+        frame = min(10, self._pulse.elapsed() // 75) if self._pulse.isValid() else 10
+        if frame != self._frame:
+            self._frame = frame
+            self.update()
+
+    def paintEvent(self, event):
+        if self._state is None:
+            return
+        cup, _, xy, drop, chain_slots = self._state
+        number = cup[0] if cup else None
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        color = QtGui.QColor
+        p.setPen(color("#496578"))
+        p.setBrush(color("#1f374a"))
+        p.drawRoundedRect(0, 0, 77, 79, 5, 5)
+        font = p.font()
+        font.setPixelSize(11)
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(color("#ffe2a2" if cup else "#abc2d3"))
+        p.drawText(QtCore.QRect(0, 2, 78, 16), QtCore.Qt.AlignmentFlag.AlignCenter,
+                   f"Cup {number}" if cup else "Cup —")
+        selected = None
+        if xy:
+            cup_pen = QtGui.QPen(color("#90aabc"), 2.8)
+            cup_pen.setCapStyle(QtCore.Qt.PenCapStyle.RoundCap)
+            p.setPen(cup_pen)
+            p.drawPoints(self._cups)
+            if drop in self._centers:
+                p.setPen(color("#6d899b"))
+                p.setBrush(color("#152935"))
+                p.drawEllipse(self._centers[drop], 2.2, 2.2)
+            selected = self._centers.get(number)
+        else:
+            p.setPen(color("#718d9f"))
+            p.drawLine(11, 47, 67, 47)
+            p.setBrush(color("#293f50"))
+            for x in (11, 25, 39, 53, 67):
+                p.drawEllipse(QtCore.QPointF(x, 47), 4, 4)
+            if number is not None:
+                selected = QtCore.QPointF(39, 47)
+                if chain_slots and 1 <= number <= chain_slots:
+                    font.setPixelSize(9)
+                    font.setBold(False)
+                    p.setFont(font)
+                    p.setPen(color("#abc2d3"))
+                    for x, neighbor in ((25, number - 2), (53, number)):
+                        p.drawText(QtCore.QRect(x - 14, 54, 28, 13), QtCore.Qt.AlignmentFlag.AlignCenter,
+                                   str(int(neighbor % chain_slots + 1)))
+        if selected is not None:
+            p.setPen(color("#fff0c8"))
+            p.setBrush(color("#ffc56d"))
+            p.drawEllipse(selected, 2.4, 2.4)
+            if self._frame < 10:
+                halo = color("#ffd084")
+                halo.setAlpha(180 - 15 * self._frame)
+                p.setPen(halo)
+                p.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+                radius = 3.3 + .38 * self._frame
+                p.drawEllipse(selected, radius, radius)
+
 
 class InstrumentSchematic(QtWidgets.QWidget):
     _TRAY, _SUSCEPTIBILITY, _AF, _SQUID, _FLOOR = 46, 64, 80, 98, 106
@@ -17,7 +119,8 @@ class InstrumentSchematic(QtWidgets.QWidget):
         self.setFixedSize(294, 112)
         self.setAccessibleName("Instrument schematic")
         self.setToolTip("Instrument cutaway · XY sample tray, rotating sample rod, susceptibility coil, "
-                        "AF coils and three-axis SQUID. Vertical distances are schematic.")
+                        "AF coils and three-axis SQUID. The gold marker is the specimen. Vertical distances are schematic.")
+        self.source_cup = SourceCup(self)
         self._layout = None
         self._preview = None
         self._animation = (time.monotonic(), self._TRAY, self._TRAY)
@@ -124,6 +227,8 @@ class InstrumentSchematic(QtWidgets.QWidget):
             p.drawText(282 - p.fontMetrics().horizontalAdvance(step), 17, step)
 
         # Cutaway bore, with windings outside the sample rod's travel path.
+        p.save()
+        p.translate(-16, 0)
         p.setPen(color("#627a8e"))
         p.setBrush(color("#20384a"))
         p.drawRoundedRect(60, 28, 15, 79, 4, 4)
@@ -190,24 +295,26 @@ class InstrumentSchematic(QtWidgets.QWidget):
         if angle is not None:
             radians = math.radians(angle)
             p.drawLine(QtCore.QPointF(67.5, 30), QtCore.QPointF(67.5 + 4 * math.sin(radians), 30 - 4 * math.cos(radians)))
+        p.restore()
 
-        for y, name, ink in ((30, "Turn motor", light), (self._TRAY, "XY sample tray" if xy else "Sample carousel", light),
+        turn_label = f"Turn motor {angle:.0f}°" if angle is not None else "Turn motor"
+        for y, name, ink in ((30, turn_label, light), (self._TRAY, "XY sample tray" if xy else "Sample carousel", light),
                              (self._SUSCEPTIBILITY, "Susceptibility coil", susc), (self._AF, "AF coils", af),
                              (self._SQUID, "SQUID X / Y / Z", squid)):
             p.setPen(ink)
-            p.drawText(117, y + 4, name)
+            p.drawText(104, y + 4, name)
+        font.setPixelSize(10)
+        p.setFont(font)
         p.setPen(muted)
-        p.drawText(216, 34, f"Turn {angle:.0f}°" if angle is not None else "Turn —")
-        p.drawText(216, 85, f"Lift {lift:,}" if lift is not None else "Lift —")
-        if sample_y is not None:
-            p.setPen(color("#f4d38c"))
-            p.drawText(216, 66, "■ Specimen")
+        lift_label = f"Lift {lift:,}" if lift is not None else "Lift —"
+        p.drawText(145, 84, p.fontMetrics().elidedText(lift_label, QtCore.Qt.TextElideMode.ElideRight, 58))
 
 
 class InstrumentMonitorPanel(QtWidgets.QFrame):
-    def __init__(self, monitor, config, workflow, parent=None):
+    def __init__(self, monitor, config, workflow, source_cup, parent=None):
         super().__init__(parent)
         self._monitor, self._config, self._workflow = monitor, config, workflow
+        self._source_cup = source_cup
         self._last = None
         self._log = None
         layout = QtWidgets.QHBoxLayout(self)
@@ -229,6 +336,7 @@ class InstrumentMonitorPanel(QtWidgets.QFrame):
         self._values = QtWidgets.QLabel()
         self._values.setAccessibleName("SQUID X Y Z readings in DVM volts and magnetic moment in emu")
         self._values.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._values.setWordWrap(True)
         readout.addWidget(self._values)
         self._status = QtWidgets.QLabel()
         self._status.setTextFormat(QtCore.Qt.TextFormat.PlainText)
@@ -250,6 +358,7 @@ class InstrumentMonitorPanel(QtWidgets.QFrame):
         phase, label = self._workflow()
         reading, positions = self._monitor.snapshot()
         self._diagram.show_state(phase, label, positions, cfg)
+        self._diagram.source_cup.show_state(self._source_cup(), phase, cfg.motor_station)
         stale = reading is not None and time.monotonic() - reading[0] > 3
         state = (reading, stale)
         if state != self._last:
@@ -284,7 +393,7 @@ class InstrumentMonitorPanel(QtWidgets.QFrame):
 
     @staticmethod
     def _format(values):
-        return "   ".join(f"{axis} {value:+.4g}" for axis, value in zip("XYZ", values)) if values else "X —   Y —   Z —"
+        return "   ".join(f"{axis}\u00a0{value:+.4g}" for axis, value in zip("XYZ", values)) if values else "X —   Y —   Z —"
 
     def _toggle_recording(self):
         if self._log is not None:

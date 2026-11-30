@@ -61,7 +61,10 @@ sample tray, turn motor, susceptibility coil, AF coils, and three-axis SQUID.
 The gold specimen follows the lift position through the bore. The drawing uses
 station landmarks and encoder readings on hardware, and animated practice
 motion in No-Communication mode. Vertical distances are schematic. A dash
-indicates a value without an encoder reading. The SQUID
+indicates a value without an encoder reading. The **Source cup** inset pulses
+at the active specimen's original queue position and keeps that cup highlighted
+while the specimen is in the bore. Manual and holder measurements have no source
+cup indicator. The SQUID
 readout shows X, Y and Z DVM volts and instrument-axis moment in emu before
 holder and background correction. During acquisition the readout follows the
 instrument's existing latch cycles. A **Last reading** label means there has

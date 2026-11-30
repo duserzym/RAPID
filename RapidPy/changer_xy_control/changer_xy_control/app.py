@@ -47,6 +47,9 @@ from rapidpy_common.glass import (  # noqa: E402
     fit_workspace_window,
     install_glass_shell,
 )
+from rapidpy_common.sample_tray import (  # noqa: E402
+    TRAY_CENTER_DROP_HOLE, TRAY_GRID_COLS, TRAY_GRID_ROWS, TRAY_ROW_OFFSET, TRAY_ROW_STEP, tray_logical_position,
+)
 from rapidpy_common.ui import (  # noqa: E402
     apply_window_bounds_guard,
     set_app_icon,
@@ -55,11 +58,6 @@ from rapidpy_common.ui import (  # noqa: E402
 
 CONFIG_PATH = Path.home() / ".rapidpy_changer_xy_control.json"
 DEFAULT_SETTINGS_PATH = Path(__file__).resolve().parents[3] / "VB6" / "settings" / "Paleomag_v3.INI"
-TRAY_GRID_COLS = 10
-TRAY_GRID_ROWS = 10
-TRAY_CENTER_DROP_HOLE = 46
-TRAY_ROW_OFFSET = 0.5
-TRAY_ROW_STEP = 0.88
 TRAY_CUP_DIAMETER_IN = 1.0
 TRAY_CUP_PITCH_IN = 1.32
 TRAY_CENTER_DROP_DIAMETER_IN = 1.12
@@ -67,14 +65,7 @@ MOTION_DEFAULTS = MotorControllerConfig()
 
 
 def tray_logical_hole_positions(slot_min: int, slot_max: int) -> dict[int, QtCore.QPointF]:
-    positions: dict[int, QtCore.QPointF] = {}
-    for hole in range(slot_min, slot_max + 1):
-        row = (hole - 1) // TRAY_GRID_COLS
-        col = (hole - 1) % TRAY_GRID_COLS
-        x = col + 0.5 + (TRAY_ROW_OFFSET if row % 2 else 0.0)
-        y = row * TRAY_ROW_STEP + 0.5
-        positions[hole] = QtCore.QPointF(x, y)
-    return positions
+    return {hole: QtCore.QPointF(*tray_logical_position(hole)) for hole in range(slot_min, slot_max + 1)}
 
 
 def tray_logical_bounds(slot_min: int, slot_max: int) -> tuple[float, float, float, float]:

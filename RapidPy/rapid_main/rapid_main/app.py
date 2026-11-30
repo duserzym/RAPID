@@ -921,7 +921,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._main_splitter = splitter
         self._main_splitter.splitterMoved.connect(self._on_splitter_moved)
         self._instrument_panel = InstrumentMonitorPanel(
-            self._instrument_monitor, lambda: self.config, lambda: (self._workflow_state, self._current_treatment), root
+            self._instrument_monitor, lambda: self.config, lambda: (self._workflow_state, self._current_treatment),
+            self._active_measurement_cup, root,
         )
         layout.addWidget(self._instrument_panel)
         layout.addWidget(splitter, 1)
@@ -1789,6 +1790,12 @@ class MainWindow(QtWidgets.QMainWindow):
             self._run_measure_command()
         else:
             self._run_automation_command(self._queue_current_command)
+
+    def _active_measurement_cup(self) -> tuple[int, str] | None:
+        command = self._queue_current_command
+        if self._queue_active and command is not None and command.command_type == 'Meas' and command.hole > 0:
+            return command.hole, command.sample_name
+        return None
 
     def queue_measurement_labels(self, sample_name: str) -> list[str]:
         """Resolve the original compiled per-file sequence for this handoff."""
