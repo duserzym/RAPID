@@ -112,7 +112,7 @@ class CompanionPairingDialog(QtWidgets.QDialog):
         self.code.setStyleSheet("background: white; color: #1d1d1f; border-radius: 14px; padding: 12px;")
         outer.addWidget(self.code, 0, QtCore.Qt.AlignmentFlag.AlignHCenter)
 
-        self.control = QtWidgets.QCheckBox("Allow remote workflow control (pause, resume, halt)")
+        self.control = QtWidgets.QCheckBox("Allow remote workflow control and baseline logging")
         self.control.setChecked(self._control_action.isChecked())
         self.control.toggled.connect(self._control_action.setChecked)
         self._control_action.toggled.connect(self._sync_control)
@@ -139,7 +139,7 @@ class CompanionPairingDialog(QtWidgets.QDialog):
     def _copy_key(self) -> None:
         QtGui.QGuiApplication.clipboard().setText(self._bridge.token)
         self.copy_key.setText("Copied")
-        QtCore.QTimer.singleShot(1500, lambda: self.copy_key.setText("Copy Key"))
+        QtCore.QTimer.singleShot(1500, self.copy_key, lambda: self.copy_key.setText("Copy Key"))
 
     def _endpoint(self) -> str | None:
         try:

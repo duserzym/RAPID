@@ -99,7 +99,7 @@ class CompanionBridge(QtCore.QObject):
         self._server.setMaxPendingConnections(_MAX_CLIENTS)
         self._server.newConnection.connect(self._accept)
         self._timer = QtCore.QTimer(self)
-        self._timer.setInterval(1000)
+        self._timer.setInterval(250)
         self._timer.timeout.connect(self.publish)
 
     def start(self, port: int = PORT) -> None:
@@ -145,7 +145,7 @@ class CompanionBridge(QtCore.QObject):
     def _snapshot(self) -> dict:
         run_epoch, state = self._read_state()
         context = {
-            key: value for key, value in state.items() if key not in ("elapsed", "diagnostics")
+            key: value for key, value in state.items() if key not in ("elapsed", "diagnostics", "instrument")
         }
         context["control_enabled"] = self.control_enabled
         if self._command_context != (run_epoch, context):
@@ -216,7 +216,7 @@ class CompanionBridge(QtCore.QObject):
             try:
                 self._dispatch(action)
                 accepted = True
-                detail = f"{action.capitalize()} requested."
+                detail = f"{action.replace('_', ' ').capitalize()} requested."
             except Exception:
                 _log.exception("RAPID mobile workflow request failed")
                 detail = "Workflow request failed. Check the desktop before trying again."

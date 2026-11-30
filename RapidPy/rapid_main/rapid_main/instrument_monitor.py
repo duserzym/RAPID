@@ -43,6 +43,10 @@ class BaselineLog:
     def stop(self):
         self._stop.set()
 
+    @property
+    def stopping(self):
+        return self._stop.is_set()
+
     def _write(self):
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)

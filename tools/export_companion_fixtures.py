@@ -27,10 +27,12 @@ from rapid_main.companion import PATH, CompanionBridge, pairing_link  # noqa: E4
 class _Station:
     def __init__(self) -> None:
         self.phase = "measuring"
+        self.telemetry = False
+        self.logging = False
 
     def read(self):
         allowed = {"measuring": ["pause", "halt"], "paused": ["resume", "halt"]}
-        return 1, {
+        state = {
             "station": "IRM RAPID",
             "mode": "hardware",
             "phase": self.phase,
@@ -46,8 +48,29 @@ class _Station:
                 {"name": "DC Motors", "state": "disconnected"},
             ],
         }
+        if self.telemetry:
+            state["allowed_commands"] = [*state["allowed_commands"], "stop_baseline" if self.logging else "start_baseline"]
+            state["source_cup"] = {"number": 12, "specimen": "BC-12A"}
+            state["instrument"] = {
+                "motion": {"lift_fraction": 0.88, "turn_degrees": 90., "tray_mode": "xy", "tray_xy": [0.2, -0.3],
+                           "clearance_slot": 46},
+                "squid": {"timestamp": "2026-11-30T12:00:00+00:00", "source": "measurement", "simulated": False,
+                          "volts": [0.1, -0.2, 0.3], "moment_emu": [1e-6, -2e-6, 3e-6], "stale": False},
+                "baseline": {"state": "recording" if self.logging else "idle", "samples": 0},
+                "af_calibration": None,
+            }
+            if self.phase == "idle":
+                state["source_cup"] = None
+                state["allowed_commands"] = []
+                state["instrument"]["af_calibration"] = {"coil": "transverse", "state": "review", "simulated": False,
+                                                         "point": 3, "total": 3,
+                                                         "points": [[0.1, 0.2, 2.], [0.2, 0.4, 4.], [0.3, 0.6, 6.]]}
+        return 1, state
 
     def dispatch(self, action: str) -> None:
+        if action in ("start_baseline", "stop_baseline"):
+            self.logging = action == "start_baseline"
+            return
         self.phase = {"pause": "paused", "resume": "measuring", "halt": "returning"}[action]
 
 
@@ -95,6 +118,18 @@ def record(output: Path) -> list[Path]:
 
     cases["ack-accepted"] = command("pause", revision)
     cases["ack-stale-revision"] = command("halt", revision)
+
+    station.telemetry = True
+    station.phase = "measuring"
+    bridge.publish()
+    _until(lambda: "instrument" in latest("snapshot")["snapshot"])
+    snapshot = latest("snapshot")["snapshot"]
+    cases["snapshot-instrument"] = next(t for t in reversed(raw) if json.loads(t)["type"] == "snapshot")
+    cases["ack-baseline"] = command("start_baseline", snapshot["revision"])
+    station.phase = "idle"
+    bridge.publish()
+    _until(lambda: latest("snapshot")["snapshot"]["instrument"]["af_calibration"] is not None)
+    cases["snapshot-calibration"] = next(t for t in reversed(raw) if json.loads(t)["type"] == "snapshot")
 
     link = pairing_link("rapid-station.example.org:8443", bridge.token)
     socket.abort()

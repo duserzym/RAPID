@@ -1,6 +1,7 @@
 """Review an automatically measured AF field curve before using it."""
 
 from functools import partial
+import re
 
 from PySide6 import QtCore, QtWidgets
 
@@ -17,6 +18,8 @@ class AfFieldCalibrationDialog(QtWidgets.QDialog):
         self.simulated = simulated
         self.worker = None
         self.result = None
+        self._phase = "setup"
+        self._point = 0
         layout = QtWidgets.QVBoxLayout(self)
         instructions = QtWidgets.QLabel(
             "No-Communication practice. Simulated points cannot become a station calibration."
@@ -86,6 +89,8 @@ class AfFieldCalibrationDialog(QtWidgets.QDialog):
     def _invalidate(self):
         self.confirm.setChecked(False)
         self.result = None
+        self._phase = "setup"
+        self._point = 0
         self.table.setRowCount(0)
         self._refresh()
 
@@ -116,24 +121,41 @@ class AfFieldCalibrationDialog(QtWidgets.QDialog):
             return
         self.result = None
         self.table.setRowCount(0)
-        self._run(partial(self.station.calibrate, *inputs, self.port.value()))
+        self._run(partial(self.station.calibrate, *inputs, self.port.value()), "sweeping")
 
-    def _run(self, operation):
+    def _run(self, operation, phase):
+        self._phase = phase
+        self._point = 0
         self.worker = _ScanThread(operation, self)
-        self.worker.progress.connect(self.message.setText)
+        self.worker.progress.connect(self._progress)
         self.worker.finished.connect(self._finished)
         self._refresh()
         self.worker.start()
+
+    def _progress(self, message):
+        self.message.setText(message)
+        match = re.match(r"(?:Reading|Simulating point) (\d+) of \d+", message)
+        if match:
+            self._point = int(match[1])
+
+    def companion_status(self):
+        return {"coil": self.coil.currentData(), "state": self._phase, "simulated": self.simulated,
+                "point": self._point, "total": self.count.value(),
+                "points": self.result.points if self.result is not None else ()}
 
     def _finished(self):
         worker, self.worker = self.worker, None
         try:
             self.result = worker.output
             if worker.error:
+                self._phase = "error"
                 self.message.setText(worker.error)
             elif self.result is None:
+                self._phase = "verified"
                 self.message.setText("Safe state verified.")
             else:
+                self._phase = "review"
+                self._point = len(self.result.points)
                 self.table.setRowCount(len(self.result.points))
                 for row, point in enumerate(self.result.points):
                     for column, value in enumerate(point):
@@ -149,12 +171,13 @@ class AfFieldCalibrationDialog(QtWidgets.QDialog):
     def _stop(self):
         if self.worker is not None:
             self.worker.cancel.set()
+            self._phase = "stopping"
             self.stop.setEnabled(False)
             self.message.setText("Stopping and verifying the field is off…")
 
     def _recover(self):
         self.result = None
-        self._run(self.station.recover)
+        self._run(self.station.recover, "recovering")
 
     def reject(self):
         if self.worker is not None:

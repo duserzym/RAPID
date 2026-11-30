@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import json
 import tempfile
 import unittest
@@ -15,6 +16,9 @@ from rapid_main.companion import (
     PATH, CompanionBridge, load_station_address, normalize_endpoint, pairing_link, save_station_address,
 )
 from rapid_main.config import AppConfig
+from rapid_main.offline_profile import offline_profile
+from rapid_main.queue_compiler import QueueCommand
+from rapidpy_common.hardware import MotorAxisConfig
 
 
 class CompanionBridgeTests(unittest.TestCase):
@@ -204,6 +208,68 @@ class CompanionBridgeTests(unittest.TestCase):
         self.assertFalse(dialog.isVisible())
         self.assertFalse(window._companion_control_action.isEnabled())
         self._until(lambda: client.state() == QtNetwork.QAbstractSocket.SocketState.UnconnectedState)
+
+    def test_mobile_telemetry_and_baseline_share_the_desktop_state(self):
+        original_bridge = self.bridge
+        original_bridge.stop()
+        with tempfile.TemporaryDirectory() as directory, offline_profile(Path(directory)):
+            window = MainWindow()
+            window._set_show_startup_guide(False)
+            panel = window._instrument_panel
+            window.show()
+            bridge = CompanionBridge(window._companion_state, window._dispatch_companion_command, window)
+            self.bridge = bridge
+            bridge.start(0)
+            try:
+                window._queue_current_command = QueueCommand("Meas", 47, "site", "Specimen A")
+                window._queue_active = True
+                window.set_sample("Specimen A")
+                window.set_flow_state("measuring")
+                monitor = window._instrument_monitor
+                monitor.publish("measurement", simulated=True, volts=(1., 2., 3.), moment=(.1, .2, .3))
+                window.config.motion.meas_pos = -90000
+                monitor.position(MotorAxisConfig("UpDown", 1, 1), 0., -90000)
+                peer, events = self._authenticate()
+                read_only = events[-1]["snapshot"]
+                self.assertEqual(read_only["source_cup"], {"number": 47, "specimen": "Specimen A"})
+                self.assertEqual(read_only["instrument"]["squid"]["volts"], [1., 2., 3.])
+                self.assertEqual(read_only["instrument"]["squid"]["moment_emu"], [.1, .2, .3])
+                self.assertIsNotNone(read_only["instrument"]["motion"]["lift_fraction"])
+                self.assertFalse(self._command(peer, events, "start_baseline", read_only["revision"])["accepted"])
+                self.assertIsNone(panel._log)
+
+                bridge.control_enabled = True
+                bridge.publish()
+                self._until(lambda: "start_baseline" in events[-1]["snapshot"]["allowed_commands"])
+                current = events[-1]["snapshot"]
+                monitor.publish("measurement", simulated=True, volts=(3., 2., 1.), moment=(.3, .2, .1))
+                bridge.publish()
+                self._until(lambda: events[-1]["snapshot"]["instrument"]["squid"]["volts"] == [3., 2., 1.])
+                self.assertEqual(events[-1]["snapshot"]["revision"], current["revision"])
+                started = self._command(peer, events, "start_baseline", current["revision"])
+                self.assertTrue(started["accepted"])
+                self.assertEqual(started["snapshot"]["instrument"]["baseline"]["state"], "recording")
+                recording = panel._log
+                monitor.publish("measurement", simulated=True, volts=(3., 2., 1.), moment=(.3, .2, .1))
+                stopped = self._command(peer, events, "stop_baseline", started["snapshot"]["revision"])
+                self.assertTrue(stopped["accepted"])
+                recording.thread.join(3)
+                panel.refresh()
+                self.assertEqual(panel.baseline_status(), {"state": "saved", "samples": 1})
+                with recording.path.open(newline="", encoding="utf-8") as stream:
+                    self.assertEqual(float(next(csv.DictReader(stream))["x_dvm_v"]), 3.)
+                self.assertNotIn(str(recording.path), json.dumps(events))
+
+                window._queue_current_command = QueueCommand("Meas", 48, "site", "Specimen B")
+                self.assertGreater(bridge._snapshot()["revision"], stopped["snapshot"]["revision"])
+            finally:
+                bridge.stop()
+                self.bridge = original_bridge
+                window._queue_active = False
+                window._shutdown_cleanup_requested = True
+                window.close()
+                window.deleteLater()
+                self.app.processEvents()
 
 
 class PairingLinkTests(unittest.TestCase):

@@ -7,6 +7,7 @@ from copy import deepcopy
 import os
 import subprocess
 import uuid
+from time import monotonic
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -561,6 +562,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._companion: CompanionBridge | None = None
         self._companion_dialog = None
         self._companion_run_epoch = 0
+        self._companion_af_dialog = None
         self._companion_diagnostics: list[dict[str, str]] = []
 
         # Live countdown timer (1 Hz, used when a run is active)
@@ -2471,7 +2473,7 @@ class MainWindow(QtWidgets.QMainWindow):
         fm.addAction("Email &Notifications…", self._launch_notifications)
         companion_menu = fm.addMenu("Mobile &Companion")
         companion_menu.addAction("Start sharing / Pair device…", self._start_companion_sharing)
-        self._companion_control_action = companion_menu.addAction("Allow remote workflow control")
+        self._companion_control_action = companion_menu.addAction("Allow remote workflow control and baseline logging")
         self._companion_control_action.setCheckable(True)
         self._companion_control_action.setEnabled(False)
         self._companion_control_action.toggled.connect(self._set_companion_control)
@@ -3033,7 +3035,11 @@ class MainWindow(QtWidgets.QMainWindow):
             else:
                 lease = self.acquire_devices(resources, HELPER, allow_reentrant=False)
             dialog = AfFieldCalibrationDialog(self, station, simulated=simulated)
-            accepted = dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted
+            self._companion_af_dialog = dialog
+            try:
+                accepted = dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted
+            finally:
+                self._companion_af_dialog = None
             result = dialog.result
             dialog.deleteLater()
         except Exception as exc:
@@ -4101,13 +4107,26 @@ class MainWindow(QtWidgets.QMainWindow):
     def _companion_state(self) -> tuple[int, dict]:
         active = self._queue_active or self._measurement.is_active()
         paused = self._queue_paused or self._measurement_is_paused()
+        control_available = (not self._shutdown_cleanup_requested and self._queue_pending_finalize is None
+                             and QtWidgets.QApplication.activeModalWidget() is None)
         available = (
-            active
-            and not self._shutdown_cleanup_requested
-            and self._queue_pending_finalize is None
+            active and control_available
             and self._workflow_state not in {"halted", "error", "complete"}
-            and QtWidgets.QApplication.activeModalWidget() is None
         )
+        commands = ["resume" if paused else "pause", "halt"] if available else []
+        panel = self._instrument_panel
+        baseline = panel.baseline_action() if control_available else None
+        if baseline:
+            commands.append(baseline)
+        reading, positions = self._instrument_monitor.snapshot()
+        squid = None
+        if reading is not None:
+            observed, sample = reading
+            squid = {"timestamp": sample.timestamp, "source": sample.source[:120], "simulated": sample.simulated,
+                     "volts": sample.volts, "moment_emu": sample.moment_emu,
+                     "stale": monotonic() - observed > 3}
+        cup = self._active_measurement_cup()
+        calibration = self._companion_af_dialog
         return self._companion_run_epoch, {
             "station": str(self.config.general.lab_name)[:120],
             "mode": "simulation" if self.config.general.nocomm else "hardware",
@@ -4116,11 +4135,20 @@ class MainWindow(QtWidgets.QMainWindow):
             "step": self._current_step[:120] if self._current_step != "—" else "",
             "treatment": self._current_treatment[:120] if self._current_treatment != "—" else "",
             "elapsed": self._elapsed_run_text(),
-            "allowed_commands": (["resume" if paused else "pause", "halt"] if available else []),
+            "allowed_commands": commands,
             "diagnostics": self._companion_diagnostics,
+            "source_cup": {"number": cup[0], "specimen": cup[1][:120]} if cup else None,
+            "instrument": {"motion": panel.companion_motion(positions), "squid": squid,
+                           "baseline": panel.baseline_status(),
+                           "af_calibration": calibration.companion_status() if calibration is not None else None},
         }
 
     def _dispatch_companion_command(self, action: str) -> None:
+        if action in {"start_baseline", "stop_baseline"}:
+            if not self._instrument_panel.set_baseline_recording(action == "start_baseline"):
+                raise RuntimeError("The requested baseline state is unavailable.")
+            self.log_event(f"Mobile Companion requested {action.replace('_', ' ')}.")
+            return
         handlers = {
             "pause": self._flow_pause_requested,
             "resume": self._flow_resume_requested,

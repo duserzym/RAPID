@@ -130,20 +130,35 @@ class InstrumentSchematic(QtWidgets.QWidget):
         self._cups = QtGui.QPolygonF([QtCore.QPointF(39 + col * 6 + row * 1.12, 39.5 + row * 1.45)
                                     for row in range(10) for col in range(10) if (row, col) != (4, 5)])
 
-    def show_state(self, state, label, positions, cfg):
-        station = cfg.motor_station
+    @classmethod
+    def motion_levels(cls, cfg):
+        return ((0, 38), (cfg.motion.sample_bottom, cls._TRAY),
+                (cfg.susceptibility.coil_position, cls._SUSCEPTIBILITY),
+                (cfg.af_demag.coil_position, cls._AF),
+                (cfg.motion.measurement_position(), cls._SQUID),
+                (cfg.motor_station.lift_floor_counts, cls._FLOOR))
+
+    def tray_bounds(self, station):
         if self._xy_positions is not station.xy_positions:
             self._xy_positions = station.xy_positions
             points = [pair for pair in self._xy_positions.values() if len(pair) == 2]
             self._xy_bounds = tuple((min(axis), max(axis)) for axis in zip(*points)) if points else None
-        levels = ((0, 38), (cfg.motion.sample_bottom, self._TRAY),
-                  (cfg.susceptibility.coil_position, self._SUSCEPTIBILITY),
-                  (cfg.af_demag.coil_position, self._AF),
-                  (cfg.motion.measurement_position(), self._SQUID),
-                  (station.lift_floor_counts, self._FLOOR))
+        return self._xy_bounds
+
+    @staticmethod
+    def tray_fraction(positions, bounds):
+        changer = [positions.get(axis) for axis in ("ChangerX", "ChangerY")]
+        if bounds and None not in changer:
+            return tuple(max(-1., min(1., 2 * (count - lo) / (hi - lo) - 1)) if lo != hi else 0.
+                         for count, (lo, hi) in zip(changer, bounds))
+        return None
+
+    def show_state(self, state, label, positions, cfg):
+        station = cfg.motor_station
+        levels = self.motion_levels(cfg)
         rotation = station.controller.get("turning_motor_full_rotation")
         layout = (state, label, positions, levels, rotation, cfg.general.nocomm,
-                  station.use_xy_table is not False, self._xy_bounds)
+                  station.use_xy_table is not False, self.tray_bounds(station))
         is_af = state == "treating" and label.upper().startswith(("AF", "ARM", "ATAF", "UAF", "RR"))
         preview = None
         if cfg.general.nocomm:
@@ -192,17 +207,16 @@ class InstrumentSchematic(QtWidgets.QWidget):
         lift, turn = positions.get("UpDown"), positions.get("Turning")
         sample_y = self._height(lift, levels)
         angle = (turn / -rotation * 360) % 360 if turn is not None and rotation else None
-        changer = [positions.get(axis) for axis in ("ChangerX", "ChangerY")]
+        tray = self.tray_fraction(positions, bounds)
         dx, dy = 0., 0.
-        if bounds and None not in changer:
-            x, y = (max(-1., min(1., 2 * (count - lo) / (hi - lo) - 1)) if lo != hi else 0.
-                    for count, (lo, hi) in zip(changer, bounds))
+        if tray is not None:
+            x, y = tray
             dx, dy = x * 9 + y * 3, y * 2.5
         if self._preview:
             preview_y, preview_angle, travel = self._preview
             sample_y = preview_y if sample_y is None else sample_y
             angle = preview_angle if angle is None else angle
-            if None in changer:
+            if tray is None:
                 dx = travel
 
         p = QtGui.QPainter(self)
@@ -317,6 +331,7 @@ class InstrumentMonitorPanel(QtWidgets.QFrame):
         self._source_cup = source_cup
         self._last = None
         self._log = None
+        self._last_log = None
         layout = QtWidgets.QHBoxLayout(self)
         layout.setContentsMargins(8, 4, 8, 4)
         self._diagram = InstrumentSchematic(self)
@@ -374,6 +389,7 @@ class InstrumentMonitorPanel(QtWidgets.QFrame):
                 self._status.setText(self._log.error or f"Recording · {self._log.count} samples")
                 return
             log, self._log = self._log, None
+            self._last_log = log
             self._record.setEnabled(True)
             self._record.setText("Log baseline")
             result = log.error or f"Saved {log.count} samples · {log.path.name}"
@@ -396,14 +412,52 @@ class InstrumentMonitorPanel(QtWidgets.QFrame):
         return "   ".join(f"{axis}\u00a0{value:+.4g}" for axis, value in zip("XYZ", values)) if values else "X —   Y —   Z —"
 
     def _toggle_recording(self):
-        if self._log is not None:
+        self.set_baseline_recording(self._log is None)
+
+    def baseline_status(self):
+        log = self._log or self._last_log
+        if log is None:
+            return {"state": "idle", "samples": 0}
+        if log.error:
+            state = "error"
+        elif log.thread.is_alive():
+            state = "stopping" if log.stopping else "recording"
+        else:
+            state = "saved"
+        return {"state": state, "samples": log.count}
+
+    def companion_motion(self, positions):
+        cfg = self._config()
+        station = cfg.motor_station
+        levels = InstrumentSchematic.motion_levels(cfg)
+        height = InstrumentSchematic._height(positions.get("UpDown"), levels)
+        rotation = station.controller.get("turning_motor_full_rotation")
+        turn = positions.get("Turning")
+        return {"lift_fraction": (height - levels[0][1]) / (levels[-1][1] - levels[0][1]) if height is not None else None,
+                "turn_degrees": (turn / -rotation * 360) % 360 if turn is not None and rotation else None,
+                "tray_mode": "chain" if station.use_xy_table is False else "xy",
+                "tray_xy": self._diagram.tray_fraction(positions, self._diagram.tray_bounds(station)),
+                "clearance_slot": station.hole_slot or TRAY_CENTER_DROP_HOLE}
+
+    def baseline_action(self):
+        if self._log is None:
+            return "start_baseline" if self._config().general.data_dir.strip() else None
+        if self._log.thread.is_alive() and not self._log.stopping:
+            return "stop_baseline"
+        return None
+
+    def set_baseline_recording(self, enabled):
+        cfg = self._config().general
+        if not enabled:
+            if self.baseline_action() != "stop_baseline":
+                return False
             self._log.stop()
             self._record.setEnabled(False)
-            return
-        cfg = self._config().general
-        if not cfg.data_dir.strip():
-            self._status.setText("Set a data folder in Settings before recording.")
-            return
+            return True
+        if self.baseline_action() != "start_baseline":
+            if not cfg.data_dir.strip():
+                self._status.setText("Set a data folder in Settings before recording.")
+            return False
         directory = Path(cfg.data_dir) / "SQUID baseline"
         if cfg.nocomm:
             directory /= "SIMULATED"
@@ -413,6 +467,7 @@ class InstrumentMonitorPanel(QtWidgets.QFrame):
             self.idle_watch.setChecked(True)
         self._status.setToolTip("")
         self._record.setText("Stop logging")
+        return True
 
     def stop_recording(self):
         if self._log is not None:

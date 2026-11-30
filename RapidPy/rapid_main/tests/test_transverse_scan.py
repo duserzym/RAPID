@@ -299,6 +299,9 @@ class TransverseDialogTests(unittest.TestCase):
         self.assertEqual(dialog.table.rowCount(), 5)
         self.assertFalse(dialog.use.isEnabled())
         self.assertTrue(dialog.result.simulated)
+        status = dialog.companion_status()
+        self.assertEqual((status["state"], status["point"], status["total"]), ("review", 5, 5))
+        self.assertEqual(status["points"], dialog.result.points)
         app.processEvents()
     def test_simulated_scan_reports_signed_peak_and_applies_separately(self):
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])

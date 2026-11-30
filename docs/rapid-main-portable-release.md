@@ -86,6 +86,12 @@ table before choosing **Use curve and close RAPID**. Reopen RAPID to use the
 accepted curve. Practice sweeps cannot become live calibrations. Live use
 requires the station's AF wiring, motor configuration, and coil limits.
 
+**File → Mobile Companion** shares the current instrument motion, original cup,
+SQUID volts and moment, baseline status, and open AF calibration dialog with
+paired iPhones and iPads. **Allow remote workflow control and baseline logging**
+lets the mobile app start or stop the same CSV on the station. AF sweep setup,
+start, recovery, and curve acceptance are performed at the desktop.
+
 1. Open Settings. Select No-Communication for practice and set the data folder.
    For supervised hardware testing, import the station INI and review ports,
    geometry, motion positions, enable flags, and calibration.
