@@ -38,6 +38,7 @@ packages = [
   "rapid_main.panels",
   "rapid_main_assets",
   "rapidpy_common",
+  "rapidpy_common.labupdate",
   "af_tuner",
   "af_tuner_assets",
   "data_viewer",
@@ -72,6 +73,7 @@ webcam_viewer_assets = "webcam_viewer/assets"
 [tool.setuptools.package-data]
 rapid_main_assets = ["*.png", "*.ico"]
 rapidpy_common = ["assets/*.svg"]
+"rapidpy_common.labupdate" = ["API.md", "SOURCE.md", "VENDORED"]
 af_tuner_assets = ["*.png", "*.ico"]
 data_viewer_assets = ["*.png", "*.ico"]
 gaussmeter_control_assets = ["*.png", "*.ico"]
