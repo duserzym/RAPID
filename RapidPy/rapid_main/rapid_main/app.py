@@ -51,6 +51,7 @@ from .diagnostic_services import (
     require_vacuum_ready,
 )
 from .device_ownership import DeviceOwnershipError, DeviceOwnershipManager
+from .update_gate import busy_reason, install_in_progress, track_external_process
 from .instrument_monitor import InstrumentMonitor
 from .panels.instrument_monitor import InstrumentMonitorPanel
 from rapidpy_common.notify import (
@@ -2743,7 +2744,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._refresh_dashboard_diagnostics()
 
     def _observe_idle_squid(self):
-        if self._shutdown_cleanup_requested or self._has_active_automation() or self._owned_dialog_leases:
+        if install_in_progress(self) or self._shutdown_cleanup_requested or self._has_active_automation() or self._owned_dialog_leases:
             return
         if self._idle_squid_thread is not None and self._idle_squid_thread.is_alive():
             return
@@ -3424,6 +3425,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 cwd=str(launch.cwd) if launch.cwd is not None else None,
                 env=process_env,
             )
+            track_external_process(self, process)
             self.set_status(f"Launched {app_name} from {launch.source}.")
             return process
         except Exception as exc:  # pragma: no cover - platform/environment dependent
@@ -3598,6 +3600,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _confirm_shutdown(self, *, prompt: bool = True, on_close: bool = False) -> bool:
         """Prompt the operator to confirm shutdown and safely halt active workflow."""
         del on_close  # retained for compatibility with existing callers/tests
+        prompt = prompt and not install_in_progress(self)
         if prompt and hasattr(self, "_sequence"):
             if not self._sequence.confirm_discard_changes():
                 return False
@@ -4144,6 +4147,8 @@ class MainWindow(QtWidgets.QMainWindow):
         }
 
     def _dispatch_companion_command(self, action: str) -> None:
+        if install_in_progress(self):
+            raise RuntimeError("RAPID is installing an update.")
         if action in {"start_baseline", "stop_baseline"}:
             if not self._instrument_panel.set_baseline_recording(action == "start_baseline"):
                 raise RuntimeError("The requested baseline state is unavailable.")
@@ -4613,6 +4618,8 @@ def _apply_desktop_theme(app: QtWidgets.QApplication) -> None:
 
 
 def main() -> int:
+    from rapidpy_common.updates import add_update_button, update_config
+
     app = QtWidgets.QApplication(sys.argv)
     last_crash = previous_crash_summary()
     status_sink: dict = {}
@@ -4630,6 +4637,9 @@ def main() -> int:
         splash.show()
         app.processEvents()
     window = MainWindow()
+    window._updater = add_update_button(
+        window, update_config(), busy_reason=lambda: busy_reason(window), allow_install=True,
+    )
     window._login_pending = True  # the Quick Start guide waits for sign-in
     set_app_icon(window, icon_name, assets_dir)
     screen = app.primaryScreen()
@@ -4648,6 +4658,7 @@ def main() -> int:
         window._fit_window_to_current_screen()
         window._defer_window_callback(75, window._fit_window_to_current_screen)
     window.show()
+    window._updater.start()
     if splash is not None:
         splash.finish(window)
     status_sink["window"] = window

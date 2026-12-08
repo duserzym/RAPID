@@ -5,11 +5,15 @@
 # Output: dist\RapidPyVRM.exe  (one-file bundle)
 
 from pathlib import Path
+import sys
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 REPO_ROOT  = Path(SPECPATH).parent          # E:\Github\RAPID
 APP_DIR    = REPO_ROOT / "RapidPy" / "vrm_logger"
 COMMON_DIR = REPO_ROOT / "RapidPy" / "rapidpy_common"
 ICON_PATH  = APP_DIR / "assets" / "vrm_icon.ico"
+sys.path.insert(0, str(COMMON_DIR.parent))
+UPDATER_PACKAGE = "rapidpy_common.labupdate"
 
 a = Analysis(
     [str(APP_DIR / "main.py")],
@@ -22,14 +26,14 @@ a = Analysis(
     datas=[
         (str(COMMON_DIR / "assets"), "rapidpy_common/assets"),
         (str(APP_DIR / "assets"),    "assets"),
-    ],
+    ] + collect_data_files(UPDATER_PACKAGE),
     hiddenimports=[
         "serial",
         "serial.tools",
         "serial.tools.list_ports",
         "pyqtgraph",
         "pyqtgraph.exporters",
-    ],
+    ] + collect_submodules(UPDATER_PACKAGE),
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

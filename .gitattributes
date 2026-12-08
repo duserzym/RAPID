@@ -1,6 +1,9 @@
 # Auto detect text files and perform LF normalization
 * text=auto
 
+# Preserve the pinned updater bytes on every checkout.
+RapidPy/rapidpy_common/labupdate/* -text
+
 # Keep classic VB6 source/forms in Windows line-ending format.
 VB6/*.bas text eol=crlf
 VB6/*.cls text eol=crlf
