@@ -3,3 +3,4 @@ pyserial>=3.5,<4
 pyinstaller>=6.0,<7
 pyqtgraph==0.13.3
 segno>=1.6,<2
+mcculw>=1,<2; sys_platform == 'win32'

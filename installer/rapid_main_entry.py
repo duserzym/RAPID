@@ -1,5 +1,10 @@
-"""Frozen main app and bundled-tool entry point."""
-from rapid_main.__main__ import console_main
+"""Dispatch the entry points that share the portable runtime."""
+from pathlib import Path
+import sys
 
 if __name__ == "__main__":
-    raise SystemExit(console_main())
+    if Path(sys.executable).stem.lower() == "rapidpyusb234test":
+        from usb234_output_test.app import main
+    else:
+        from rapid_main.__main__ import console_main as main
+    raise SystemExit(main())

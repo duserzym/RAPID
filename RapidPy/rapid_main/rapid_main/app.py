@@ -2549,6 +2549,9 @@ class MainWindow(QtWidgets.QMainWindow):
         dm.addAction("DC &Motors",    self._launch_dc_motors)
         dm.addAction("&SQUID Comm",   self._launch_squid)
         dm.addAction("&Vacuum",       self._launch_vacuum)
+        self._usb234_test_action = dm.addAction("USB-234 Output Test…", self._launch_usb234_test)
+        self._usb234_test_action.setEnabled(not self.config.general.nocomm)
+        self._usb234_test_action.setToolTip("Bench output test. Hardware mode and an idle station are required.")
         self._retry_queue_close_action = dm.addAction('Retry Queue &Shutdown', self.retry_queue_shutdown)
         self._retry_queue_close_action.setEnabled(False)
         self._retry_queue_close_action.setToolTip('Finish closing the original connections after a queue shutdown failure.')
@@ -2736,6 +2739,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.set_flow_state(self._workflow_state)
         mode = "No-Comm simulation" if on else "hardware"
         self.set_status(f"Operating mode changed to {mode}.")
+        self._usb234_test_action.setEnabled(not on)
         for name in ("_af_demo_action", "_af_queue_demo_action"):
             action = getattr(self, name, None)
             if action is not None:
@@ -2957,6 +2961,31 @@ class MainWindow(QtWidgets.QMainWindow):
             lambda owner: VacuumDialog(owner, backend=self._vacuum_backend),
             modal=False,
         )
+
+    def _launch_usb234_test(self) -> None:
+        from rapidpy_common.mcc_daq import MccError
+        from usb234_output_test.app import TITLE, show_output_test
+
+        if self.config.general.nocomm:
+            self.set_status("USB-234 Output Test requires Hardware mode.")
+            return
+        if self._has_active_automation():
+            self.set_status("Finish active RAPID operations before opening USB-234 Output Test.")
+            return
+
+        lease = None
+        try:
+            lease = self.acquire_devices(
+                ("measurement", "vacuum", "af_demag", "irm"),
+                "usb234_output_test",
+                allow_reentrant=False,
+            )
+            show_output_test(self)
+        except (DeviceOwnershipError, MccError) as exc:
+            QtWidgets.QMessageBox.warning(self, TITLE, str(exc))
+        finally:
+            if lease is not None:
+                lease.release()
 
     def _launch_squid(self) -> None:
         self._run_owned_dialog(

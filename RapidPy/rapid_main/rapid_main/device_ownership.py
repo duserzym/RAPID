@@ -24,6 +24,7 @@ OWNER_LABELS = {
     "queue_workflow": "the sample queue run",
     "susceptibility_panel": "the Susceptibility window",
     "af_panel": "the AF Demag tools",
+    "usb234_output_test": "the USB-234 Output Test",
 }
 
 

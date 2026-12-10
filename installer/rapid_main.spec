@@ -11,7 +11,7 @@ PACKAGES = Path(os.environ["RAPIDPY_RELEASE_PACKAGES"]).resolve(strict=True)
 if not (PACKAGES / "rapid_main").is_dir():
     raise RuntimeError("The current build did not stage the RapidPy release wheel.")
 sys.path.insert(0, str(PACKAGES))
-modules = ["rapid_main", "rapidpy_common", "af_tuner", "data_viewer",
+modules = ["rapid_main", "rapidpy_common", "usb234_output_test", "af_tuner", "data_viewer",
            "gaussmeter_control", "updown_control", "vrm_logger", "webcam_viewer"]
 assets = ["rapid_main_assets", "af_tuner_assets", "data_viewer_assets",
           "gaussmeter_control_assets", "updown_control_assets", "vrm_logger_assets", "webcam_viewer_assets"]
@@ -39,4 +39,7 @@ gui = EXE(pyz, a.scripts, [], exclude_binaries=True, name="RapidPyMain",
           console=False, icon=icon, upx=False)
 cli = EXE(pyz, a.scripts, [], exclude_binaries=True, name="RapidPyMainConsole",
           console=True, icon=icon, upx=False)
-coll = COLLECT(gui, cli, a.binaries, a.datas, name="RapidPyMain", strip=False, upx=False)
+usb234_icon = str(PACKAGES / "usb234_output_test" / "assets" / "usb234_output_test.ico")
+usb234 = EXE(pyz, a.scripts, [], exclude_binaries=True, name="RapidPyUSB234Test",
+             console=False, icon=usb234_icon, upx=False)
+coll = COLLECT(gui, cli, usb234, a.binaries, a.datas, name="RapidPyMain", strip=False, upx=False)

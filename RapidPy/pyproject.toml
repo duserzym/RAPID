@@ -14,6 +14,7 @@ dependencies = [
   "pyqtgraph>=0.13,<0.14",
   "pyserial>=3.5,<4",
   "segno>=1.6,<2",
+  "mcculw>=1,<2; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
@@ -28,6 +29,7 @@ rapid-gaussmeter = "gaussmeter_control.app:main"
 rapid-updown = "updown_control.app:main"
 rapid-vrm = "vrm_logger.app:main"
 rapid-webcam = "webcam_viewer.app:main"
+rapid-usb234-test = "usb234_output_test.app:main"
 
 [tool.setuptools]
 include-package-data = true
@@ -47,6 +49,7 @@ packages = [
   "gaussmeter_control_assets",
   "updown_control",
   "updown_control_assets",
+  "usb234_output_test",
   "vrm_logger",
   "vrm_logger_assets",
   "webcam_viewer",
@@ -65,6 +68,7 @@ gaussmeter_control = "gaussmeter_control/gaussmeter_control"
 gaussmeter_control_assets = "gaussmeter_control/assets"
 updown_control = "updown_control/updown_control"
 updown_control_assets = "updown_control/assets"
+usb234_output_test = "usb234_output_test"
 vrm_logger = "vrm_logger/vrm_logger"
 vrm_logger_assets = "vrm_logger/assets"
 webcam_viewer = "webcam_viewer/webcam_viewer"
@@ -78,6 +82,7 @@ af_tuner_assets = ["*.png", "*.ico"]
 data_viewer_assets = ["*.png", "*.ico"]
 gaussmeter_control_assets = ["*.png", "*.ico"]
 updown_control = ["assets/*.svg"]
+usb234_output_test = ["assets/*.png", "assets/*.ico"]
 updown_control_assets = ["*.png", "*.ico"]
 vrm_logger_assets = ["*.png", "*.ico"]
 webcam_viewer_assets = ["*.png", "*.ico"]

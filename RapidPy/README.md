@@ -66,6 +66,21 @@ Install normally (without `--no-deps`) for an operator machine. The
 `--no-deps` form is intended only for verification in an environment where the
 declared dependencies are already present.
 
+## USB-234 output bench test
+
+On Windows with MCC Universal Library installed, use **Diagnostics → USB-234
+Output Test** in RapidPy Hardware mode with the station idle. To run the same
+test independently, launch `rapid-usb234-test` after installing RapidPy, run
+`python RapidPy/usb234_output_test/main.py` from the repository root, or open
+`RapidPyUSB234Test.exe` in the portable bundle.
+
+The tester selects the connected USB-234 or prompts for a serial number when
+several are connected. Disconnect the lab harness and confirm the bench setup
+to initialize all outputs. DIO0–DIO7 and AOUT0–AOUT1 have dedicated controls and
+**Off** buttons. AOUT0 accepts 0.000–1.000 V. The active output stays set until
+you switch it off, reset all outputs, or close the test. Open **Test Guide**
+for meter setup, pin numbers, and expected readings.
+
 ## iPhone and iPad companion
 
 Open **File → Mobile Companion → Start sharing / Pair device** to share the

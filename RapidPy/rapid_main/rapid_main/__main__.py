@@ -34,6 +34,10 @@ def _parser() -> argparse.ArgumentParser:
         help="print a read-only dependency/resource report without opening the UI",
     )
     parser.add_argument("--check-display", action="store_true", help="check the offline dialog layout and window state")
+    parser.add_argument(
+        "--usb234-output-test", metavar="SERIAL",
+        help="open the USB-234 bench output diagnostic for this serial number",
+    )
     parser.add_argument("--check-station-evidence", nargs=2, metavar=("MANIFEST", "CANDIDATE_COMMIT"),
                         help="audit a station evidence folder without opening hardware")
     parser.add_argument("--backup-measurement", nargs=2, metavar=("PUBLICATION", "BACKUP_FOLDER"),
@@ -90,6 +94,10 @@ def main(argv: list[str] | None = None) -> int:
         report = collect_startup_environment()
         print(report.to_json())
         return 0 if report.ok else 2
+    if args.usb234_output_test is not None:
+        from usb234_output_test.app import run_usb234_output_test
+
+        return run_usb234_output_test(args.usb234_output_test)
 
     from rapid_main.startup import collect_startup_environment
 

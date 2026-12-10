@@ -72,6 +72,7 @@ class PackagingTests(unittest.TestCase):
             "rapid-data-viewer",
             "rapid-gaussmeter",
             "rapid-updown",
+            "rapid-usb234-test",
             "rapid-vrm",
             "rapid-webcam",
         ):
@@ -80,6 +81,7 @@ class PackagingTests(unittest.TestCase):
         self.assertIn("rapid_main", packages)
         self.assertIn("rapid_main_assets", packages)
         self.assertIn("rapidpy_common", packages)
+        self.assertIn("usb234_output_test", packages)
 
     def test_startup_report_finds_required_modules_and_packaged_icon(self) -> None:
         report = collect_startup_environment(optional_modules=())
