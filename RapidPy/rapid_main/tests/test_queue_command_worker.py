@@ -8,6 +8,7 @@ from PySide6 import QtCore, QtWidgets
 from rapid_main.app import MainWindow
 from rapid_main.queue_compiler import QueueCommand
 from rapid_main.queue_command_worker import QueueCommandWorker
+from tests.offline_window import offline_main_window
 
 
 class Backend:
@@ -84,7 +85,7 @@ class QueueWorkerWindowTests(unittest.TestCase):
 
     def setUp(self):
         QtCore.QSettings('RAPID', 'RapidPy-rapid_main').clear()
-        self.window = MainWindow()
+        self.window = offline_main_window(MainWindow)
         self.backend = Backend()
         self.window._measurement_backend = self.backend
         self.window._queue_active = True

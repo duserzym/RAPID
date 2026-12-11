@@ -4,6 +4,7 @@ from __future__ import annotations
 import unittest
 
 from PySide6 import QtCore, QtWidgets
+from tests.offline_window import offline_main_window
 
 from rapidpy_common.tiling import (
     Leaf,
@@ -260,7 +261,7 @@ class MainWindowTilingTests(unittest.TestCase):
             settings.remove("ui/tiling_state")
             settings.remove("ui/active_panel")
             settings.sync()
-        window = MainWindow()
+        window = offline_main_window(MainWindow)
         window._stack.set_animation_duration(0)
         window.resize(1600, 900)
         window.show()

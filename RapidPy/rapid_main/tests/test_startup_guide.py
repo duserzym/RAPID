@@ -6,6 +6,7 @@ from PySide6 import QtWidgets
 
 from rapid_main.app import MainWindow, _QSETTINGS_SHOW_STARTUP_GUIDE
 from rapid_main.dialogs import StartupGuideDialog
+from tests.offline_window import offline_main_window
 
 
 class _TestAppMixin:
@@ -41,7 +42,7 @@ class TestStartupGuide(_TestAppMixin, unittest.TestCase):
         dialog.deleteLater()
 
     def test_main_window_guide_routes_and_persists_its_preference(self) -> None:
-        window = MainWindow()
+        window = offline_main_window(MainWindow)
         settings = window._settings
         had_value = settings.contains(_QSETTINGS_SHOW_STARTUP_GUIDE)
         previous = settings.value(_QSETTINGS_SHOW_STARTUP_GUIDE)

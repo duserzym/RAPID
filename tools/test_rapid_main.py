@@ -20,6 +20,7 @@ for module in ("rapid_main", "updown_control", "vrm_logger", "af_tuner", "af_cli
                "webcam_viewer", "data_viewer"):
     sys.path.insert(0, str(ROOT / "RapidPy" / module))
 sys.path.insert(0, str(ROOT / "RapidPy"))
+from rapidpy_common import gui_gc  # noqa: E402  (needs the RapidPy path above)
 
 
 class DiagnosticResult(unittest.TextTestResult):
@@ -39,6 +40,9 @@ class DiagnosticResult(unittest.TextTestResult):
         super().stopTest(test)
         if self.guard is not None:
             self.guard.active_test = None
+        # Free this test's cyclic Qt garbage here, on the GUI thread, never in
+        # a later test's worker thread (see rapidpy_common.gui_gc).
+        gui_gc.collect_due()
 
     def addError(self, test, err):
         super().addError(test, err)
@@ -99,6 +103,8 @@ def run_suite(args) -> int:
     else:
         guard = hardware_guard.install()
     from PySide6 import QtCore
+    # Like the installed apps, never let a worker thread run the collector.
+    gui_gc.disable_automatic_collection()
     with tempfile.TemporaryDirectory(prefix="rapidpy-tests-") as directory:
         os.environ["RAPID_CONFIG"] = str(Path(directory) / "config.json")
         os.environ["RAPID_SAFETY_STATE"] = str(Path(directory) / "hardware_safety.json")

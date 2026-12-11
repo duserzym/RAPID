@@ -10,6 +10,7 @@ from rapid_main.app import MainWindow
 from rapid_main.dialogs.external_thermal import ExternalThermalDialog
 from rapid_main.thermal import ExternalThermalTreatment, compile_thermal_routine
 from test_measurement_worker import ReturnAwareBackend
+from tests.offline_window import offline_main_window
 
 
 class ExternalThermalDialogTests(unittest.TestCase):
@@ -39,7 +40,7 @@ class ExternalThermalDialogTests(unittest.TestCase):
 
     def test_live_measure_start_passes_only_attested_step_and_keeps_plan(self):
         with TemporaryDirectory() as data_dir:
-            window = MainWindow()
+            window = offline_main_window(MainWindow)
             self.addCleanup(window.deleteLater)
             window.config.general.data_dir = data_dir
             window.config.general.operator = "operator"
