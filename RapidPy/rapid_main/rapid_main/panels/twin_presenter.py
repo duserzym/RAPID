@@ -547,12 +547,15 @@ class TwinPresenter(QtCore.QObject):
         return s if flag else 1.0 - s
 
     def _update_timer_state(self, *, excluding: QtCore.QObject | None = None) -> None:
-        if self.unavailable or not self.has_visible_surface(excluding=excluding):
-            if self._timer.isActive():
-                self._timer.stop()
+        try:
+            if self.unavailable or not self.has_visible_surface(excluding=excluding):
+                if self._timer.isActive():
+                    self._timer.stop()
+                return
+            interval = ANIMATING_INTERVAL_MS if self._should_animate() else IDLE_INTERVAL_MS
+            if self._timer.interval() != interval:
+                self._timer.setInterval(interval)
+            if not self._timer.isActive():
+                self._timer.start()
+        except RuntimeError:
             return
-        interval = ANIMATING_INTERVAL_MS if self._should_animate() else IDLE_INTERVAL_MS
-        if self._timer.interval() != interval:
-            self._timer.setInterval(interval)
-        if not self._timer.isActive():
-            self._timer.start()

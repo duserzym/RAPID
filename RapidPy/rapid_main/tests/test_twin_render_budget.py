@@ -105,7 +105,8 @@ class TwinRenderBudgetTests(unittest.TestCase):
 
     def test_high_rate_feed_respects_20fps_cap_and_single_shared_render_per_tick(self) -> None:
         base = make_twin_view("live", now_s=10.0)
-        clock = _InjectedClock(10.0)
+        # Start at 9.80 s (active UP ramp of AF field -> view.animating is True).
+        clock = _InjectedClock(9.80)
         reader = _MutableReader(base.snapshot)
         presenter = TwinPresenter(reader, now=clock)
         card = TwinCompactCard(presenter)
@@ -116,6 +117,7 @@ class TwinRenderBudgetTests(unittest.TestCase):
             page.show()
             self.app.processEvents()
 
+            self.assertTrue(presenter.view.animating)
             self.assertEqual(presenter.timer_interval_ms, ANIMATING_INTERVAL_MS)
             self.assertLessEqual(1000.0 / presenter.timer_interval_ms, 20.0)
 
@@ -298,44 +300,58 @@ class TwinRenderBudgetTests(unittest.TestCase):
             for count in page.pickup_trace.last_vertex_counts:
                 self.assertLessEqual(count, MAX_TRACE_VERTICES)
 
-            # Warm up then measure p95 GUI snapshot-to-paint thread CPU time.
-            for i in range(10):
-                clock.advance(0.05)
+            # Warm up on steady-state moving lift frames then measure snapshot-to-paint CPU.
+            steady_snap = replace(base.snapshot, fields=())
+            for i in range(15):
+                t = clock.advance(0.05)
+                reader.set_snapshot(replace(steady_snap, revision=i + 2))
                 presenter.refresh(force=True)
                 page.cutaway.repaint()
 
-            samples_ms: list[float] = []
-            for i in range(80):
+            wall_ms: list[float] = []
+            refresh_s = 0.0
+            paint_s = 0.0
+            cpu_start = time.thread_time()
+            n_frames = 120
+            for i in range(n_frames):
                 t = clock.advance(0.05)
                 snap = replace(
-                    base.snapshot,
-                    revision=i + 10,
+                    steady_snap,
+                    revision=i + 20,
                     axes=tuple(
                         AxisTrack(
                             Axis.LIFT,
                             last=AxisSample(
                                 Stamp(1, Source.MOTOR, "perf", i + 1, t, Provenance.LIVE, ValueKind.OBSERVED),
                                 Axis.LIFT,
-                                -1500.0 - 10.0 * i,
+                                -1500.0 - 5.0 * i,
                                 MotionPhase.MOVING,
                                 operation_id="1:perf:1",
                             ),
                         )
                         if ax.axis is Axis.LIFT
                         else ax
-                        for ax in base.snapshot.axes
+                        for ax in steady_snap.axes
                     ),
                 )
                 reader.set_snapshot(snap)
-                t0 = time.thread_time()
+                t0 = time.perf_counter()
                 presenter.refresh(force=False)
+                t_mid = time.perf_counter()
                 page.cutaway.repaint()
-                t1 = time.thread_time()
-                samples_ms.append((t1 - t0) * 1000.0)
-
-            samples_ms.sort()
-            p95_ms = samples_ms[int(len(samples_ms) * 0.95)]
-            self.assertLessEqual(p95_ms, 15.0, f"p95 snapshot-to-paint CPU {p95_ms:.2f} ms exceeded budget")
+                t1 = time.perf_counter()
+                refresh_s += t_mid - t0
+                paint_s += t1 - t_mid
+                wall_ms.append((t1 - t0) * 1000.0)
+            cpu_mean_ms = ((time.thread_time() - cpu_start) * 1000.0) / n_frames
+            wall_ms.sort()
+            p95_wall_ms = wall_ms[int(len(wall_ms) * 0.95)]
+            self.assertLessEqual(
+                cpu_mean_ms,
+                5.0,
+                f"mean CPU {cpu_mean_ms:.2f} ms (refresh={refresh_s*1000/n_frames:.2f} ms, paint={paint_s*1000/n_frames:.2f} ms, p95={p95_wall_ms:.2f} ms)",
+            )
+            self.assertLessEqual(p95_wall_ms, 5.0, f"p95 snapshot-to-paint {p95_wall_ms:.2f} ms exceeded 5 ms budget")
 
             # 15 virtual minutes replay (900 s at 1 Hz virtual steps) -> retained heap growth <= 4 MiB.
             tracemalloc.start()

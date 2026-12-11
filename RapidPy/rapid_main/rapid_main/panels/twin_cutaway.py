@@ -625,7 +625,7 @@ class StaticLayerCache:
         size: QtCore.QSize,
         dpr: float,
         render_fn,
-    ) -> QtGui.QImage:
+    ) -> QtGui.QPixmap:
         hit = self._entries.get(key)
         if hit is not None:
             self._entries.move_to_end(key)
@@ -641,11 +641,11 @@ class StaticLayerCache:
             _, (_, evicted_bytes) = self._entries.popitem(last=False)
             self._total_bytes -= evicted_bytes
 
-        image = QtGui.QImage(phys_w, phys_h, QtGui.QImage.Format.Format_ARGB32_Premultiplied)
-        image.setDevicePixelRatio(dpr)
-        image.fill(QtCore.Qt.GlobalColor.transparent)
+        pixmap = QtGui.QPixmap(phys_w, phys_h)
+        pixmap.setDevicePixelRatio(dpr)
+        pixmap.fill(QtCore.Qt.GlobalColor.transparent)
 
-        painter = QtGui.QPainter(image)
+        painter = QtGui.QPainter(pixmap)
         try:
             painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
             painter.setRenderHint(QtGui.QPainter.RenderHint.TextAntialiasing, True)
@@ -654,11 +654,11 @@ class StaticLayerCache:
             painter.end()
 
         self.rasterization_count += 1
-        nbytes = image.sizeInBytes()
+        nbytes = phys_w * phys_h * 4
         if nbytes <= self._max_bytes:
-            self._entries[key] = (image, nbytes)
+            self._entries[key] = (pixmap, nbytes)
             self._total_bytes += nbytes
-        return image
+        return pixmap
 
 
 def _build_metal_brush(x0: float, x1: float, pal: TwinPalette) -> QtGui.QLinearGradient:
@@ -800,6 +800,8 @@ class TwinCutawayWidget(QtWidgets.QWidget):
         self._compact = compact
         self._cache = StaticLayerCache()
         self._last_transform: CutawayTransform | None = None
+        self._last_transform_key: tuple | None = None
+        self._last_a11y_semantic: tuple | None = None
         self._paint_count = 0
         self._injected_paint_error: Exception | None = None
 
@@ -813,6 +815,7 @@ class TwinCutawayWidget(QtWidgets.QWidget):
                 QtWidgets.QSizePolicy.Policy.Expanding,
             )
             self.setAccessibleName("Cutaway showing specimen position and instrument stations")
+        self.setAttribute(QtCore.Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
 
         self._presenter.view_changed.connect(self._on_view_changed)
         self._presenter.unavailable_changed.connect(self._on_unavailable_changed)
@@ -850,21 +853,29 @@ class TwinCutawayWidget(QtWidgets.QWidget):
     def _update_accessible_description(self) -> None:
         view = self._presenter.view
         if self._presenter.unavailable:
-            self.setAccessibleDescription("Twin unavailable.")
+            key = ("unavailable",)
+            if key != self._last_a11y_semantic:
+                self._last_a11y_semantic = key
+                self.setAccessibleDescription("Twin unavailable.")
             return
         if view is None:
-            self.setAccessibleDescription("No twin data available.")
+            key = ("no_data",)
+            if key != self._last_a11y_semantic:
+                self._last_a11y_semantic = key
+                self.setAccessibleDescription("No twin data available.")
             return
-        lift = axis_view(view, Axis.LIFT)
-        turn = axis_view(view, Axis.TURN)
-        mode = "Simulated" if view.snapshot.mode is Mode.SIMULATED else "Live"
-        z_text = (
-            f"specimen at {view.specimen_z_cm:.2f} cm"
-            if view.specimen_z_cm is not None
-            else (f"carriage at {lift.position:.2f} cm" if lift and lift.position is not None else "position unknown")
+        wf = view.snapshot.workflow
+        key = (
+            view.snapshot.mode,
+            wf.phase if wf else "",
+            view.alarms[0].code if view.alarms else None,
         )
-        turn_text = f", turn {turn.position % 360.0:.0f} degrees" if turn and turn.position is not None else ""
-        self.setAccessibleDescription(f"{mode} cutaway, {z_text}{turn_text}.")
+        if key == self._last_a11y_semantic:
+            return
+        self._last_a11y_semantic = key
+        mode = "Simulated" if view.snapshot.mode is Mode.SIMULATED else "Live"
+        phase = wf.phase if wf and wf.phase else "idle"
+        self.setAccessibleDescription(f"{mode} cutaway, phase {phase}.")
 
     def paintEvent(self, event: QtGui.QPaintEvent) -> None:  # type: ignore[override]
         del event
@@ -883,11 +894,16 @@ class TwinCutawayWidget(QtWidgets.QWidget):
 
             view = self._presenter.view
             geometry = view.snapshot.geometry if view is not None else None
-            transform = build_cutaway_transform(geometry, rect, compact=self._compact)
-            self._last_transform = transform
+            geom_key = (geometry.revision, geometry.settings_sha256) if geometry is not None else (-1, "")
+            tr_key = (geom_key, self.width(), self.height(), self._compact)
+            if tr_key == self._last_transform_key and self._last_transform is not None:
+                transform = self._last_transform
+            else:
+                transform = build_cutaway_transform(geometry, rect, compact=self._compact)
+                self._last_transform = transform
+                self._last_transform_key = tr_key
 
             dpr = max(1.0, float(self.devicePixelRatioF()))
-            geom_key = (geometry.revision, geometry.settings_sha256) if geometry is not None else (-1, "")
             cache_key = (
                 geom_key,
                 self.width(),
@@ -896,13 +912,15 @@ class TwinCutawayWidget(QtWidgets.QWidget):
                 pal.key,
                 self._compact,
             )
-            static_img = self._cache.get_or_render(
+            static_pix = self._cache.get_or_render(
                 cache_key,
                 self.size(),
                 dpr,
                 lambda p: self._paint_static_layer(p, rect, geometry, transform, pal),
             )
-            painter.drawImage(0, 0, static_img)
+            painter.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_Source)
+            painter.drawPixmap(0, 0, static_pix)
+            painter.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_SourceOver)
             if view is not None:
                 self._paint_dynamic_layer(painter, rect, view, transform, pal)
         except Exception as exc:
@@ -938,7 +956,8 @@ class TwinCutawayWidget(QtWidgets.QWidget):
         tr: CutawayTransform,
         pal: TwinPalette,
     ) -> None:
-        # 1. Card backdrop with subtle warm UMN glass gradient.
+        # 1. Fill opaque card surround (matches enclosing glass card) then warm UMN glass backdrop.
+        painter.fillRect(rect, composite_over(pal.surface, pal.canvas_top))
         inner = rect.adjusted(0.5, 0.5, -0.5, -0.5)
         bg_grad = QtGui.QLinearGradient(inner.topLeft(), inner.bottomRight())
         bg_grad.setColorAt(0.0, pal.canvas_top)
@@ -1892,14 +1911,31 @@ class ChangerInsetWidget(QtWidgets.QWidget):
     def __init__(self, presenter: TwinPresenter, *, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
         self._presenter = presenter
+        self._last_sig: tuple | None = None
         self.setMinimumWidth(148)
         self.setMaximumWidth(196)
         self.setFixedHeight(168)
         self.setAccessibleName("Changer plan view")
         self._presenter.view_changed.connect(self._on_view_changed)
 
-    def _on_view_changed(self, _view: TwinView | None) -> None:
-        if self.isVisible():
+    def _on_view_changed(self, view: TwinView | None) -> None:
+        if not self.isVisible():
+            return
+        if view is None:
+            sig = None
+        else:
+            snap = view.snapshot
+            ch = snap.changer
+            sig = (
+                snap.epoch,
+                snap.geometry.revision,
+                snap.geometry.changer.kind,
+                snap.geometry.changer.load_slot,
+                snap.geometry.changer.slot_bounds,
+                None if ch is None else (ch.observed_slot, ch.requested_slot, ch.specimen_held, ch.reference_verified),
+            )
+        if sig != self._last_sig:
+            self._last_sig = sig
             self.update()
 
     def paintEvent(self, event: QtGui.QPaintEvent) -> None:  # type: ignore[override]
@@ -2243,6 +2279,33 @@ class FieldTraceWidget(_BaseTraceWidget):
         super().__init__("Specimen field", presenter, parent=parent)
         self._op_key: tuple | None = None
         self._op_y_limit: float = 0.0
+        self._last_sig: tuple | None = None
+
+    def _on_view_changed(self, view: TwinView | None) -> None:
+        if not self.isVisible():
+            return
+        if view is None:
+            sig = None
+        else:
+            fv = self._select_field(view)
+            if fv is None:
+                sig = (view.snapshot.epoch, None)
+            else:
+                active = not fv.stale and fv.phase not in (FieldPhase.OFF, FieldPhase.FAULT, FieldPhase.UNKNOWN)
+                sig = (
+                    view.snapshot.epoch,
+                    fv.kind,
+                    fv.phase,
+                    fv.stale,
+                    fv.model_basis,
+                    len(fv.trace_mT),
+                    len(fv.trace_normalized),
+                    None if fv.specimen_envelope_mT is None else round(fv.specimen_envelope_mT, 3),
+                    round(self._presenter.current_time_s, 2) if active else None,
+                )
+        if sig != self._last_sig:
+            self._last_sig = sig
+            self.update()
 
     def _select_field(self, view: TwinView) -> FieldView | None:
         # Prefer an active field with a trace, otherwise the newest field with a trace.
@@ -2407,6 +2470,35 @@ class PickupTraceWidget(_BaseTraceWidget):
 
     def __init__(self, presenter: TwinPresenter, *, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__("SQUID pickup response", presenter, parent=parent)
+        self._last_sig: tuple | None = None
+
+    def _on_view_changed(self, view: TwinView | None) -> None:
+        if not self.isVisible():
+            return
+        if view is None:
+            sig = None
+        else:
+            modelled = view.pickup_modelled
+            observed = view.snapshot.pickup_observed
+            z_cursor = None
+            if not view.pickup_normalized and view.specimen_z_cm is not None and (modelled or observed):
+                pts = modelled or observed
+                lo = min(pts[0].z_cm, pts[-1].z_cm)
+                hi = max(pts[0].z_cm, pts[-1].z_cm)
+                if lo <= view.specimen_z_cm <= hi:
+                    z_cursor = round(view.specimen_z_cm, 2)
+            sq = view.snapshot.squid
+            sig = (
+                view.snapshot.epoch,
+                view.pickup_normalized,
+                len(modelled),
+                len(observed),
+                None if sq is None else (sq.moment_emu, sq.angle_deg),
+                z_cursor,
+            )
+        if sig != self._last_sig:
+            self._last_sig = sig
+            self.update()
 
     def paintEvent(self, event: QtGui.QPaintEvent) -> None:  # type: ignore[override]
         del event

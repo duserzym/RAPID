@@ -51,6 +51,16 @@ def _hex_css(col: QtGui.QColor) -> str:
     return col.name()
 
 
+def _set_text(label: QtWidgets.QLabel, text: str, *, accessible_description: str | None = None) -> bool:
+    """Update label text (and optional accessible description) only when changed."""
+    if label.text() == text:
+        return False
+    label.setText(text)
+    if accessible_description is not None:
+        label.setAccessibleDescription(accessible_description)
+    return True
+
+
 def _selectable_label(text: str = "", *, accessible_name: str = "", word_wrap: bool = True) -> QtWidgets.QLabel:
     lbl = QtWidgets.QLabel(text)
     lbl.setTextFormat(QtCore.Qt.TextFormat.PlainText)
@@ -136,12 +146,14 @@ class TwinCompactCard(QtWidgets.QFrame):
         self._presenter = presenter
         self._narrow_layout: bool | None = None
         self._last_semantic_key: tuple | None = None
+        self._last_alarm_css: str = ""
         self._applying_palette = False
         self._last_palette_key: tuple | None = None
         self._explicit_palette: QtGui.QPalette | None = None
         self.setObjectName("twinCompactCard")
         self.setAccessibleName("Instrument twin summary")
         self.setMinimumHeight(104)
+        self.setMinimumWidth(300)
 
         self._grid = QtWidgets.QGridLayout(self)
         self._grid.setContentsMargins(12, 12, 12, 12)
@@ -162,6 +174,7 @@ class TwinCompactCard(QtWidgets.QFrame):
         top_row.setContentsMargins(0, 0, 0, 0)
         top_row.setSpacing(6)
         self.headline_label = _selectable_label("Idle · — · —", accessible_name="Workflow phase, sample, and step")
+        self.headline_label.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         self.sim_badge = QtWidgets.QLabel("SIMULATED")
         self.sim_badge.setAccessibleName("Simulation mode active")
         self.sim_badge.setVisible(False)
@@ -170,15 +183,18 @@ class TwinCompactCard(QtWidgets.QFrame):
         center_lay.addLayout(top_row)
 
         self.lift_label = _selectable_label("Lift —", accessible_name="Lift position in centimetres")
+        self.lift_label.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         center_lay.addWidget(self.lift_label)
 
         self.meta_label = _selectable_label("NO DATA", accessible_name="Twin provenance and update age")
+        self.meta_label.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         center_lay.addWidget(self.meta_label)
 
         self.squid_summary = _selectable_label(
             "Moment emu  X —  Y —  Z —",
             accessible_name="SQUID moment in emu",
         )
+        self.squid_summary.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         center_lay.addWidget(self.squid_summary)
 
         # Right actions + alarm + baseline host.
@@ -198,6 +214,7 @@ class TwinCompactCard(QtWidgets.QFrame):
         right_lay.addLayout(btn_row)
 
         self.alarm_label = _selectable_label("No alarms reported", accessible_name="Highest priority alarm")
+        self.alarm_label.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         right_lay.addWidget(self.alarm_label)
 
         # Slot for baseline controls & optional source-cup indicator supplied by panel.
@@ -209,7 +226,6 @@ class TwinCompactCard(QtWidgets.QFrame):
         self._apply_reflow(narrow=False)
         self._apply_palette_styles()
 
-        self._presenter.view_changed.connect(self._sync_view)
         self._presenter.tick_updated.connect(self._sync_view)
         self._presenter.unavailable_changed.connect(self._on_unavailable_changed)
         self._sync_view(self._presenter.view)
@@ -240,7 +256,7 @@ class TwinCompactCard(QtWidgets.QFrame):
 
     def resizeEvent(self, event: QtGui.QResizeEvent) -> None:  # type: ignore[override]
         super().resizeEvent(event)
-        self._apply_reflow(narrow=self.width() < 580)
+        self._apply_reflow(narrow=event.size().width() < 580)
 
     def setPalette(self, palette: QtGui.QPalette) -> None:  # type: ignore[override]
         self._explicit_palette = QtGui.QPalette(palette)
@@ -301,6 +317,11 @@ class TwinCompactCard(QtWidgets.QFrame):
         if unavailable:
             self.meta_label.setText(f"Twin unavailable · {reason}" if reason else "Twin unavailable")
 
+    def _set_alarm_style(self, css: str) -> None:
+        if css != self._last_alarm_css:
+            self._last_alarm_css = css
+            self.alarm_label.setStyleSheet(css)
+
     def _sync_view(self, view: TwinView | None) -> None:
         pal = self._effective_palette()
         if self._presenter.unavailable:
@@ -309,9 +330,8 @@ class TwinCompactCard(QtWidgets.QFrame):
             self.lift_label.setAccessibleDescription("No data")
             self.meta_label.setText("Twin rendering disabled for this epoch; baseline controls remain active.")
             self.sim_badge.setVisible(False)
-            text, desc, css = _alarm_style_and_text(None, pal)
             self.alarm_label.setText("Twin unavailable")
-            self.alarm_label.setStyleSheet(
+            self._set_alarm_style(
                 f"background: {_rgba_css(pal.fault_bg)}; color: {_hex_css(pal.fault_text)}; "
                 f"border: 1.5px solid {_hex_css(pal.fault_border)}; border-radius: 8px; "
                 f"padding: 4px 9px; font-size: 12px; font-weight: 700;"
@@ -326,7 +346,7 @@ class TwinCompactCard(QtWidgets.QFrame):
             self.sim_badge.setVisible(False)
             text, desc, css = _alarm_style_and_text(None, pal)
             self.alarm_label.setText(text)
-            self.alarm_label.setStyleSheet(css)
+            self._set_alarm_style(css)
             return
 
         self.sim_badge.setVisible(view.snapshot.mode is Mode.SIMULATED)
@@ -359,8 +379,9 @@ class TwinCompactCard(QtWidgets.QFrame):
 
         top_alarm = highest_alarm(view)
         text, desc, css = _alarm_style_and_text(top_alarm, pal)
-        self.alarm_label.setText(text)
-        self.alarm_label.setStyleSheet(css)
+        if self.alarm_label.text() != text:
+            self.alarm_label.setText(text)
+        self._set_alarm_style(css)
         semantic_key = (
             view.snapshot.workflow.phase if view.snapshot.workflow else "",
             top_alarm.code if top_alarm else None,
@@ -425,6 +446,7 @@ class InstrumentTwinPage(QtWidgets.QDialog):
         self._baseline_state_provider = baseline_state_provider
         self._stacked_narrow: bool | None = None
         self._last_semantic_key: tuple | None = None
+        self._last_alarm_css: str = ""
         self._syncing_baseline = False
         self._applying_palette = False
         self._last_palette_key: tuple | None = None
@@ -513,7 +535,9 @@ class InstrumentTwinPage(QtWidgets.QDialog):
         self.cutaway_summary = _selectable_label(
             "No specimen telemetry available.",
             accessible_name="Cutaway text summary",
+            word_wrap=False,
         )
+        self.cutaway_summary.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
         vis_lay.addWidget(self.cutaway_summary)
 
         # Right readouts container (Motion, Fields, SQUID, Susceptibility, Vacuum).
@@ -523,9 +547,11 @@ class InstrumentTwinPage(QtWidgets.QDialog):
         readouts_lay.setSpacing(6)
 
         self.motion_card = _ReadoutCard("Motion", parent=self._readouts_inner)
-        self.lift_readout = _selectable_label("Lift: —", accessible_name="Lift position in centimetres")
-        self.turn_readout = _selectable_label("Turn: —", accessible_name="Turning angle in degrees")
-        self.changer_readout = _selectable_label("Changer slot: —", accessible_name="Changer slot")
+        self.lift_readout = _selectable_label("Lift: —", accessible_name="Lift position in centimetres", word_wrap=False)
+        self.turn_readout = _selectable_label("Turn: —", accessible_name="Turning angle in degrees", word_wrap=False)
+        self.changer_readout = _selectable_label("Changer slot: —", accessible_name="Changer slot", word_wrap=False)
+        for lbl in (self.lift_readout, self.turn_readout, self.changer_readout):
+            lbl.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
         self.motion_card.body_layout.addWidget(self.lift_readout)
         self.motion_card.body_layout.addWidget(self.turn_readout)
         self.motion_card.body_layout.addWidget(self.changer_readout)
@@ -646,7 +672,6 @@ class InstrumentTwinPage(QtWidgets.QDialog):
         self._apply_palette_styles()
 
         self._presenter.register_surface(self)
-        self._presenter.view_changed.connect(self._sync_view)
         self._presenter.tick_updated.connect(self._sync_view)
         self._presenter.unavailable_changed.connect(self._on_unavailable_changed)
         self._presenter.reduced_motion_changed.connect(self._on_reduced_motion_changed)
@@ -863,13 +888,18 @@ class InstrumentTwinPage(QtWidgets.QDialog):
     def _on_unavailable_changed(self, _unavailable: bool, _reason: str) -> None:
         self._sync_view(self._presenter.view)
 
+    def _set_alarm_bar_style(self, css: str) -> None:
+        if css != self._last_alarm_css:
+            self._last_alarm_css = css
+            self.alarm_bar.setStyleSheet(css)
+
     def _sync_view(self, view: TwinView | None) -> None:
         pal = self._effective_palette()
         if self._presenter.unavailable:
             self.subtitle_label.setText("Twin unavailable · baseline controls remain active")
             self.sim_badge.setVisible(False)
             self.alarm_bar.setText(f"FAULT · Twin unavailable: {self._presenter.unavailable_reason}")
-            self.alarm_bar.setStyleSheet(
+            self._set_alarm_bar_style(
                 f"background: {_rgba_css(pal.fault_bg)}; color: {_hex_css(pal.fault_text)}; "
                 f"border: 1.5px solid {_hex_css(pal.fault_border)}; border-radius: 8px; "
                 f"padding: 6px 10px; font-size: 12px; font-weight: 700;"
@@ -880,15 +910,17 @@ class InstrumentTwinPage(QtWidgets.QDialog):
             self.subtitle_label.setText("Idle · — · — · No geometry")
             self.sim_badge.setVisible(False)
             text, desc, css = _alarm_style_and_text(None, pal)
-            self.alarm_bar.setText(text)
-            self.alarm_bar.setStyleSheet(css)
+            if self.alarm_bar.text() != text:
+                self.alarm_bar.setText(text)
+            self._set_alarm_bar_style(css)
             self._sync_no_data_cards()
             return
 
         snap = view.snapshot
-        self.sim_badge.setVisible(snap.mode is Mode.SIMULATED)
+        if self.sim_badge.isVisible() != (snap.mode is Mode.SIMULATED):
+            self.sim_badge.setVisible(snap.mode is Mode.SIMULATED)
         cal_text = calibration_caption(snap.geometry)
-        self.subtitle_label.setText(f"{_workflow_headline(view)} · {cal_text}")
+        _set_text(self.subtitle_label, f"{_workflow_headline(view)} · {cal_text}")
 
         # Alarm bar
         top_alarm = highest_alarm(view)
@@ -896,8 +928,8 @@ class InstrumentTwinPage(QtWidgets.QDialog):
         if len(view.alarms) > 1:
             extra = "  |  ".join(f"{a.severity.name} · {a.channel.name}: {a.message}" for a in view.alarms[1:4])
             text = f"{text}  |  {extra}"
-        self.alarm_bar.setText(text)
-        self.alarm_bar.setStyleSheet(css)
+        _set_text(self.alarm_bar, text)
+        self._set_alarm_bar_style(css)
         semantic_key = (
             snap.workflow.phase if snap.workflow else "",
             tuple((a.code, a.channel) for a in view.alarms[:4]),
@@ -915,40 +947,47 @@ class InstrumentTwinPage(QtWidgets.QDialog):
             pos_s = format_value(z_disp, ".2f", "cm")
             tgt_s = f" → {format_value(lift.target, '.2f', 'cm')}" if lift.target is not None else ""
             spd_s = f" ({lift.speed:.2f} cm/s)" if lift.speed is not None and lift.speed > 0 else ""
-            self.lift_readout.setText(f"Lift: {pos_s}{tgt_s}{spd_s}  [{lift.phase.name}]")
-            self.lift_readout.setAccessibleDescription("No data" if pos_s == "—" else f"Lift {pos_s}")
-            self.motion_card.badge_label.setText(
-                format_provenance(lift.provenance, lift.kind, stale=lift.stale, age_s=lift.age_s)
+            _set_text(
+                self.lift_readout,
+                f"Lift: {pos_s}{tgt_s}{spd_s}  [{lift.phase.name}]",
+                accessible_description="No data" if pos_s == "—" else None,
+            )
+            _set_text(
+                self.motion_card.badge_label,
+                format_provenance(lift.provenance, lift.kind, stale=lift.stale, age_s=lift.age_s),
             )
         else:
-            self.lift_readout.setText("Lift: —")
-            self.lift_readout.setAccessibleDescription("No data")
-            self.motion_card.badge_label.setText("NO DATA")
+            _set_text(self.lift_readout, "Lift: —", accessible_description="No data")
+            _set_text(self.motion_card.badge_label, "NO DATA")
 
         if turn is not None and turn.position is not None:
             wrapped = turn.position % 360.0
             spd_s = f" ({turn.speed:.1f} °/s)" if turn.speed is not None and turn.speed > 0 else ""
-            self.turn_readout.setText(f"Turn: {wrapped:.1f}°{spd_s}  [{format_provenance(turn.provenance, turn.kind, stale=turn.stale, age_s=turn.age_s)}]")
-            self.turn_readout.setAccessibleDescription(f"Turning angle {wrapped:.1f} degrees")
+            _set_text(
+                self.turn_readout,
+                f"Turn: {wrapped:.1f}°{spd_s}  [{format_provenance(turn.provenance, turn.kind, stale=turn.stale, age_s=turn.age_s)}]",
+            )
         else:
-            self.turn_readout.setText("Turn: —")
-            self.turn_readout.setAccessibleDescription("No data")
+            _set_text(self.turn_readout, "Turn: —", accessible_description="No data")
 
         if ch is not None:
             obs = str(ch.observed_slot) if ch.observed_slot is not None else "—"
             req = f" → {ch.requested_slot}" if ch.requested_slot is not None and ch.requested_slot != ch.observed_slot else ""
             held = " · Specimen held" if ch.specimen_held is True else (" · Released" if ch.specimen_held is False else "")
-            self.changer_readout.setText(f"Changer slot: {obs}{req}{held}")
-            self.changer_readout.setAccessibleDescription("No data" if obs == "—" else f"Changer slot {obs}")
+            _set_text(
+                self.changer_readout,
+                f"Changer slot: {obs}{req}{held}",
+                accessible_description="No data" if obs == "—" else f"Changer slot {obs}",
+            )
         else:
-            self.changer_readout.setText("Changer slot: —")
-            self.changer_readout.setAccessibleDescription("No data")
+            _set_text(self.changer_readout, "Changer slot: —", accessible_description="No data")
 
         # Cutaway text summary
-        self.cutaway_summary.setText(
+        _set_text(
+            self.cutaway_summary,
             f"Specimen: {format_value(view.specimen_z_cm, '.2f', 'cm')} · "
             f"Turn: {format_value(turn.position % 360.0 if turn and turn.position is not None else None, '.1f', '°')} · "
-            f"{cal_text}"
+            f"{cal_text}",
         )
 
         # Fields card
@@ -963,11 +1002,12 @@ class InstrumentTwinPage(QtWidgets.QDialog):
                 if active_field.envelope_mT is not None or active_field.normalized_envelope is not None
                 else (ValueKind.REQUESTED if active_field.requested_mT is not None else ValueKind.OBSERVED)
             )
-            self.fields_card.badge_label.setText(
-                format_provenance(active_field.provenance, f_kind, stale=active_field.stale, age_s=active_field.age_s)
+            _set_text(
+                self.fields_card.badge_label,
+                format_provenance(active_field.provenance, f_kind, stale=active_field.stale, age_s=active_field.age_s),
             )
         else:
-            self.fields_card.badge_label.setText("NO DATA")
+            _set_text(self.fields_card.badge_label, "NO DATA")
 
         # SQUID card
         sq = snap.squid
@@ -975,33 +1015,34 @@ class InstrumentTwinPage(QtWidgets.QDialog):
         sq_stale = Channel.SQUID in view.stale_channels
         if sq is not None and sq.moment_emu is not None:
             si = emu_to_ampere_m2(sq.moment_emu)
-            self.squid_moment_readout.setText(f"Moment (emu): {_format_vec3(sq.moment_emu, '+.3e')}")
-            self.squid_si_readout.setText(f"Moment (A·m²): {_format_vec3(si, '+.3e')}")
+            _set_text(self.squid_moment_readout, f"Moment (emu): {_format_vec3(sq.moment_emu, '+.3e')}")
+            _set_text(self.squid_si_readout, f"Moment (A·m²): {_format_vec3(si, '+.3e')}")
             ang = format_value(sq.angle_deg, ".1f", "°")
             rng = sq.range_label or "—"
-            self.squid_detail_readout.setText(f"Range: {rng} · Angle: {ang}")
-            self.squid_card.badge_label.setText(
-                format_provenance(sq.stamp.provenance, sq.stamp.kind, stale=sq_stale, age_s=sq_age)
+            _set_text(self.squid_detail_readout, f"Range: {rng} · Angle: {ang}")
+            _set_text(
+                self.squid_card.badge_label,
+                format_provenance(sq.stamp.provenance, sq.stamp.kind, stale=sq_stale, age_s=sq_age),
             )
         else:
-            self.squid_moment_readout.setText("Moment (emu): X —  Y —  Z —")
-            self.squid_si_readout.setText("Moment (A·m²): X —  Y —  Z —")
-            self.squid_detail_readout.setText("Range: — · Angle: —")
-            self.squid_card.badge_label.setText("NO DATA")
+            _set_text(self.squid_moment_readout, "Moment (emu): X —  Y —  Z —")
+            _set_text(self.squid_si_readout, "Moment (A·m²): X —  Y —  Z —")
+            _set_text(self.squid_detail_readout, "Range: — · Angle: —")
+            _set_text(self.squid_card.badge_label, "NO DATA")
 
         # Susceptibility card
         susc = snap.susceptibility
         susc_age = channel_age(view, Channel.SUSCEPTIBILITY)
         if susc is not None and susc.corrected_cgs is not None:
             units = susc.reported_units or "cgs"
-            self.susc_readout.setText(f"Corrected: {format_value(susc.corrected_cgs, '+.4g', units)}  [{susc.phase or 'ok'}]")
-            self.susc_card.badge_label.setText(
-                format_provenance(susc.stamp.provenance, susc.stamp.kind, age_s=susc_age)
+            _set_text(self.susc_readout, f"Corrected: {format_value(susc.corrected_cgs, '+.4g', units)}  [{susc.phase or 'ok'}]")
+            _set_text(
+                self.susc_card.badge_label,
+                format_provenance(susc.stamp.provenance, susc.stamp.kind, age_s=susc_age),
             )
         else:
-            self.susc_readout.setText("Value: —")
-            self.susc_readout.setAccessibleDescription("No data")
-            self.susc_card.badge_label.setText("NO DATA")
+            _set_text(self.susc_readout, "Value: —", accessible_description="No data")
+            _set_text(self.susc_card.badge_label, "NO DATA")
 
         # Vacuum card
         vac = snap.vacuum
@@ -1010,20 +1051,23 @@ class InstrumentTwinPage(QtWidgets.QDialog):
         if vac is not None:
             pump_txt = "ON" if vac.pump_on is True else ("OFF" if vac.pump_on is False else "—")
             valve_txt = "Connected" if vac.valve_connected is True else ("Closed" if vac.valve_connected is False else "—")
-            self.vacuum_readout.setText(f"Pump: {pump_txt} · Valve: {valve_txt}")
-            self.vacuum_readout.setAccessibleDescription(f"Vacuum pump {pump_txt}, valve {valve_txt}")
+            _set_text(
+                self.vacuum_readout,
+                f"Pump: {pump_txt} · Valve: {valve_txt}",
+                accessible_description=f"Vacuum pump {pump_txt}, valve {valve_txt}",
+            )
             if vac.pressure_telemetry_available is False:
-                self.vacuum_pressure_readout.setText("Pressure: Pressure unavailable")
+                _set_text(self.vacuum_pressure_readout, "Pressure: Pressure unavailable")
             else:
-                self.vacuum_pressure_readout.setText(f"Pressure: {format_value(vac.pressure_mtorr, '.2f', 'mTorr')}")
-            self.vacuum_card.badge_label.setText(
-                format_provenance(vac.stamp.provenance, vac.stamp.kind, stale=vac_stale, age_s=vac_age)
+                _set_text(self.vacuum_pressure_readout, f"Pressure: {format_value(vac.pressure_mtorr, '.2f', 'mTorr')}")
+            _set_text(
+                self.vacuum_card.badge_label,
+                format_provenance(vac.stamp.provenance, vac.stamp.kind, stale=vac_stale, age_s=vac_age),
             )
         else:
-            self.vacuum_readout.setText("Output: —")
-            self.vacuum_readout.setAccessibleDescription("No data")
-            self.vacuum_pressure_readout.setText("Pressure: —")
-            self.vacuum_card.badge_label.setText("NO DATA")
+            _set_text(self.vacuum_readout, "Output: —", accessible_description="No data")
+            _set_text(self.vacuum_pressure_readout, "Pressure: —")
+            _set_text(self.vacuum_card.badge_label, "NO DATA")
 
         if self.raw_drawer.isVisible():
             self._update_raw_drawer(view)
@@ -1048,28 +1092,23 @@ class InstrumentTwinPage(QtWidgets.QDialog):
     def _sync_field_row(self, label: QtWidgets.QLabel, title: str, view: TwinView, kind: FieldKind) -> None:
         fv = field_view_for(view, kind)
         if fv is None or fv.provenance is Provenance.NO_DATA:
-            label.setText(f"{title}: —")
-            label.setAccessibleDescription("No data")
+            _set_text(label, f"{title}: —", accessible_description="No data")
             return
         if fv.envelope_mT is not None:
             env = format_value(fv.envelope_mT, ".2f", "mT")
             spec = f" (specimen {format_value(fv.specimen_envelope_mT, '.2f', 'mT')})" if fv.specimen_envelope_mT is not None else ""
             basis = f" · {fv.model_basis}" if fv.model_basis else ""
-            label.setText(f"{title}: {env}{spec}  [{fv.phase.name}{basis}]")
-            label.setAccessibleDescription(f"{title} {env}")
+            _set_text(label, f"{title}: {env}{spec}  [{fv.phase.name}{basis}]")
         elif fv.normalized_envelope is not None:
             pct = f"{fv.normalized_envelope * 100.0:.0f}%"
-            label.setText(f"{title}: {pct}  [{fv.phase.name} · {fv.model_basis or 'Normalized'}]")
-            label.setAccessibleDescription(f"{title} {pct}")
+            _set_text(label, f"{title}: {pct}  [{fv.phase.name} · {fv.model_basis or 'Normalized'}]")
         elif fv.requested_mT is not None:
             req = format_value(fv.requested_mT, ".2f", "mT")
             basis = f" · {fv.model_basis}" if fv.model_basis else ""
-            label.setText(f"{title}: Req {req}  [{fv.phase.name}{basis}]")
-            label.setAccessibleDescription(f"{title} requested {req}")
+            _set_text(label, f"{title}: Req {req}  [{fv.phase.name}{basis}]")
         else:
             basis = f" · {fv.model_basis}" if fv.model_basis else ""
-            label.setText(f"{title}: {fv.phase.name}{basis}")
-            label.setAccessibleDescription(f"{title} {fv.phase.name}")
+            _set_text(label, f"{title}: {fv.phase.name}{basis}")
 
     def _update_raw_drawer(self, view: TwinView | None) -> None:
         if view is None:

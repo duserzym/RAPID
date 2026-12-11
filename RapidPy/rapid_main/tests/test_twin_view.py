@@ -298,8 +298,9 @@ class TwinViewTests(unittest.TestCase):
             self._cleanup(page, card)
 
     def test_reduced_motion_persistence_and_no_pulsing(self) -> None:
+        # At now_s=9.80 (0.05 s into 0.125 s AF UP ramp), view.animating is True.
         view = make_twin_view("live", now_s=10.0)
-        clock = FakeClock(10.0)
+        clock = FakeClock(9.80)
         with TemporaryDirectory() as tmp:
             ini = QtCore.QSettings(str(Path(tmp) / "prefs.ini"), QtCore.QSettings.Format.IniFormat)
             presenter = TwinPresenter(InMemoryTwinReader(view.snapshot), now=clock, settings=ini)
@@ -308,6 +309,7 @@ class TwinViewTests(unittest.TestCase):
             try:
                 card.show()
                 self.app.processEvents()
+                self.assertTrue(presenter.view.animating)
                 self.assertEqual(presenter.timer_interval_ms, ANIMATING_INTERVAL_MS)
 
                 presenter.set_reduced_motion(True)
