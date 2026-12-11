@@ -1,5 +1,6 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -7,11 +8,115 @@ from rapid_main.config import AppConfig, VacuumConfig
 from rapid_main.dac import MccVacuumOutputs
 from rapid_main.diagnostic_services import VacuumBackendAdapter
 from rapid_main.legacy_ini import import_vb6_ini
-from rapidpy_common.hardware_safety import HardwareSafetyStore
+from rapidpy_common.hardware_safety import HardwareSafetyError, HardwareSafetyStore
 from rapidpy_common.queue_safety import QueueSafetyStore, QueueWorkflowSession
 
 
 class MccVacuumTest(unittest.TestCase):
+    def manual_station(self):
+        directory = self.enterContext(TemporaryDirectory())
+        store = QueueSafetyStore(Path(directory) / 'safety.json')
+        events = []
+
+        class Daq:
+            board = 0
+            bits = {5: 1, 6: 1}
+            stuck = None
+
+            def digital_output(self, port, bit, high):
+                pending = store.pending()
+                if pending['family'] == 'queue':
+                    assert pending['manual_vacuum_off']['status'] == 'pending'
+                else:
+                    assert pending['plan']['action'] == 'release'
+                events.append(('write', port, bit, high))
+                if bit != self.stuck:
+                    self.bits[bit] = int(high)
+
+            def digital_input(self, port, bit):
+                events.append(('read', port, bit))
+                return self.bits[bit]
+
+        daq = Daq()
+        config = VacuumConfig(port='', warn_threshold=0,
+                              mcc_outputs={'pump': [0, 1, 5], 'valve': [0, 1, 6]})
+
+        def adapter():
+            backend = VacuumBackendAdapter(config, daq_factory=lambda board: daq)
+            backend._safety_store = HardwareSafetyStore(store.path)
+            return backend
+
+        return store, daq, events, adapter
+
+    def test_manual_mcc_off_without_a_queue_or_connection(self):
+        store, _, events, adapter = self.manual_station()
+        backend = adapter()
+        with patch('rapid_main.diagnostic_services.VacuumController', side_effect=AssertionError('serial opened')):
+            with self.assertRaises(HardwareSafetyError):
+                backend.set_pump(True)
+            self.assertEqual(events, [])
+            record = backend.release_all_outputs()
+        self.assertTrue(record.safe_state_confirmed)
+        self.assertTrue(backend.output_state_known)
+        self.assertFalse(backend.is_pump_on())
+        self.assertEqual(events, [('write', 1, 6, False), ('read', 1, 6),
+                                  ('write', 1, 5, False), ('read', 1, 5)])
+        self.assertIsNone(store.pending())
+
+    def test_manual_mcc_off_retries_interrupted_vacuum_stage_without_attestations(self):
+        store, daq, events, adapter = self.manual_station()
+        backend = adapter()
+        profile = dict(helper='rapid_main_queue', resources={'vacuum': backend._binding()},
+                       stage_profiles={'vacuum': backend.queue_station_binding()})
+        session = QueueWorkflowSession.start(store, {}, profile)
+        try:
+            with session.claim() as child:
+                token = child.begin('vacuum', {'action': 'enable'}, profile['stage_profiles']['vacuum'])
+            with self.assertRaises(HardwareSafetyError):
+                backend.release_all_outputs()
+            self.assertEqual(events, [])
+        finally:
+            session.release()
+
+        backend = adapter()
+        self.assertTrue(backend.can_recover_pending)
+        from rapid_main.app import MainWindow
+        from rapid_main.device_ownership import DeviceOwnershipManager
+        window = SimpleNamespace(_measurement_backend=SimpleNamespace(has_unresolved_hardware_fault=True),
+                                 _vacuum_backend=backend, _ownership=DeviceOwnershipManager())
+        MainWindow.acquire_device(window, 'vacuum', 'vacuum_panel').release()
+        daq.stuck = 6
+        with self.assertRaisesRegex(HardwareSafetyError, 'OFF remains unverified'):
+            backend.release_all_outputs()
+        self.assertFalse(backend.output_state_known)
+        self.assertEqual(events[-2:], [('write', 1, 5, False), ('read', 1, 5)])
+        self.assertEqual(store.pending()['stage']['status'], 'pending')
+        self.assertEqual(store.pending()['manual_vacuum_off']['status'], 'pending')
+
+        daq.stuck = None
+        self.assertTrue(adapter().release_all_outputs().safe_state_confirmed)
+        state = store.pending()
+        self.assertEqual((state['stage']['token'], state['stage']['status']), (token, 'verified'))
+        self.assertEqual(state['manual_vacuum_off']['status'], 'verified')
+        self.assertEqual(store.verify_history(state), 1)
+        self.assertTrue(all(event[3] is False for event in events if event[0] == 'write'))
+
+    def test_manual_mcc_off_preserves_an_unrelated_pending_queue_stage(self):
+        store, _, _, adapter = self.manual_station()
+        backend = adapter()
+        profile = dict(helper='rapid_main_queue', resources={'vacuum': backend._binding()},
+                       stage_profiles={'vacuum': backend.queue_station_binding(), 'motion': {}})
+        session = QueueWorkflowSession.start(store, {}, profile)
+        try:
+            with session.claim() as child:
+                child.begin('motion', {'action': 'move'}, {})
+            original_stage = store.pending()['stage']
+        finally:
+            session.release()
+        self.assertTrue(backend.release_all_outputs().safe_state_confirmed)
+        self.assertEqual(store.pending()['stage'], original_stage)
+        self.assertEqual(store.pending()['manual_vacuum_off']['status'], 'verified')
+
     def test_station_bindings_and_no_serial_fallback(self):
         config = AppConfig()
         ini = Path(__file__).resolve().parents[3] / "VB6" / "settings" / "Paleomag_v3.INI"

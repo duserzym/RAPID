@@ -78,10 +78,15 @@ class QueueRunCooler:
                    for label in command['measurement_labels'])
 
     def require_on(self):
-        if self.wiring is not None and (
-                self._phase() != 'on' or not self.thermal.cooler_active
+        if self.wiring is None:
+            return
+        phase = self._phase()
+        if (phase != 'on' or not self.thermal.cooler_active
                 or self.thermal is not getattr(self.backend._af_demag, '_thermal', None)):
-            raise HardwareSafetyError('The original AF run cooler must verify ON before treatment.')
+            message = 'The original AF run cooler must verify ON before treatment.'
+            if phase == 'off':
+                message += ' The cooler stays OFF for the rest of this run. Later AF steps require a new run.'
+            raise HardwareSafetyError(message)
 
     def stop(self):
         if self.wiring is None:
@@ -102,6 +107,7 @@ class QueueRunCooler:
             # intent cannot be saved, and keep the original latch for recovery.
             readback = self.thermal.stop_run_cooling(self.session.token, tuple(self.wiring))
         journal.record_cooler(self.wiring, 'off', readback=readback)
+        return True
 
     def release(self):
         if self.wiring is not None:

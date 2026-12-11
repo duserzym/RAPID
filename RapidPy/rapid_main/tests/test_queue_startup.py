@@ -235,6 +235,21 @@ class QueueStartupTests(QueueStartupFixture, unittest.TestCase):
         self.assertFalse(self.vacuum.output_state_known)
         self.assertEqual(self.store.pending()['stage']['status'], 'pending')
 
+    def test_dual_vacuum_skips_mcc_pump_on_after_serial_on_failure(self):
+        _, writes, _ = self.use_mcc_vacuum(port='COM11')
+        self.vacuum_serial._responses['10MFF'] = 'ERR'
+        self.prepare()
+        worker = self.command(self.backend.start_queue_lifetime)
+        self.assertFalse(worker.ok)
+        self.assertIn('serial pump', worker.error)
+        self.assertEqual(writes, [(1, 6, False)])
+        self.assertIn(b'10MFF', self.vacuum_serial.writes)
+        controller = self.vacuum._pump_only_controller
+        self.assertIsNone(controller._motor_powered)
+        self.assertIs(controller._valve_connected, False)
+        self.assertFalse(self.vacuum.output_state_known)
+        self.assertEqual(self.store.pending()['stage']['status'], 'pending')
+
     def test_enabled_cooler_stays_on_across_ramp_contexts_until_terminal(self):
         _, events = self.use_cooler()
         startup = self.prepare()
@@ -298,6 +313,7 @@ class QueueStartupTests(QueueStartupFixture, unittest.TestCase):
         worker.stop()
         worker.run()
         self.assertIn('cancelled', worker.error)
+        self.assertIn('OFF for the rest of this run', worker.error)
         self.assertEqual(events[-1], ('off_pending', 1, 2, False))
         self.assertEqual(self.store.pending()['cooler']['off_readback'], 0)
         with startup.session.claim(), self.assertRaisesRegex(HardwareSafetyError, 'must verify ON'):

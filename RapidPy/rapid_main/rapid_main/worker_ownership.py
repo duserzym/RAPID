@@ -2,6 +2,8 @@
 from contextlib import nullcontext
 from inspect import getattr_static
 
+QUEUE_COOLER_OFF_MESSAGE = 'The queue cooler is OFF for the rest of this run. Later AF steps require a new run.'
+
 
 def worker_claim(backend):
     # Only use a declared capability, never one invented by dynamic proxies.
@@ -12,4 +14,4 @@ def worker_claim(backend):
 
 def stop_queue_cooling(backend):
     if getattr_static(backend, 'stop_queue_cooling', None) is not None:
-        backend.stop_queue_cooling()
+        return backend.stop_queue_cooling()

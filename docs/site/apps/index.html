@@ -721,8 +721,6 @@
         status: "In Progress",
         statusClass: "wip",
         summary: "Unified operator shell that launches and coordinates the migrated subsystem panels while the full Python backend comes online.",
-        screenshot: "../images/rapid-v4-main-shell-overview.png",
-        screenshotAlt: "RapidPy system shell screenshot",
         placeholderIcon: "⚗️",
         facts: [
           ["Module", "RapidPy/system_shell"],
@@ -735,12 +733,14 @@
         ],
         launch: "conda activate paleomag\npython RapidPy/system_shell/main.py",
         notes: [
-          "This page currently points to the standalone launcher module rather than the deeper rapid_main orchestration work.",
+          "For integrated diagnostics, install RapidPy and launch rapid-main. In Hardware mode with the station INI and MCC Universal Library for Windows, open Diagnostics → Vacuum and choose Release / all vacuum outputs OFF. Secure any specimen independently before release.",
+          "The action verifies MCC valve and pump OFF and can clear an interrupted vacuum stage. The queue still requires station recovery. PCI-DAS6030 bench verification is pending. With an empty rod and the station idle, use Diagnostics → Read Configured DAQ Channel to check AUX bits 5, 6 and 2 (DO-0-CH5, DO-0-CH6 and DO-0-CH2).",
           "A dedicated manual is still pending."
         ],
         links: [
           ["App source folder", "RapidPy/system_shell", "https://github.com/duserzym/RAPID/tree/main/RapidPy/system_shell"],
-          ["README", "RapidPy/system_shell/README.md", "https://github.com/duserzym/RAPID/blob/main/RapidPy/system_shell/README.md"]
+          ["README", "RapidPy/system_shell/README.md", "https://github.com/duserzym/RAPID/blob/main/RapidPy/system_shell/README.md"],
+          ["MCC vacuum release and DAQ readback", "Operator instructions for rapid-main", "https://github.com/duserzym/RAPID/blob/main/docs/queue-vacuum-binding.md"]
         ]
       },
       "data-viewer": {

@@ -9,7 +9,7 @@ import uuid
 from rapidpy_common.hardware_safety import HardwareSafetyError
 from rapidpy_common.queue_safety import QueueWorkflowSession
 from rapidpy_common.vacuum_diagnostic_safety import (
-    vacuum_binding, vacuum_output_evidence, vacuum_serial_off_acknowledged,
+    vacuum_binding, vacuum_output_evidence, vacuum_serial_acknowledged,
 )
 
 
@@ -21,7 +21,7 @@ class MccQueueVacuumTransport:
         self._serial_controller = serial_controller
         self._port, self._baud = '', 9600
         self._connected = False
-        self._motor_powered = self._valve_connected = False
+        self._motor_powered = self._valve_connected = None
         self._acknowledgements = []
 
     @property
@@ -38,7 +38,7 @@ class MccQueueVacuumTransport:
 
     @property
     def is_enabled(self):
-        return self._motor_powered and self._valve_connected
+        return self._motor_powered is True and self._valve_connected is True
 
     @property
     def acknowledgements(self):
@@ -59,6 +59,10 @@ class MccQueueVacuumTransport:
         self._connected = False
 
     def _write(self, output, enabled, serial_method):
+        if type(enabled) is not bool:
+            raise HardwareSafetyError('Vacuum output requires an explicit boolean state.')
+        state_attr = '_motor_powered' if output == 'pump' else '_valve_connected'
+        setattr(self, state_attr, None)
         errors = []
         serial = self._serial_controller
         if serial is not None:
@@ -69,24 +73,22 @@ class MccQueueVacuumTransport:
                 errors.append(f'serial {output}: {exc}')
             replies = serial.acknowledgements
             self._acknowledgements.extend(replies)
-            if not errors and not enabled and (len(replies) != 1
-                    or not vacuum_serial_off_acknowledged(output, replies[0])):
-                errors.append(f'serial {output}: OFF was not positively acknowledged.')
-        if output in self.mcc_bindings:
+            if not errors and (len(replies) != 1 or not vacuum_serial_acknowledged(output, enabled, replies[0])):
+                errors.append(f'serial {output}: {"ON" if enabled else "OFF"} was not positively acknowledged.')
+        if output in self.mcc_bindings and (not enabled or not errors):
             try:
                 self._acknowledgements.append(self._outputs.write(output, enabled))
             except Exception as exc:
                 errors.append(f'MCC {output}: {exc}')
         if errors:
             raise HardwareSafetyError('; '.join(errors))
+        setattr(self, state_attr, enabled)
 
     def set_motor_power(self, enabled):
         self._write('pump', enabled, 'set_motor_power')
-        self._motor_powered = enabled
 
     def set_valve_connect(self, enabled):
         self._write('valve', enabled, 'set_valve_connect')
-        self._valve_connected = enabled
 
     def set_enabled(self, enabled):
         if enabled:
@@ -130,6 +132,33 @@ class QueueVacuumRecord:
             else f"{item['command']}: {item['reply']}"
             for item in self.raw_acknowledgements]
         return snapshot
+
+
+def manual_vacuum_off(transport, profile):
+    """Try both OFF commands even if serial connection or one output fails."""
+    errors = []
+    transport.reset_acknowledgements()
+    try:
+        try:
+            if not transport.is_connected:
+                transport.connect(profile['port'], profile['baud'])
+        except Exception as exc:
+            errors.append(f'Vacuum serial connection failed: {exc}')
+        try:
+            transport.set_enabled(False)
+        except Exception as exc:
+            errors.append(str(exc))
+    finally:
+        try:
+            transport.disconnect()
+        except Exception as exc:
+            errors.append(f'Vacuum serial close failed: {exc}')
+    evidence = transport.acknowledgements
+    if not errors and not vacuum_output_evidence(profile, 'release', evidence, positive_off=True):
+        errors.append('Both configured vacuum outputs require verified OFF evidence.')
+    return QueueVacuumRecord('release', profile, evidence, False, not errors, '; '.join(errors),
+        record_id=uuid.uuid4().hex, timestamp_iso=datetime.now(timezone.utc).isoformat(),
+        output_state_acknowledged=not errors)
 
 
 def queue_vacuum_binding(adapter):

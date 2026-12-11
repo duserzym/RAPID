@@ -33,7 +33,8 @@ def restart_stage(state):
         if (stage['status'] == 'pending' and action != 'queue_terminal_close'
                 and stage['family'] in {'motion', 'acquisition', 'af', 'arm', 'pulse', 'rrm', 'vacuum'}):
             return 'containment'
-    if state.get('cooler', {}).get('phase') in {'enable_pending', 'on', 'off_pending'}:
+    if ('manual_vacuum_off' in state
+            or state.get('cooler', {}).get('phase') in {'enable_pending', 'on', 'off_pending'}):
         return 'containment'
     description = (f"{stage['family']} / {stage['plan'].get('action', 'unknown')} ({stage['status']})"
                    if stage is not None else 'startup before the first stage')

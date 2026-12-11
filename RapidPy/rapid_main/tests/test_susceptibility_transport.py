@@ -24,13 +24,18 @@ class _Serial:
     def __init__(self, responses: list[bytes], **kwargs) -> None:
         self.responses = list(responses)
         self.kwargs = kwargs
-        self.is_open = True
+        self.is_open = kwargs['port'] is not None
         self.writes: list[bytes] = []
         self.reset_input_calls = 0
         self.reset_output_calls = 0
         self.closed = False
         self.rts = True
         self.command_events = []
+        self.opened_with = None
+
+    def open(self) -> None:
+        self.opened_with = (self.port, self.rts)
+        self.is_open = True
 
     def reset_input_buffer(self) -> None:
         self.command_events.append(("purge RX", self.rts))
@@ -87,6 +92,8 @@ class TestSusceptibilitySerialClient(unittest.TestCase):
         response = client.zero()
 
         self.assertEqual(response, "OK\r")
+        self.assertIsNone(transport.kwargs['port'])
+        self.assertEqual(transport.opened_with, ('COM7', False))
         self.assertEqual(transport.writes, [b"Z\r\n"])
         self.assertEqual(transport.command_events, [("purge TX", False), ("purge RX", False), (b"Z\r\n", False)])
         events = client.communication_events()

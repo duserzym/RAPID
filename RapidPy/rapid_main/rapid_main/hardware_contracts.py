@@ -856,7 +856,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
     def stop_queue_cooling(self):
         startup = getattr(self, '_queue_startup', None)
         if startup is not None:
-            startup.cooler.stop()
+            return startup.cooler.stop()
 
     def retry_queue_terminal_settlement(self):
         """Retry only the original journaled closes/publication, never return motion."""
