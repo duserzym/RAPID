@@ -68,6 +68,8 @@ jobs:
           retention-days: 14
       - name: Build the portable release
         shell: pwsh
+        env:
+          RAPIDPY_SKIP_INSTALL: '1'
         run: .\installer\build_rapid_main.ps1 -Python (Get-Command python.exe).Source -SourceRevision $env:GITHUB_SHA
       - name: Upload the exact bundle for qualification
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0

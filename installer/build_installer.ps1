@@ -3,7 +3,7 @@
     Builds the RapidPy Gaussmeter installer.
 
 .DESCRIPTION
-    1. Packages the Python app with PyInstaller (one-folder bundle).
+    1. Packages the Python app with PyInstaller (one-file executable).
     2. Compiles the Inno Setup installer script into a single .exe installer.
 
 .REQUIREMENTS
@@ -23,7 +23,7 @@
     Skip the PyInstaller step (use existing dist\ output).
 
 .PARAMETER SkipInnoSetup
-    Skip the Inno Setup step (produce only the PyInstaller bundle).
+    Skip the Inno Setup step (produce only the PyInstaller executables).
 
 .EXAMPLE
     # Full build
@@ -52,8 +52,8 @@ $SpecFile        = Join-Path $PSScriptRoot "rapid_gaussmeter.spec"
 $DrvInstSpecFile = Join-Path $PSScriptRoot "install_fwbell_drivers.spec"
 $IssFile    = Join-Path $PSScriptRoot "rapid_gaussmeter_installer.iss"
 $DistDir    = Join-Path $RepoRoot "dist"
-$BundleDir  = Join-Path $DistDir "RapidPy_Gaussmeter"
-$DrvBundleDir = Join-Path $DistDir "install_fwbell_drivers"
+$AppExe     = Join-Path $DistDir "RapidPy_Gaussmeter.exe"
+$DriverExe = Join-Path $DistDir "install_fwbell_drivers.exe"
 
 Write-Host ""
 Write-Host "==== RapidPy Gaussmeter Installer Build ====" -ForegroundColor Cyan
@@ -88,12 +88,14 @@ if (-not $SkipPyInstaller) {
         Pop-Location
     }
 
-    if (-not (Test-Path $BundleDir)) {
-        Write-Error "Expected PyInstaller output not found: $BundleDir"
+    if (-not (Test-Path $AppExe)) {
+        Write-Error "Expected PyInstaller output not found: $AppExe"
         exit 1
     }
 
-    Write-Host "  Bundle created: $BundleDir" -ForegroundColor Green
+    Write-Host "  Executable created: $AppExe" -ForegroundColor Green
+
+    $builtApps = @("gaussmeter_control")
 
     # Step 1b: Driver installer bundle
     Write-Host ""
@@ -104,9 +106,10 @@ if (-not $SkipPyInstaller) {
             conda run -n $CondaEnv --no-capture-output `
                 pyinstaller $DrvInstSpecFile --noconfirm --clean
             if ($LASTEXITCODE -ne 0) {
-                Write-Warning "Driver installer PyInstaller failed (exit $LASTEXITCODE) – continuing without it."
+                Write-Warning "Driver installer PyInstaller failed (exit $LASTEXITCODE). Continuing without it."
             } else {
-                Write-Host "  Driver installer bundle created: $DrvBundleDir" -ForegroundColor Green
+                Write-Host "  Driver installer executable created: $DriverExe" -ForegroundColor Green
+                $builtApps += "install_fwbell_drivers"
             }
         } finally {
             Pop-Location
@@ -114,10 +117,13 @@ if (-not $SkipPyInstaller) {
     } else {
         Write-Host "  Driver installer spec not found, skipping." -ForegroundColor DarkGray
     }
+    if ($env:RAPIDPY_SKIP_INSTALL -ne "1") {
+        & (Join-Path $RepoRoot "tools\install_windows_apps.ps1") -App $builtApps -DistDir $DistDir
+    }
 } else {
     Write-Host "-- Step 1: Skipped (PyInstaller) --" -ForegroundColor DarkGray
-    if (-not (Test-Path $BundleDir)) {
-        Write-Error "No existing bundle found at $BundleDir. Run without -SkipPyInstaller first."
+    if (-not (Test-Path $AppExe)) {
+        Write-Error "No existing executable found at $AppExe. Run without -SkipPyInstaller first."
         exit 1
     }
 }

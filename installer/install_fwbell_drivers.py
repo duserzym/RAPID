@@ -34,6 +34,7 @@ import tkinter as tk
 # ── Constants ─────────────────────────────────────────────────────────────────
 
 DRIVER_FILES = ("usb5100.dll", "libusb0.dll")
+APP_USER_MODEL_ID = "RapidPy.FWBellDriverInstaller"
 
 DEST_DIR = Path(r"C:\Program Files\RapidPy\Gaussmeter\drivers")
 
@@ -224,6 +225,7 @@ def main() -> int:
 
     if args.silent:
         return run_silent()
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
     return run_gui()
 
 
