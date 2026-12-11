@@ -41,6 +41,7 @@ class VacuumDialog(QtWidgets.QDialog):
     ) -> None:
         super().__init__(parent)
         self._backend: VacuumBackend = backend or VacuumNoCommBackend()
+        self._manual_mcc_release = getattr(self._backend, 'manual_mcc_release_available', False) is True
         self._command_thread = self._command_worker = None
         self._closing = False
         self._close_release_attempted = self._close_disconnect_attempted = False
@@ -113,10 +114,14 @@ class VacuumDialog(QtWidgets.QDialog):
         connection.addWidget(self._connect_btn)
         connection.addWidget(self._disconnect_btn)
         vl.addLayout(connection)
+        self._connect_btn.setVisible(not self._manual_mcc_release)
+        self._disconnect_btn.setVisible(not self._manual_mcc_release)
         self._binding_lbl = QtWidgets.QLabel()
         self._binding_lbl.setWordWrap(True)
         cfg = getattr(self._backend, '_cfg', None)
         self._binding_lbl.setText(f'Configured vacuum: {cfg.port} / {cfg.baud} baud' if cfg and getattr(cfg, 'port', '') else 'Vacuum connection follows the configured backend.')
+        if self._manual_mcc_release and not getattr(cfg, 'port', ''):
+            self._binding_lbl.setText('Configured vacuum uses MCC outputs.')
         vl.addWidget(self._binding_lbl)
 
         read_frame = QtWidgets.QFrame()
@@ -182,15 +187,18 @@ class VacuumDialog(QtWidgets.QDialog):
             "Starts or stops the configured vacuum pump backend."
         )
         self._pump_btn.toggled.connect(self._on_pump_toggle)
+        self._pump_btn.setVisible(not self._manual_mcc_release)
         pump_row.addWidget(self._pump_btn)
         pump_row.addStretch()
         root.addLayout(pump_row)
-        self._release_btn = QtWidgets.QPushButton('Release / Verify Off')
+        self._release_btn = QtWidgets.QPushButton('Release / all vacuum outputs OFF' if self._manual_mcc_release else 'Release / Verify Off')
         self._release_btn.setAccessibleName('Release vacuum and verify off commands')
         self._release_btn.setAccessibleDescription('Recovers the original vacuum operation by independently acknowledging valve-off and pump-off commands. No pressure or grip telemetry is available.')
         self._release_btn.clicked.connect(self._release)
         root.addWidget(self._release_btn)
         evidence = QtWidgets.QLabel('Live legacy vacuum uses command acknowledgements. Physical pressure and specimen grip are not measured. Saved AutoPump never enables live outputs on startup.')
+        if self._manual_mcc_release:
+            evidence.setText('Secure any specimen independently before release. The panel verifies MCC valve and pump OFF by digital readback.')
         evidence.setWordWrap(True)
         vl.addWidget(evidence)
 
@@ -241,9 +249,14 @@ class VacuumDialog(QtWidgets.QDialog):
             return
         state = "On" if on else "Off"
         level = "simulated" if self._backend.simulated else ("active" if on else "neutral")
+        text = f'Pump is {state.lower()}'
+        if self._manual_mcc_release and on is False:
+            text = 'Pump and valve verified OFF'
+        elif getattr(self._backend, 'pressure_telemetry_available', True) is False:
+            text = f'Pump / valve commanded {state.lower()}'
         set_semantic_status(
             self._pump_state_lbl,
-            f"Pump / valve commanded {state.lower()}" if getattr(self._backend, 'pressure_telemetry_available', True) is False else f"Pump is {state.lower()}",
+            text,
             level,
             accessible_name="Vacuum pump state",
         )
@@ -284,7 +297,7 @@ class VacuumDialog(QtWidgets.QDialog):
                 status = self._backend.status()
             except Exception:
                 status = "Vacuum backend is disconnected"
-            self._set_status(status, "unavailable")
+            self._set_status(status, 'ready' if self._manual_mcc_release and pump_on is False else 'unavailable')
             self._pump_btn.setEnabled(False)
 
         self._set_pump_state(pump_on)
@@ -298,7 +311,7 @@ class VacuumDialog(QtWidgets.QDialog):
         self._connect_btn.setEnabled(bool(available and not connected and not busy and callable(getattr(self._backend, 'connect', None))))
         self._disconnect_btn.setEnabled(bool(connected and not busy and not getattr(self._backend, 'outputs_held', False) and callable(getattr(self._backend, 'disconnect', None))))
         self._pump_btn.setEnabled(connected and not busy and not recovery)
-        self._release_btn.setEnabled(connected and not busy)
+        self._release_btn.setEnabled((connected or self._manual_mcc_release) and not busy)
         if self._last_error:
             self._set_status(self._last_error, 'error')
 
@@ -351,13 +364,16 @@ class VacuumDialog(QtWidgets.QDialog):
             self._start_command('Disconnect', action)
 
     def _release(self):
-        self._start_command('Release / Verify Off', lambda: self._backend.set_pump(False))
+        if self._manual_mcc_release:
+            self._start_command(self._release_btn.text(), self._backend.release_all_outputs)
+        else:
+            self._start_command('Release / Verify Off', lambda: self._backend.set_pump(False))
 
     def _on_pump_toggle(self, on: bool) -> None:
         self._start_command('Pump On' if on else 'Release / Verify Off', lambda: self._backend.set_pump(on))
 
     def _refresh(self) -> None:
-        if self._command_thread is not None or self._closing:
+        if self._manual_mcc_release or self._command_thread is not None or self._closing:
             return
         snapshot = read_vacuum_snapshot(
             self._backend,

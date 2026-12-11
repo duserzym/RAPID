@@ -1081,7 +1081,7 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         try:
             self._controller.recover_safe_field()
         finally:
-            if not self._thermal.cooler_active:
+            if not self._thermal.cooler_active and not self._thermal.cooler_run_owned:
                 self._thermal.verify_cooler_off()
         self._status = "AF processes stopped, ramp output zeroed and relay clear verified."
         self._communication_logger.info(self._status)
@@ -1096,7 +1096,7 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         self._communication_logger.sent(payload, detail="AF safe field reset")
         try:
             relay_word = self._controller.set_af_relays("off", one_chan_on=True)
-            if not self._thermal.cooler_active:
+            if not self._thermal.cooler_active and not self._thermal.cooler_run_owned:
                 self._thermal.verify_cooler_off()
         except Exception as exc:
             self._status = f"AF safe field reset failed: {exc}"
@@ -2518,9 +2518,9 @@ class DCMotorBackendAdapter(_BaseBackend, DCMotorBackend):
 
 
 class VacuumBackendAdapter(_BaseBackend, VacuumBackend):
-    """Adapter-backed vacuum controller using the shared updown_control vacuum client."""
+    """Native vacuum with serial diagnostics, queue control and manual MCC OFF."""
 
-    def __init__(self, cfg: VacuumConfig | None = None) -> None:
+    def __init__(self, cfg: VacuumConfig | None = None, *, daq_factory=None) -> None:
         super().__init__(simulated=False)
         self._cfg = copy.deepcopy(cfg or VacuumConfig())
         self.pressure_telemetry_available = False
@@ -2534,17 +2534,22 @@ class VacuumBackendAdapter(_BaseBackend, VacuumBackend):
         self._safety_store = HardwareSafetyStore(default_safety_path())
         self._hold_session = None
         self._queue_binding = None
+        self._mcc_release_transport = None
         self._state_lock = threading.RLock()
         self._operation_active = False
         self.output_state_known = False
         if not self._cfg.enabled:
             raise HardwareUnavailableError("Vacuum is disabled by the station settings.")
+        self._mcc_outputs = None
         if self._cfg.mcc_outputs:
-            raise HardwareUnavailableError("This vacuum configuration requires MCC-aware queue ownership and recovery.")
-        if VacuumController is None:
+            from rapidpy_common.mcc_daq import MccDaq
+            from .dac import MccVacuumOutputs
+            self._mcc_outputs = MccVacuumOutputs(self._cfg.mcc_outputs, daq_factory=daq_factory or MccDaq,
+                                                 require_both=not self._cfg.port.strip())
+        if self._cfg.port.strip() and VacuumController is None:
             raise HardwareUnavailableError("Vacuum controller dependency is unavailable.")
-        if not str(self._cfg.port).strip():
-            raise HardwareUnavailableError("Vacuum serial port is not configured.")
+        if not (self._cfg.port.strip() or self._mcc_outputs):
+            raise HardwareUnavailableError("Vacuum serial port or MCC outputs must be configured.")
 
     @property
     def operation_active(self):
@@ -2553,19 +2558,33 @@ class VacuumBackendAdapter(_BaseBackend, VacuumBackend):
     @property
     def outputs_held(self):
         return bool((self._hold_session and self._hold_session.active)
-                    or (self._queue_binding is not None and self._queue_binding.held))
+                    or (self._queue_binding is not None and self._queue_binding.held)
+                    or (self._mcc_release_transport is not None and self._mcc_release_transport._serial is not None))
+
+    @property
+    def manual_mcc_release_available(self):
+        return self._mcc_outputs is not None
 
     @property
     def can_recover_pending(self):
         pending = self._safety_store.pending()
+        if self.manual_mcc_release_available:
+            return bool(pending and pending['profile'].get('resources', {}).get('vacuum') == self._binding()
+                        and (pending['family'], pending['profile'].get('helper')) in {
+                            ('queue', 'rapid_main_queue'), ('station_diagnostic', 'rapid_main_mcc_vacuum_off')})
         return bool(pending and pending['family'] == 'station_diagnostic' and
                     pending['profile'].get('helper') == 'rapid_main_vacuum')
 
     def _binding(self):
-        return {'port': self._cfg.port.strip().upper(), 'baud': int(self._cfg.baud or 9600)}
+        binding = {'port': self._cfg.port.strip().upper(), 'baud': int(self._cfg.baud or 9600)}
+        if self._cfg.mcc_outputs:
+            binding['mcc_outputs'] = {output: list(channel) for output, channel in self._cfg.mcc_outputs.items()}
+        return binding
 
     def _check_pending(self):
         from rapidpy_common.hardware_safety import HardwareSafetyError
+        if self._mcc_outputs is not None:
+            raise HardwareSafetyError('Use Release / all vacuum outputs OFF for manual MCC vacuum control.')
         pending = self._safety_store.pending()
         if pending is not None:
             expected = {'helper': 'rapid_main_vacuum', 'resources': {'vacuum': self._binding()}}
@@ -2647,6 +2666,8 @@ class VacuumBackendAdapter(_BaseBackend, VacuumBackend):
             return self._queue_binding.error or ('Queue vacuum output state is unverified; original queue ownership is retained.'
                 if not self.output_state_known else 'Queue vacuum is commanded held; original queue ownership is retained.'
                 if self.outputs_held else 'Queue vacuum release is acknowledged; the queue still owns the transport.')
+        if self.manual_mcc_release_available:
+            return self._status if self.output_state_known else 'MCC vacuum state is unverified. Use Release / all vacuum outputs OFF.'
         if self.outputs_held:
             return 'Vacuum release is unverified; recover the original hold.' if self._hold_session.faulted else 'Vacuum commanded on; station ownership is retained until verified release.'
         if self.can_recover_pending:
@@ -2687,13 +2708,73 @@ class VacuumBackendAdapter(_BaseBackend, VacuumBackend):
     def recover_release(self):
         self.set_pump(False)
 
+    def release_all_outputs(self):
+        """Verify the configured MCC vacuum OFF without taking over queue recovery."""
+        from rapidpy_common.hardware_safety import HardwareSafetyError
+        from rapidpy_common.queue_safety import QueueSafetyStore
+        from .queue_vacuum import MccQueueVacuumTransport, manual_vacuum_off
+
+        with self._state_lock:
+            if not self.manual_mcc_release_available or self._queue_binding is not None:
+                raise HardwareSafetyError('Manual MCC vacuum OFF requires configured MCC outputs and no live queue owner.')
+            self._operation_active = True
+            self.output_state_known = False
+            store = QueueSafetyStore(self._safety_store.path)
+            try:
+                with store.operation_lease():
+                    binding = self._binding()
+                    if binding['mcc_outputs'] != {name: list(channel) for name, channel in self._mcc_outputs.bindings.items()}:
+                        raise HardwareSafetyError('Restore the original configured MCC vacuum wiring before switching outputs OFF.')
+                    pending = store.pending()
+                    queued = pending is not None and pending['family'] == 'queue'
+                    owner = dict(helper='rapid_main_mcc_vacuum_off', resources={'vacuum': binding})
+                    if queued:
+                        token = pending['token']
+                        store.record_manual_vacuum_off(token, binding)
+                        profile = pending['profile']['stage_profiles']['vacuum']
+                    elif pending is None:
+                        token = store.begin('station_diagnostic', {'action': 'release'}, owner)
+                        profile = binding
+                    elif pending['family'] == 'station_diagnostic' and pending['profile'] == owner:
+                        token, profile = pending['token'], binding
+                    else:
+                        raise HardwareSafetyError('Recover the unfinished operation with its original wiring before switching vacuum OFF.')
+
+                    if self._mcc_release_transport is None:
+                        serial = VacuumController(trace=self._trace) if binding['port'] else None
+                        self._mcc_release_transport = MccQueueVacuumTransport(self._mcc_outputs, serial)
+                    transport = self._mcc_release_transport
+                    record = manual_vacuum_off(transport, profile)
+                    if transport._serial is None:
+                        self._mcc_release_transport = None
+                    if queued:
+                        store.record_manual_vacuum_off(token, binding, record)
+                    else:
+                        store.finish(token, owner, record)
+                    if not record.safe_state_confirmed:
+                        raise HardwareSafetyError('Vacuum OFF remains unverified: ' + record.error)
+                    self.output_state_known = True
+                    self._status = 'Vacuum valve and pump OFF verified.'
+                    if queued:
+                        self._status += ' The original queue still requires station recovery.'
+                    return record
+            finally:
+                self._operation_active = False
+
     def queue_station_binding(self):
         from .queue_vacuum import queue_vacuum_binding
         return queue_vacuum_binding(self)
 
     def queue_connect(self, session):
-        from .queue_vacuum import QueueVacuumBinding
+        from .queue_vacuum import MccQueueVacuumTransport, QueueVacuumBinding
+
+        def transport():
+            serial = VacuumController(trace=self._trace) if self._cfg.port.strip() else None
+            return MccQueueVacuumTransport(self._mcc_outputs, serial) if self._mcc_outputs is not None else serial
+
         with self._state_lock:
+            if self._mcc_release_transport is not None:
+                raise HardwareError('Retry manual vacuum OFF to settle the original diagnostic transport.')
             self._operation_active = True
             try:
                 if self._queue_binding is None:
@@ -2703,7 +2784,7 @@ class VacuumBackendAdapter(_BaseBackend, VacuumBackend):
                     if prior._lease is not None or prior.token != session.token or not session.is_recovery:
                         raise HardwareError('Another queue lifetime already owns this vacuum transport.')
                     self._queue_binding = QueueVacuumBinding(self, session)
-                self._queue_binding.connect(lambda: VacuumController(trace=self._trace))
+                self._queue_binding.connect(transport)
             finally:
                 self._operation_active = False
 
@@ -2747,7 +2828,7 @@ class VacuumBackendAdapter(_BaseBackend, VacuumBackend):
             return self._queue_binding.release_for_shutdown(evidence)
 
     def queue_close_shutdown_transport(self, session, release):
-        """Retain the live queue connection until both OFF replies verify."""
+        """Retain the live queue connection until both outputs verify OFF."""
         with self._state_lock:
             session.child_store._owned()
             binding = self._queue_binding
@@ -2757,14 +2838,16 @@ class VacuumBackendAdapter(_BaseBackend, VacuumBackend):
             self.output_state_known = False
             if self._pump_only_controller is not None:
                 self._pump_only_controller.disconnect()
-                if self._pump_only_controller._serial is not None:
-                    raise HardwareError('The original vacuum handle remains open.')
+                if self._pump_only_controller.is_connected or self._pump_only_controller._serial is not None:
+                    raise HardwareError('The original vacuum transport remains connected.')
             self._queue_binding = None
             self._hold_session = None
 
     def is_pump_on(self) -> bool:
         if not self.output_state_known:
             raise HardwareUnavailableError('Vacuum output state has not been acknowledged in this session.')
+        if self.manual_mcc_release_available and self._queue_binding is None:
+            return False
         controller = self._require_controller()
         # Diagnostic operations use the historical combined-output interface.
         # Queue transfers use the validated native transport and split states.
@@ -2773,14 +2856,15 @@ class VacuumBackendAdapter(_BaseBackend, VacuumBackend):
     def is_valve_connected(self) -> bool:
         if not self.output_state_known:
             raise HardwareUnavailableError('Vacuum output state has not been acknowledged in this session.')
+        if self.manual_mcc_release_available and self._queue_binding is None:
+            return False
         controller = self._require_controller()
         return bool(controller._valve_connected if self._queue_binding is not None else controller.is_enabled)
 
     def read_pressure(self) -> float:
         self._require_controller()
         raise HardwareUnavailableError(
-            "The legacy vacuum serial controller provides motor/valve acknowledgements "
-            "but no pressure telemetry."
+            "The configured vacuum transport provides output evidence but no pressure telemetry."
         )
 
 

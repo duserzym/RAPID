@@ -27,6 +27,7 @@ class InstrumentHandleTests(unittest.TestCase):
     def test_bridge_failed_open_and_failed_cleanup_retains_handle_without_replacement(self):
         handle = SerialHandle()
         handle.is_open = False
+        handle.open = lambda: None
         factory_calls = []
         def factory(**kwargs):
             factory_calls.append(kwargs)
@@ -47,6 +48,7 @@ class InstrumentHandleTests(unittest.TestCase):
     def test_bridge_failed_open_successful_cleanup_has_no_remaining_handle(self):
         handle = SerialHandle()
         handle.is_open, handle.fail = False, False
+        handle.open = lambda: None
         client = SusceptibilitySerialClient(SusceptibilityTransportConfig(port='COM7'), serial_factory=lambda **kw: handle)
         with self.assertRaises(SusceptibilityTransportError):
             client.connect()

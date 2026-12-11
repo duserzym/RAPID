@@ -1,7 +1,7 @@
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 from rapid_main.daq_diagnostics import DaqDiagnostics, read_daq_channels
 from rapidpy_common.hardware_safety import HardwareSafetyError, HardwareSafetyStore
@@ -87,3 +87,15 @@ class DaqDiagnosticTest(unittest.TestCase):
             owns_station.return_value = True
             self.assertEqual(service.read("AI-0-CH2"), 1.25)
             daq.analog_input.assert_called_once_with(2, 100)
+
+    def test_station_vacuum_and_cooler_outputs_use_read_only_aux_bits(self):
+        ini = Path(__file__).resolve().parents[3] / 'VB6' / 'settings' / 'Paleomag_v3.INI'
+        daq = Mock(spec=MccDaq)
+        daq.digital_input.side_effect = [1, 0, 1]
+        factory = Mock(return_value=daq)
+        with tempfile.TemporaryDirectory() as root:
+            service = DaqDiagnostics(read_daq_channels(ini), mcc_factory=factory, adwin=None,
+                                     owns_station=lambda: True, store=HardwareSafetyStore(Path(root) / 'safety.json'))
+            self.assertEqual([service.read(f'DO-0-CH{bit}') for bit in (5, 6, 2)], [1, 0, 1])
+        factory.assert_called_once_with(0)
+        self.assertEqual(daq.mock_calls, [call.digital_input(1, bit) for bit in (5, 6, 2)])

@@ -23,9 +23,11 @@ def write_verified_bit(daq, port: int, bit: int, high: bool) -> int:
 class MccVacuumOutputs:
     """Low-level pump/valve I/O for a caller that owns vacuum and release authority."""
 
-    def __init__(self, bindings, *, daq_factory):
+    def __init__(self, bindings, *, daq_factory, require_both=True):
         self.bindings = {name: tuple(values) for name, values in bindings.items()}
-        if (set(self.bindings) != {"pump", "valve"} or len(set(self.bindings.values())) != 2
+        outputs = set(self.bindings)
+        if (not outputs or outputs - {"pump", "valve"} or (require_both and len(outputs) != 2)
+                or len(set(self.bindings.values())) != len(outputs)
                 or any(len(values) != 3 or any(type(value) is not int or value < 0 for value in values)
                        for values in self.bindings.values())):
             raise ValueError("Vacuum requires distinct explicit MCC pump and valve bits.")
@@ -38,7 +40,10 @@ class MccVacuumOutputs:
         board, port, bit = self.bindings[output]
         if board not in self._boards:
             self._boards[board] = self._daq_factory(board)
-        readback = write_verified_bit(self._boards[board], port, bit, enabled)
+        daq = self._boards[board]
+        if daq.board != board:
+            raise RuntimeError(f"MCC vacuum requires the original board {board}.")
+        readback = write_verified_bit(daq, port, bit, enabled)
         return {"transport": "mcc", "output": output, "board": board, "port": port, "bit": bit,
                 "requested": int(enabled), "readback": readback}
 

@@ -85,7 +85,7 @@ from rapid_main.rockmag import write_rockmag_run_artifact
 from rapid_main.thermal import ExternalThermalTreatment, bind_external_thermal_treatment, write_thermal_run_artifact
 from rapid_main.workflow import WorkflowPhase, WorkflowStateMachine
 from rapid_main import software_version
-from rapid_main.worker_ownership import worker_claim
+from rapid_main.worker_ownership import QUEUE_COOLER_OFF_MESSAGE, stop_queue_cooling, worker_claim
 from rapid_main.io.measurement_bundle import (
     _write_json_atomic,
     recover_measurement_output,
@@ -333,6 +333,13 @@ class MeasurementWorker(QtCore.QThread):
                             clear(None)
                 except Exception as exc:
                     self._record_worker_failure(exc)
+                finally:
+                    if self._pending_run_result is not False or self._error_messages:
+                        try:
+                            if stop_queue_cooling(self._backend) is True:
+                                self._emit_warning(QUEUE_COOLER_OFF_MESSAGE)
+                        except Exception as exc:
+                            self._emit_error(f'Queue cooler OFF remains unverified: {exc}', phase=WorkflowPhase.RETURNING)
         except Exception as exc:
             self._record_worker_failure(exc)
         finally:
