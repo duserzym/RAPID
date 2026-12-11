@@ -86,7 +86,9 @@ def _parse_float(
         return default
 
 
-def _normalize_com_port(raw: str | None, *, field: str, warnings: list[str]) -> str | None:
+def _normalize_com_port(
+    raw: str | None, *, field: str, warnings: list[str], allow_disabled: bool = False
+) -> str | None:
     if raw is None:
         return None
     text = raw.strip()
@@ -96,10 +98,12 @@ def _normalize_com_port(raw: str | None, *, field: str, warnings: list[str]) -> 
         return text.upper()
     try:
         port = int(float(text))
-    except ValueError:
+    except (ValueError, OverflowError):
         warnings.append(f"{field}: '{raw}' is not a valid COM port value")
         return None
     if port <= 0:
+        if allow_disabled:
+            return ""
         warnings.append(f"{field}: '{raw}' is not a valid COM port value")
         return None
     return f"COM{port}"
@@ -207,9 +211,12 @@ def import_vb6_ini(config: AppConfig, path: str | Path) -> LegacyIniImportReport
         mapped_fields.append("frmSQUID.Connect 1200,N,8,1 (hardcoded) -> squid.baud")
 
     raw = _value(parser, com_section, "COMPortVacuum")
-    mapped = _normalize_com_port(raw, field="COMPorts.COMPortVacuum", warnings=warnings)
-    if mapped:
+    mapped = _normalize_com_port(
+        raw, field="COMPorts.COMPortVacuum", warnings=warnings, allow_disabled=True
+    )
+    if mapped is not None:
         config.vacuum.port = mapped
+        config.vacuum.baud = 9600  # frmVacuum.Connect uses fixed 9600,N,8,1.
         mark_mapped(com_section, "COMPortVacuum", "vacuum.port")
 
     raw = _value(parser, com_section, "COMPortChanger")
@@ -220,13 +227,19 @@ def import_vb6_ini(config: AppConfig, path: str | Path) -> LegacyIniImportReport
 
     raw = _value(parser, com_section, "COMPortSusceptibility")
     mapped = _normalize_com_port(
-        raw, field="COMPorts.COMPortSusceptibility", warnings=warnings
+        raw, field="COMPorts.COMPortSusceptibility", warnings=warnings, allow_disabled=True
     )
-    if mapped:
+    if mapped is not None:
         config.susceptibility.port = mapped
         mark_mapped(com_section, "COMPortSusceptibility", "susceptibility.port")
 
     raw = _value(parser, com_section, "SusceptibilitySettings")
+    if raw is None and mapped:
+        # modConfig's fallback for a VB6 profile without this key.
+        config.susceptibility.baud = 9600
+        config.susceptibility.parity = "N"
+        config.susceptibility.bytesize = 8
+        config.susceptibility.stopbits = 2.0
     if raw is not None:
         parts = [part.strip() for part in raw.split(",")]
         if len(parts) == 4:

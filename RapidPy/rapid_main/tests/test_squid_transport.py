@@ -501,7 +501,10 @@ class _FakeSerialPort:
     def __init__(self, replies: list[str]) -> None:
         self.is_open = True
         self.writes: list[str] = []
+        self.wire: list[bytes] = []
         self.input_resets = 0
+        self.output_resets = 0
+        self.rts = False
         self._replies = list(replies)
         self._buffer = b""
 
@@ -509,7 +512,11 @@ class _FakeSerialPort:
         self.input_resets += 1
         self._buffer = b""
 
+    def reset_output_buffer(self) -> None:
+        self.output_resets += 1
+
     def write(self, payload: bytes) -> int:
+        self.wire.append(payload)
         text = payload.decode("ascii").strip("\r")
         if text:
             self.writes.append(text)
@@ -543,6 +550,9 @@ class RawSquidClientAtomicCommandTests(unittest.TestCase):
         sample = client.read_axis("X")
 
         self.assertEqual(client._serial.writes, ["XSC", "XSD"])  # type: ignore[attr-defined]
+        self.assertEqual(client._serial.wire, [b"\rXSC\r", b"\rXSD\r"])
+        self.assertEqual(client._serial.output_resets, 2)
+        self.assertTrue(client._serial.rts)
         self.assertEqual(sample.counts, 1.0)
         self.assertEqual(sample.dvm, -0.5)
         self.assertEqual(sample.count_command, "XSC")
@@ -577,6 +587,43 @@ class RawSquidClientAtomicCommandTests(unittest.TestCase):
 
         self.assertEqual(commands, ("ALC", "ALD"))
         self.assertEqual(client._serial.writes, ["ALC", "ALD"])  # type: ignore[attr-defined]
+
+    def test_d_prefix_uses_the_legacy_byte_pacing(self) -> None:
+        from unittest.mock import call, patch
+
+        client = self._client([])
+        with patch("updown_control.app.time.sleep") as sleep:
+            client.send_command("DSS")
+
+        self.assertEqual(client._serial.wire, [b"\r", b"D\r", b"S\r", b"S\r"])
+        self.assertEqual(client._serial.output_resets, 1)
+        self.assertEqual(sleep.call_args_list, [call(.15)] * 4)
+
+    def test_vrm_uses_the_same_bracketed_serial_frames(self) -> None:
+        from unittest.mock import call, patch
+        from vrm_logger.squid_serial import SquidSerialClient
+
+        client = SquidSerialClient()
+        transport = client._serial = _FakeSerialPort(["1", "-1", "2", "-2", "3", "-3"])
+        with patch("vrm_logger.squid_serial.time.sleep") as sleep:
+            self.assertEqual(client.read_xyz_volts(), (0, 0, 0))
+
+        self.assertEqual(transport.wire, [
+            b"\rALC\r", b"\rALD\r", b"\rXSC\r", b"\rXSD\r", b"\rYSC\r", b"\rYSD\r",
+            b"\rZSC\r", b"\rZSD\r",
+        ])
+        self.assertTrue(transport.rts)
+        self.assertEqual(transport.input_resets, 6)
+        self.assertEqual(sleep.call_args_list, [call(.10), call(.12)])
+
+    def test_vrm_rejects_partial_numeric_reply(self) -> None:
+        from vrm_logger.squid_serial import SquidCommunicationError, SquidSerialClient
+
+        client = SquidSerialClient()
+        transport = client._serial = _FakeSerialPort([])
+        transport._buffer = b"1.25"
+        with self.assertRaisesRegex(SquidCommunicationError, "complete SQUID response"):
+            client._read_response(.01)
 
     def test_clear_and_reset_matches_clp_then_rc(self) -> None:
         client = self._client([])

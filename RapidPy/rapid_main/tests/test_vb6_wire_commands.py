@@ -1,0 +1,114 @@
+"""VB6 wire-level regressions using injected serial and ADwin interfaces."""
+import unittest
+from unittest.mock import Mock, call, patch
+
+from rapidpy_common.adwin_af import AdwinAFController, AdwinBoardConfig, AdwinRampRequest
+from rapidpy_common.hardware import MotorAxisConfig, MotorSerialClient
+from updown_control.app import VacuumController
+
+
+class MotorWireTests(unittest.TestCase):
+    def test_lift_retries_from_midpoint_to_original_position(self):
+        def position_reply(position):
+            words = f"{position & 0xffffffff:08X}"
+            return f"#123456789{words[:4]} {words[4:]}\r".encode("ascii")
+
+        ack = b"@16 ACK 0000\r"
+        missed = position_reply(-799)
+        at_target = position_reply(-1000)
+        transport = Mock(is_open=True)
+        transport.read_until.side_effect = [
+            position_reply(0),
+            ack, ack, ack, missed, missed,
+            ack, ack, ack, position_reply(-400),
+            ack, ack, ack, at_target, at_target,
+        ]
+        client = MotorSerialClient()
+        client._serial = transport
+        axis = MotorAxisConfig("Up/Down", 3, 16, "COM5")
+
+        with patch.object(client, "wait_for_motor_stop"):
+            result = client.updown_move(axis, -1000, 1)
+
+        self.assertTrue(result.success)
+        commands = [
+            b"@16 12 1\r\n",
+            b"@16 0\r\n", b"@16 1 65535\r\n", b"@16 134 -1000 96637 8500000 0 0\r\n",
+            b"@16 12 1\r\n", b"@16 12 1\r\n",
+            b"@16 0\r\n", b"@16 1 65535\r\n", b"@16 134 -400 96637 2500000 0 0\r\n",
+            b"@16 12 1\r\n",
+            b"@16 0\r\n", b"@16 1 65535\r\n", b"@16 134 -1000 96637 8500000 0 0\r\n",
+            b"@16 12 1\r\n", b"@16 12 1\r\n",
+        ]
+        expected_io = []
+        for command in commands:
+            expected_io.extend([
+                call.reset_input_buffer(), call.reset_output_buffer(), call.write(command),
+                call.flush(), call.read_until(b"\r"),
+            ])
+        self.assertEqual(transport.mock_calls, expected_io)
+
+
+class VacuumWireTests(unittest.TestCase):
+    def test_connect_and_reset_use_vb6_serial_framing_and_pauses(self):
+        controller = VacuumController()
+        transport = Mock(is_open=True)
+        transport.read.side_effect = [b"O", b"K", b"\r"]
+
+        with (
+            patch("updown_control.app.serial.Serial", return_value=transport) as factory,
+            patch("updown_control.app.time.sleep") as sleep,
+        ):
+            controller.connect("COM3")
+            transport.write.assert_not_called()
+            controller.reset()
+
+        factory.assert_called_once_with(
+            port="COM3", baudrate=9600, bytesize=8, parity="N", stopbits=1,
+            timeout=.30, write_timeout=.30,
+        )
+        self.assertTrue(transport.rts)
+        self.assertEqual(transport.write.call_args_list, [
+            call(b"\r"), call(b"10R00"), call(b"\r"),
+            call(b"\r"), call(b"10TFF"), call(b"\r"),
+        ])
+        self.assertEqual(sleep.call_args_list, [call(.10)] * 3 + [call(.20)] + [call(.10)] * 3)
+        self.assertEqual(controller.acknowledgements, ({"command": "10TFF", "reply": "OK"},))
+
+
+class AdwinWireTests(unittest.TestCase):
+    def test_ramp_parameter_order_and_legacy_rounded_periods(self):
+        with patch("rapidpy_common.adwin_af._AdwinDll") as dll_factory:
+            controller = AdwinAFController(board=AdwinBoardConfig(
+                board_num=6, ramp_dac_chan=2, monitor_adc_chan=3))
+        commands = Mock()
+        commands.start.return_value = 0
+        commands.read_par.side_effect = {4: 7, 5: 25, 6: 30, 7: 3, 8: 4}.__getitem__
+        commands.read_fpar.return_value = 1.0
+        dll_factory.return_value.ADB_Start = commands.start
+        controller.boot_board = commands.boot
+        controller.set_af_relays = commands.relays
+        controller.clear_all_processes = commands.clear
+        controller.load_process = commands.load
+        controller.set_par = commands.par
+        controller.set_fpar = commands.fpar
+        controller.get_par = commands.read_par
+        controller.get_fpar = commands.read_fpar
+
+        # VB6 CLng rounds these three parameters to nearest, ties to even.
+        request = AdwinRampRequest(
+            slope_up=1, slope_down=4, peak_monitor_voltage=1,
+            sine_freq_hz=5, ramp_peak_voltage=2, active_coil="transverse",
+            ramp_mode=2, hold_ms=350, io_rate_hz=15_000,
+        )
+        result = controller.run_ramp(request)
+
+        self.assertEqual(commands.mock_calls[:20], [
+            call.boot(), call.relays("transverse", one_chan_on=True), call.clear(), call.load(),
+            call.fpar(31, 1), call.fpar(32, 4), call.fpar(33, 1),
+            call.fpar(34, 5), call.fpar(35, 2), call.fpar(36, 10), call.fpar(37, 10),
+            call.par(31, 2), call.par(32, 2), call.par(33, 3), call.par(34, 2667),
+            call.par(35, 5), call.par(36, 2), call.par(37, 2), call.par(38, 1),
+            call.start(1, 6),
+        ])
+        self.assertEqual((result.out_count, result.in_count), (15, 20))

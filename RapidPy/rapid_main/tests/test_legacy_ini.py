@@ -27,7 +27,8 @@ class TestLegacyIniImport(unittest.TestCase):
         self.assertEqual(cfg.motor_station.lift_counts_per_cm, 961.)
         self.assertEqual(cfg.motor_station.lift_min_counts, -120000)
         self.assertEqual(cfg.motor_station.lift_floor_counts, -148955)
-        self.assertEqual(cfg.vacuum.port, "COM1")
+        # COMPortVacuum=-1 disables serial vacuum on this VB6 profile.
+        self.assertEqual((cfg.vacuum.port, cfg.vacuum.baud), ("", 9600))
         self.assertEqual(cfg.changer.port, "COM3")
         self.assertEqual(cfg.susceptibility.port, "COM7")
         self.assertEqual(cfg.susceptibility.baud, 1200)
@@ -179,6 +180,28 @@ HoleSlotNum=bad
         self.assertEqual(cfg.irm_arm.irm_axis, "Z (up-axis)")
         self.assertIn("MagnetometerCalibration.XCal", "\n".join(report.warnings))
         self.assertIn("AFWait", "\n".join(report.warnings))
+
+    def test_port_import_preserves_disabled_vacuum_and_bridge_fallback_framing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.ini"
+            path.write_text("[COMPorts]\nCOMPortVacuum=-1\nCOMPortSusceptibility=7\n")
+            config = AppConfig()
+            config.vacuum.port = "COM1"
+            config.vacuum.baud = 1200
+            config.susceptibility.parity = "E"
+            config.susceptibility.bytesize = 7
+            config.susceptibility.stopbits = 1
+            import_vb6_ini(config, path)
+
+            self.assertEqual((config.vacuum.port, config.vacuum.baud), ("", 9600))
+            bridge = config.susceptibility
+            self.assertEqual((bridge.port, bridge.baud, bridge.parity, bridge.bytesize, bridge.stopbits),
+                             ("COM7", 9600, "N", 8, 2))
+
+            path.write_text("[COMPorts]\nCOMPortVacuum=3\nCOMPortSusceptibility=-1\n")
+            import_vb6_ini(config, path)
+            self.assertEqual((config.vacuum.port, config.vacuum.baud), ("COM3", 9600))
+            self.assertEqual(bridge.port, "")
 
     def test_dropoff_delay_import_is_finite_nonnegative_or_unaccepted(self):
         for raw, expected in (('1.2', 1.2), ('0', 0), ('-1', -1), ('nan', -1), ('bad', -1)):
