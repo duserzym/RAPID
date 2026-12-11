@@ -397,12 +397,13 @@ class TestMeterWindow(unittest.TestCase):
         window.connect_button.click()
         self.wait_until(lambda: window.measure_button.isEnabled())
         serial = serial_devices[0]
-        self.assertEqual(serial.calls, [])
+        expected_open = [("open", "COM6", False, True)]
+        self.assertEqual(serial.calls, expected_open)
         path = self.directory / "test.csv"
         with patch.object(QtWidgets.QFileDialog, "getSaveFileName", return_value=(str(path), "CSV (*.csv)")):
             window.csv_button.click()
         window.drift_button.click()
-        self.assertEqual(serial.calls, [])
+        self.assertEqual(serial.calls, expected_open)
         for next_text in ("Measure sample", "Measure final air", "Drift correction…"):
             window.drift_button.click()
             self.wait_until(lambda: window.drift_button.isEnabled() and window.drift_button.text() == next_text)
