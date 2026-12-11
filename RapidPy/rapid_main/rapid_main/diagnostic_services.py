@@ -2037,7 +2037,8 @@ class DCMotorBackendAdapter(_BaseBackend, DCMotorBackend):
         deadline = time.monotonic() + timeout_s
         self._client._motion_cancel_check = lambda: self._stop_event.is_set() or time.monotonic() >= deadline or (self._cancel_check is not None and self._cancel_check())
         manager = motor_axes_diagnostic_operation(self._client, axes,
-            {'action': action, 'axes': list(names), 'parameters': parameters}, self._safety_profile(), store=self._safety_store)
+            {'action': action, 'axes': list(names), 'parameters': parameters, 'owner_app': 'rapid_main'},
+            self._safety_profile(), store=self._safety_store)
         entered = False
         transferred = False
         try:
@@ -2092,9 +2093,11 @@ class DCMotorBackendAdapter(_BaseBackend, DCMotorBackend):
                     self._client._motion_cancel_check = None
                     self._operation_active = False
 
-    def recover_stop(self):
+    def recover_stop(self, *, expected=None):
         from rapidpy_common.hardware_safety import HardwareSafetyError
         from rapidpy_common.motor_diagnostic_safety import finish_motor_axes
+        from rapidpy_common.startup_closeout import owner_of
+        from .safety_recovery import pending_recovery_message
         self._require_connected()
         with self._state_lock:
             if self._operation_active:
@@ -2102,16 +2105,19 @@ class DCMotorBackendAdapter(_BaseBackend, DCMotorBackend):
             with self._safety_store.operation_lease():
                 profile = self._safety_profile()
                 pending = self._safety_store.pending()
+                if expected is not None and (pending is None or pending['token'] != expected['token']):
+                    raise HardwareSafetyError('The unfinished operation changed. Open DC Motors to check it.')
                 if pending is not None:
-                    if pending['family'] != 'motion_diagnostic':
-                        raise HardwareSafetyError('Recover the unfinished operation with its original owner.')
+                    if pending['family'] != 'motion_diagnostic' or owner_of(pending).app_id != 'rapid_main':
+                        raise HardwareSafetyError(pending_recovery_message(state=pending))
                     pending = self._safety_store.pending(profile)
                     names = pending['plan'].get('axes', [])
                     if not names or any(name not in self._axes for name in names):
                         raise HardwareSafetyError('The persisted DC motor axis plan is invalid.')
                 else:
                     names = list(self._axes)
-                    self._safety_store.begin('motion_diagnostic', {'action': 'verify_dc_motors_stopped', 'axes': names}, profile)
+                    self._safety_store.begin('motion_diagnostic',
+                        {'action': 'verify_dc_motors_stopped', 'axes': names, 'owner_app': 'rapid_main'}, profile)
                     pending = self._safety_store.pending(profile)
                 return finish_motor_axes(self._client, [self._axes[name] for name in names], self._safety_store,
                     pending['token'], profile, pending['plan'], [], recovery=True)
@@ -2158,8 +2164,10 @@ class DCMotorBackendAdapter(_BaseBackend, DCMotorBackend):
             with self._safety_store.operation_lease():
                 pending = self._safety_store.pending()
                 if pending is not None:
-                    if pending['family'] != 'motion_diagnostic':
-                        raise HardwareError('Recover the original unfinished operation before connecting DC motor diagnostics.')
+                    from rapidpy_common.startup_closeout import owner_of
+                    from .safety_recovery import pending_recovery_message
+                    if pending['family'] != 'motion_diagnostic' or owner_of(pending).app_id != 'rapid_main':
+                        raise HardwareError(pending_recovery_message(state=pending))
                     self._safety_store.pending(self._safety_profile())
                 self._client.connect(self._port, baudrate=self._baud)
         except Exception as exc:  # pragma: no cover - hardware transport behavior
@@ -2831,6 +2839,8 @@ class VacuumBackendAdapter(_BaseBackend, VacuumBackend):
 
     def _check_pending(self):
         from rapidpy_common.hardware_safety import HardwareSafetyError
+        from rapidpy_common.startup_closeout import owner_of
+        from .safety_recovery import pending_recovery_message
         if self._mcc_outputs is not None:
             raise HardwareSafetyError('Use Release / all vacuum outputs OFF for manual MCC vacuum control.')
         pending = self._safety_store.pending()
@@ -2838,8 +2848,10 @@ class VacuumBackendAdapter(_BaseBackend, VacuumBackend):
             profile = pending['profile']
             helper = 'rapid_main_vacuum'
             if (pending['family'] != 'station_diagnostic' or profile.get('helper') != helper
-                    or profile != {'helper': helper, 'resources': {'vacuum': self._binding()}}):
-                raise HardwareSafetyError('Recover the unfinished operation in its original panel with its original wiring.')
+                    or owner_of(pending).app_id != 'rapid_main'):
+                raise HardwareSafetyError(pending_recovery_message(state=pending))
+            if profile != {'helper': helper, 'resources': {'vacuum': self._binding()}}:
+                raise HardwareSafetyError('Restore the original wiring (vacuum port and baud) before recovery.')
         return pending
 
     def _trace(self, direction: str, payload: str, detail: str) -> None:
@@ -2876,6 +2888,7 @@ class VacuumBackendAdapter(_BaseBackend, VacuumBackend):
                         raise HardwareUnavailableError(f'Vacuum connection failed at {self._cfg.port}:{self._cfg.baud}: {exc}') from exc
                     self._pump_only_controller = controller
                     self._hold_session = VacuumHoldSession(controller, store=self._safety_store, helper='rapid_main_vacuum')
+                    self._hold_session.operation['owner_app'] = 'rapid_main'
                     self.output_state_known = False
                     self._status = 'Connected; vacuum outputs are unverified. Use Release / Verify Off or an explicit Pump On command.'
             finally:
@@ -2932,12 +2945,17 @@ class VacuumBackendAdapter(_BaseBackend, VacuumBackend):
                 self._require_controller()
                 session = self._hold_session
                 if on:
-                    if session.active:
-                        if session.faulted:
-                            raise HardwareError('Recover the failed vacuum release before enabling outputs.')
+                    if session.active and not session.faulted:
                         return
-                    if pending is not None:
-                        raise HardwareError('Release the unfinished vacuum operation before enabling outputs.')
+                    from rapidpy_common.startup_closeout import SafetyLifecycle
+                    lifecycle = SafetyLifecycle(
+                        'rapid_main', store=self._safety_store,
+                        recover_own=lambda state: self._recover_vacuum_hold(state, session),
+                        release_held=session.close, is_holding=lambda: session.active,
+                    )
+                    prepared = lifecycle.prepare_output()
+                    if not prepared.ok:
+                        raise HardwareError(prepared.message)
                     session.start()
                     self.output_state_known = True
                 else:
@@ -2962,6 +2980,12 @@ class VacuumBackendAdapter(_BaseBackend, VacuumBackend):
 
     def recover_release(self):
         self.set_pump(False)
+
+    def _recover_vacuum_hold(self, state, session):
+        pending = self._check_pending()
+        if pending is None or pending['token'] != state['token']:
+            raise HardwareError('The unfinished operation changed. Check the Vacuum panel.')
+        session.recover()
 
     def release_all_outputs(self):
         """Verify the configured MCC vacuum OFF without taking over queue recovery."""
@@ -2988,12 +3012,13 @@ class VacuumBackendAdapter(_BaseBackend, VacuumBackend):
                         store.record_manual_vacuum_off(token, binding)
                         profile = pending['profile']['stage_profiles']['vacuum']
                     elif pending is None:
-                        token = store.begin('station_diagnostic', {'action': 'release'}, owner)
+                        token = store.begin('station_diagnostic', {'action': 'release', 'owner_app': 'rapid_main'}, owner)
                         profile = binding
                     elif pending['family'] == 'station_diagnostic' and pending['profile'] == owner:
                         token, profile = pending['token'], binding
                     else:
-                        raise HardwareSafetyError('Recover the unfinished operation with its original wiring before switching vacuum OFF.')
+                        from .safety_recovery import pending_recovery_message
+                        raise HardwareSafetyError(pending_recovery_message(state=pending))
 
                     if self._mcc_release_transport is None:
                         serial = VacuumController(trace=self._trace) if binding['port'] else None

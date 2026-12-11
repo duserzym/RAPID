@@ -16,6 +16,8 @@ from pathlib import Path
 import shiboken6
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from rapidpy_common.safety_ui import LifecycleRunner, SafetyBanner, ask_close_unverified
+from rapidpy_common.startup_closeout import SafeStateResult, SafetyLifecycle, describe_pending
 from rapidpy_common.ui import (
     MIN_WINDOW_WIDTH,
     apply_liquid_glass_theme,
@@ -124,6 +126,7 @@ from rapidpy_common.tiling import (
     install_tiling_shortcuts,
 )
 from .startup import main_assets_dir, select_main_icon
+from .safety_recovery import pending_recovery_message, recover_startup_outputs
 from .branding import APP_USER_MODEL_ID, app_icon, brand_label, splash_screen
 from .error_log import install_error_logging, log_directory, previous_crash_summary
 
@@ -509,6 +512,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self._settings = QtCore.QSettings(_QSETTINGS_ORG, _QSETTINGS_APP)
         self._startup_guide_dialog: StartupGuideDialog | None = None
         self._startup_guide_scheduled = False
+        self._startup_safety_started = False
+        self._startup_safety_running = False
+        self._shown_safety_status = None
+        self._closeout_prompt_open = False
+        self._clean_coils_worker = None
+        self._startup_safety_runner = LifecycleRunner(self)
+        self._startup_safety_runner.finished.connect(self._startup_safety_finished)
         self._nav_btns: list[QtWidgets.QPushButton] = []
 
         # Persistent configuration (load or create defaults)
@@ -768,6 +778,10 @@ class MainWindow(QtWidgets.QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         self.setCentralWidget(root)
+        self._safety_banner = SafetyBanner(root)
+        self._safety_banner.label.setWordWrap(True)
+        self._safety_banner.recover_requested.connect(self._open_pending_recovery)
+        layout.addWidget(self._safety_banner)
         sidebar_fit_width = _DEFAULT_SIDEBAR_WIDTH
 
         # ── Sidebar ──
@@ -1078,7 +1092,88 @@ class MainWindow(QtWidgets.QMainWindow):
         self._fit_window_to_current_screen()
         self._defer_window_callback(0, self._fit_window_to_current_screen)
         self._wire_screen_guard()
+        if not self._startup_safety_started:
+            self._defer_window_callback(0, self._start_startup_safety)
         self._schedule_startup_guide()
+
+    def _start_startup_safety(self):
+        if self._startup_safety_started or self._shutdown_cleanup_requested or not self.isVisible():
+            return
+        self._startup_safety_started = self._startup_safety_running = True
+        af, motors = self._af_demag_backend, self._dc_motor_backend
+        store = getattr(self._measurement_backend, "_safety_store", None)
+        with self._ownership._lock:
+            devices_busy = bool(self._ownership._owners)
+        hardware_mode = (self.config.general.nocomm is False and not self._has_active_automation()
+                         and not devices_busy and not self._external_process_leases
+                         and not install_in_progress(self))
+        lifecycle = SafetyLifecycle(
+            "rapid_main", store=store,
+            recover_own=lambda state: recover_startup_outputs(
+                state, hardware_mode=hardware_mode, af=af, motors=motors, store=store),
+        )
+
+        def check():
+            result = lifecycle.startup()
+            return describe_pending("rapid_main", store), result
+
+        self._startup_safety_runner.start(check)
+
+    @QtCore.Slot(object)
+    def _startup_safety_finished(self, outcome):
+        self._startup_safety_running = False
+        if isinstance(outcome, Exception):
+            message = "Could not check the safety file. Check the instrument before continuing."
+            self._safety_banner.show_status(SafeStateResult(False, "error", message))
+            self.set_status(message)
+            return
+        status, result = outcome
+        self._show_pending_recovery(status, result)
+        if status.kind == "none" and result.ok and result.message == "Outputs verified off.":
+            self.set_status(result.message)
+
+    def _show_pending_recovery(self, status, result=None):
+        self._shown_safety_status = status
+        if status.kind == "own":
+            instruction = pending_recovery_message(state=status.state)
+            message = f"Outputs NOT verified off. {instruction}"
+            if result is not None and not result.ok and result.message != message:
+                message = f"{result.message} {instruction}"
+            status = replace(status, message=message)
+            panel = status.owner.panel
+            button = {"Treatment Recovery": "Open IRM / ARM Control",
+                      "Recover Interrupted Queue": "Recover now"}.get(panel, f"Open {panel}")
+            self._safety_banner.recover_button.setText(button)
+        self._safety_banner.show_status(status)
+        if status.kind != "none":
+            self.set_status(status.message)
+
+    def _pending_hardware_status(self):
+        return describe_pending("rapid_main", getattr(self._measurement_backend, "_safety_store", None))
+
+    def _open_pending_recovery(self):
+        if self._shutdown_cleanup_requested or self._startup_safety_running:
+            return
+        status = self._pending_hardware_status()
+        self._show_pending_recovery(status)
+        if status.kind != "own":
+            return
+        if self.config.general.nocomm is not False:
+            self.set_status("Switch to Hardware mode to recover the original operation.")
+            return
+        actions = {
+            "Treatment Recovery": lambda: self._launch_irm(recovery_only=True),
+            "Recover Interrupted Queue": self.recover_interrupted_queue,
+            "Clean Coils": lambda: self._launch_clean_coils(expected=status.state),
+            "DC Motors": self._launch_dc_motors,
+            "Vacuum": self._launch_vacuum,
+            "Transverse Probe Scan": self._launch_transverse_scan,
+            "Automated Calibration": self._launch_af_field_calibration,
+        }
+        action = actions.get(status.owner.panel)
+        if action is not None:
+            action()
+            self._show_pending_recovery(self._pending_hardware_status())
 
     # ── Status bar ────────────────────────────────────────────────────────────
     def _build_statusbar(self) -> None:
@@ -1478,11 +1573,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 'Native queue commands are unavailable: ' + ', '.join(missing))
             return False
         try:
-            pending = self._measurement_backend._safety_store.pending()
-            if pending is not None:
-                if pending['family'] == 'queue':
-                    raise ValueError('An interrupted native queue is recorded. Open Diagnostics > Recover Interrupted Queue.')
-                raise ValueError('Recover the recorded hardware operation in its original panel before starting a queue.')
+            pending = MainWindow._pending_hardware_status(self)
+            if pending.kind != "none":
+                raise ValueError(pending_recovery_message(state=pending.state) if pending.state else pending.message)
             if options.use_xy_table is not self.config.motor_station.use_xy_table:
                 raise ValueError('Queue options must match the accepted physical table mode.')
             from .queue_station import QueueStationGeometry
@@ -1724,7 +1817,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         session = self._queue_native_session
         if (not self._uses_native_queue() or (session is not None and not shutdown)
-                or self._shutdown_cleanup_requested
+                or self._shutdown_cleanup_requested or getattr(self, "_startup_safety_running", False)
                 or getattr(getattr(self, '_calibration_panel', None), 'rod_scan_active', False)
                 or self._queue_active or self._queue_command_thread is not None or self._measurement.is_active()
                 or self._queue_pending_finalize is not None):
@@ -2423,6 +2516,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _autocal_owner_blocker(self, operation, token):
         """Worker-safe admission using app state and the shared lease manager."""
+        if getattr(self, "_startup_safety_running", False):
+            return "Wait for RAPID to finish checking the instrument."
         if self._shutdown_cleanup_requested:
             return "Shutdown cleanup is in progress."
         if install_in_progress(self):
@@ -2631,6 +2726,8 @@ class MainWindow(QtWidgets.QMainWindow):
             return self._ownership.acquire(resource, owner, allow_reentrant=allow_reentrant)
 
     def _check_device_admission(self, resource, owner):
+        if getattr(self, "_startup_safety_running", False):
+            raise DeviceOwnershipError("Wait for RAPID to finish checking the instrument.")
         if getattr(self, '_shutdown_cleanup_requested', False):
             raise DeviceOwnershipError('Shutdown cleanup is in progress; wait for active hardware owners to finish.')
         if install_in_progress(self):
@@ -2659,7 +2756,7 @@ class MainWindow(QtWidgets.QMainWindow):
             raise DeviceOwnershipError(reason)
         native_reentrant = owner == 'queue_workflow' and self._allows_native_queue_reentrant(resource, owner)
         if resource in {'measurement', 'changer', 'af_demag', 'vacuum', 'squid', 'susceptibility'} and not (irm_recovery or recovery_owner or native_reentrant) and unresolved:
-            raise DeviceOwnershipError("Hardware safe state is unverified. Recover the unfinished operation with its original panel or helper before using other controls.")
+            raise DeviceOwnershipError(pending_recovery_message(store=getattr(backend, "_safety_store", None)))
 
     def acquire_devices(self, resources, owner, *, allow_reentrant=True):
         """Validate each fault guard, then atomically reserve the whole circuit."""
@@ -3076,15 +3173,12 @@ class MainWindow(QtWidgets.QMainWindow):
             return 'Wait for RAPID to release the idle SQUID connection before changing settings.'
         if self._shutdown_cleanup_requested or self._has_active_automation() or self._owned_dialog_leases or self._external_process_leases:
             return 'Close hardware diagnostics and finish active work before changing operator or operating mode.'
-        from rapidpy_common.hardware_safety import HardwareSafetyStore, default_safety_path, HardwareSafetyError
-        try:
-            pending = HardwareSafetyStore(default_safety_path()).pending()
-            if pending and on:
-                return 'Recover the unfinished hardware operation before entering No-Comm. Hardware mode remains available for original-panel recovery.'
-            if pending and restored is not None:
-                return "Recover the unfinished hardware operation before saving replacement settings."
-        except HardwareSafetyError as exc:
-            return str(exc)
+        pending = describe_pending("rapid_main")
+        if pending.kind in {"unreadable", "busy"}:
+            return pending.message
+        if pending.state and (on or restored is not None):
+            reason = pending_recovery_message(state=pending.state)
+            return reason + (" Recover it before switching to No-Comm." if on else " Recover it before replacing settings.")
         return ''
 
     def _on_nocomm_toggled(self, on: bool) -> None:
@@ -3131,7 +3225,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 action.setEnabled(bool(on))
 
     def _observe_idle_squid(self):
-        if install_in_progress(self) or self._shutdown_cleanup_requested or self._has_active_automation() or self._owned_dialog_leases:
+        if (install_in_progress(self) or getattr(self, "_startup_safety_running", False)
+                or self._shutdown_cleanup_requested or self._has_active_automation() or self._owned_dialog_leases):
             return
         if self._idle_squid_thread is not None and self._idle_squid_thread.is_alive():
             return
@@ -3335,8 +3430,9 @@ class MainWindow(QtWidgets.QMainWindow):
         return any(getattr(backend, name, False) is True for name in (
             'has_unresolved_pulse_fault', 'has_unresolved_rotation_fault'))
 
-    def _launch_irm(self) -> None:
+    def _launch_irm(self, *, recovery_only=False) -> None:
         leases = []
+        dialog = None
         try:
             leases.append(self.acquire_devices(("measurement", "changer", "af_demag", "irm"),
                                                "irm_panel", allow_reentrant=False))
@@ -3346,12 +3442,22 @@ class MainWindow(QtWidgets.QMainWindow):
                 manual_arm = ManualArmTreatment(self._measurement_backend, Path(self.config.general.data_dir) / "manual_treatments")
             dialog = IrmArmDialog(self, backend=manual_arm or self._irm_arm_backend, manual_arm=manual_arm,
                                   admit_treatments=self.admit_treatment_plan,
-                                  recovery_only=MainWindow._can_recover_manual_treatment(self._measurement_backend))
+                                  recovery_only=recovery_only or MainWindow._can_recover_manual_treatment(self._measurement_backend))
             dialog.setWindowIcon(self.windowIcon())
+            dialog.shutdown_blocked.connect(
+                lambda reason: self._diagnostic_shutdown_blocked(reason) if self._shutdown_cleanup_requested else None
+            )
+            self._owned_dialogs["irm"] = dialog
+            self._owned_dialog_leases["irm"] = leases[0]
             dialog.exec()
         except (DeviceOwnershipError, RuntimeError) as exc:
             QtWidgets.QMessageBox.warning(self, "IRM / ARM Control", str(exc))
         finally:
+            if dialog is not None:
+                self._owned_dialogs.pop("irm", None)
+                self._owned_dialog_leases.pop("irm", None)
+                self._shutdown_requested_dialogs.discard("irm")
+                dialog.deleteLater()
             for lease in reversed(leases):
                 lease.release()
 
@@ -3489,11 +3595,14 @@ class MainWindow(QtWidgets.QMainWindow):
             if lease is not None:
                 lease.release()
 
-    def _launch_clean_coils(self) -> None:
+    def _launch_clean_coils(self, *, expected=None) -> None:
         from .af_clean_coils import CleanCoilsService
         from .diagnostic_services import AfDemagBackendAdapter
         from .panels.transverse_scan import _ScanThread
 
+        if self._startup_safety_running or self._shutdown_cleanup_requested:
+            self.set_status("Wait for RAPID to finish checking the instrument.")
+            return
         backend = self._af_demag_backend
         operator = self.config.general.operator
         if not isinstance(backend, AfDemagBackendAdapter) or not operator.strip():
@@ -3502,7 +3611,14 @@ class MainWindow(QtWidgets.QMainWindow):
         service = CleanCoilsService(backend)
         lease = None
         try:
+            pending = self._pending_hardware_status()
             recovery = service.pending_recovery()
+            if expected is not None and (not recovery or pending.state is None
+                                         or pending.state["token"] != expected["token"]):
+                self.set_status("The Clean Coils operation changed. Check the safety message again.")
+                return
+            if pending.kind != "none" and not recovery:
+                raise RuntimeError(pending_recovery_message(state=pending.state) if pending.state else pending.message)
             label = "Verify Clean Coils Outputs Off" if recovery else "Clean Coils"
             message = ("Recover the original ADwin and cooler outputs?"
                        if recovery else "Confirm the coils are clear and ready for axial and transverse maximum-field ramps.")
@@ -3514,13 +3630,15 @@ class MainWindow(QtWidgets.QMainWindow):
             resources = ("measurement", "changer", "af_demag", "vacuum", "irm")
             acquire = self._ownership.acquire_many if recovery else self.acquire_devices
             lease = acquire(resources, "clean_coils", allow_reentrant=False)
-            operation = service.recover if recovery else lambda **options: service.run(operator=operator, **options)
+            operation = (lambda **options: service.recover(expected=pending.state, **options)) if recovery else (
+                lambda **options: service.run(operator=operator, **options))
             dialog = QtWidgets.QProgressDialog(label, "Stop", 0, 0, self)
             dialog.setWindowModality(QtCore.Qt.WindowModality.ApplicationModal)
             dialog.setMinimumDuration(0)
             if recovery:
                 dialog.setCancelButton(None)
             worker = _ScanThread(operation, dialog)
+            self._clean_coils_worker = worker
             loop = QtCore.QEventLoop(dialog)
             dialog.canceled.connect(worker.cancel.set)
             worker.progress.connect(dialog.setLabelText)
@@ -3536,6 +3654,7 @@ class MainWindow(QtWidgets.QMainWindow):
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self, "Clean Coils", str(exc))
         finally:
+            self._clean_coils_worker = None
             if lease is not None:
                 lease.release()
 
@@ -3995,6 +4114,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def closeEvent(self, event) -> None:
         """Confirm safe shutdown and persist layout settings before closing."""
+        if self._closeout_prompt_open:
+            event.ignore()
+            return
         if not self._shutdown_cleanup_requested:
             if self._settings_to_restore is None and not self._confirm_shutdown(prompt=True, on_close=True):
                 event.ignore()
@@ -4004,7 +4126,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._stop_companion_sharing()
         idle = getattr(self, "_idle_squid_thread", None)
         panel = getattr(self, "_instrument_panel", None)
-        if (idle is not None and idle.is_alive()) or (panel is not None and panel.stop_recording()):
+        if self._clean_coils_worker is not None:
+            self._clean_coils_worker.cancel.set()
+        if (self._startup_safety_running or (idle is not None and idle.is_alive())
+                or self._clean_coils_worker is not None
+                or (panel is not None and panel.stop_recording())):
             event.ignore()
             if not self._shutdown_retry_pending:
                 self._shutdown_retry_pending = True
@@ -4036,6 +4162,9 @@ class MainWindow(QtWidgets.QMainWindow):
             return
 
         self._shutdown_timer.stop()
+        if not self._confirm_pending_closeout():
+            event.ignore()
+            return
         self._save_layout_state()
         if self._settings_to_restore is not None:
             try:
@@ -4050,6 +4179,27 @@ class MainWindow(QtWidgets.QMainWindow):
             self._bind_twin_feeds(detached=True)
             if panel is not None:
                 panel.close_twin_page()
+
+    def _confirm_pending_closeout(self):
+        while True:
+            status = self._pending_hardware_status()
+            if status.kind not in {"own", "unreadable", "busy"}:
+                return True
+            self._show_pending_recovery(status)
+            self._closeout_prompt_open = True
+            try:
+                choice = ask_close_unverified(self, self._safety_banner.label.text())
+            finally:
+                self._closeout_prompt_open = False
+            if choice == "retry":
+                continue
+            if choice == "close_anyway":
+                self.log_event("Closing RAPID with outputs unverified. " + self._safety_banner.label.text())
+                return True
+            self._shutdown_cleanup_requested = self._shutdown_retry_pending = False
+            self._shutdown_requested_dialogs.clear()
+            self._settings_to_restore = None
+            return False
 
     @QtCore.Slot()
     def _retry_shutdown(self):
@@ -4524,6 +4674,10 @@ class MainWindow(QtWidgets.QMainWindow):
         """Refresh the dashboard from the same backend snapshot used by Debug."""
         if not hasattr(self, "_dashboard"):
             return
+        if self._shown_safety_status is not None and self._shown_safety_status.kind != "none":
+            status = self._pending_hardware_status()
+            if status != self._shown_safety_status:
+                self._show_pending_recovery(status)
         lines = self._diagnostic_status_lines()
         self._dashboard.update_diagnostics(lines)
         self._companion_diagnostics = [

@@ -7,6 +7,7 @@ import uuid
 from rapidpy_common.af_diagnostic_safety import AfDiagnosticRecord, publish_diagnostic_record, station_profile
 from rapidpy_common.af_history import firing_context
 from rapidpy_common.hardware_safety import HardwareSafetyError, HardwareSafetyStore, default_safety_path
+from rapidpy_common.startup_closeout import owner_of
 
 from .af_treatment import plan_calibrated_af_ramp
 
@@ -25,8 +26,13 @@ class CleanCoilsService:
 
     def pending_recovery(self):
         pending = self.store.pending()
+        return self._owns(pending)
+
+    @staticmethod
+    def _owns(pending):
         return bool(pending and pending["family"] == "af_diagnostic"
-                    and pending["profile"].get("helper") == "rapid_main_clean_coils")
+                    and pending["profile"].get("helper") == "rapid_main_clean_coils"
+                    and owner_of(pending).app_id == "rapid_main")
 
     def _finish(self, token, operation, profile, observations, *, error="", recovery=False):
         failures = []
@@ -62,7 +68,8 @@ class CleanCoilsService:
             self.adapter.admit_ramp_guard(ramp.coil, ramp.frequency_hz)
         if cancelled():
             raise InterruptedError("Clean Coils cancelled before output.")
-        operation = {"action": "clean_coils", "operator": operator, "ramps": [asdict(ramp) for ramp in ramps]}
+        operation = {"action": "clean_coils", "owner_app": "rapid_main",
+                     "operator": operator, "ramps": [asdict(ramp) for ramp in ramps]}
         observations = []
         error = ""
         with self.store.operation_lease():
@@ -82,10 +89,13 @@ class CleanCoilsService:
                 record = self._finish(token, operation, profile, observations, error=error)
         return record
 
-    def recover(self, *, cancelled, progress):
+    def recover(self, *, cancelled, progress, expected=None):
         with self.store.operation_lease():
-            if not self.pending_recovery():
+            pending = self.store.pending()
+            if not self._owns(pending):
                 raise HardwareSafetyError("No unfinished Clean Coils action is awaiting recovery.")
+            if expected is not None and pending["token"] != expected["token"]:
+                raise HardwareSafetyError("The unfinished operation changed. Open Clean Coils to check it.")
             profile = self._profile()
             pending = self.store.pending(profile)
             progress("Verifying ADwin and cooler outputs off")
