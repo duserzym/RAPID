@@ -17,11 +17,415 @@ def _bootstrap_common_imports() -> None:
 
 
 _bootstrap_common_imports()
-from rapidpy_common.ui import apply_card_shadow, apply_liquid_glass_theme, apply_window_bounds_guard, set_app_icon  # noqa: E402
+from rapidpy_common.glass import (  # noqa: E402
+    GLASS,
+    apply_glass_shadow,
+    apply_glassmorphism_theme,
+    install_glass_shell,
+)
+from rapidpy_common.ui import (  # noqa: E402
+    apply_window_bounds_guard,
+    load_app_icon,
+    set_app_icon,
+    workspace_window_size,
+)
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_INI_PATH = REPO_ROOT / "VB6" / "Defaults.ini"
+_ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
+_ICON_NAME = "settings_editor_icon.png"
+
+_STATUS_PREFIXES: dict[str, str] = {
+    "neutral": "STATUS",
+    "ready": "READY",
+    "active": "ACTIVE",
+    "warning": "WARNING",
+    "error": "ERROR",
+    "unavailable": "UNAVAILABLE",
+    "simulated": "SIMULATED",
+}
+
+
+def _set_semantic_chip(
+    label: QtWidgets.QLabel,
+    text: str,
+    level: str = "neutral",
+    *,
+    accessible_name: str | None = None,
+    show_prefix: bool = True,
+) -> None:
+    """Apply a stylesheet-driven semantic status state with an explicit text prefix."""
+    normalized = str(level).strip().lower()
+    if normalized not in _STATUS_PREFIXES:
+        normalized = "neutral"
+    prefix = _STATUS_PREFIXES[normalized]
+    message = (str(text).strip() or "No status available") if show_prefix else text
+    visible = (
+        message
+        if (not show_prefix or message.upper().startswith(f"{prefix} —") or message.upper().startswith(f"{prefix}:"))
+        else f"{prefix} — {message}"
+    )
+    label.setProperty("status", normalized)
+    label.setText(visible)
+    if accessible_name:
+        label.setAccessibleName(accessible_name)
+    label.setAccessibleDescription(f"{prefix.title()} state. {message}")
+    style = label.style()
+    style.unpolish(label)
+    style.polish(label)
+    label.update()
+
+
+def _repolish(widget: QtWidgets.QWidget) -> None:
+    style = widget.style()
+    style.unpolish(widget)
+    style.polish(widget)
+    widget.update()
+
+
+SETTINGS_EDITOR_QSS = f"""
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QFrame#glassHeader {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(255, 255, 255, 0.92), stop:1 rgba(255, 250, 248, 0.78));
+    border: 1px solid rgba(122, 2, 25, 0.20);
+    border-radius: 16px;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLabel#glassHeaderTitle {{
+    color: {GLASS.maroon_dark};
+    font-size: 19px;
+    font-weight: 780;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLabel#glassHeaderSubtitle {{
+    color: {GLASS.muted};
+    font-size: 11px;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLabel#brandMark {{
+    background: transparent;
+    border: none;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QFrame#card {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(255, 255, 255, 0.88), stop:1 rgba(255, 252, 250, 0.72));
+    border: 1px solid rgba(255, 255, 255, 0.95);
+    border-bottom-color: rgba(122, 2, 25, 0.16);
+    border-radius: 15px;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QFrame#liveHeroCard {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(255, 255, 255, 0.94), stop:1 rgba(255, 249, 246, 0.80));
+    border: 1px solid rgba(122, 2, 25, 0.22);
+    border-left: 4px solid {GLASS.maroon};
+    border-radius: 15px;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QFrame#commandBar {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(255, 255, 255, 0.88), stop:1 rgba(255, 250, 247, 0.74));
+    border: 1px solid rgba(255, 255, 255, 0.94);
+    border-bottom-color: rgba(122, 2, 25, 0.16);
+    border-radius: 13px;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QFrame#toolbarDivider {{
+    background: rgba(122, 2, 25, 0.16);
+    min-width: 1px;
+    max-width: 1px;
+    margin: 4px 4px;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLabel#toolbarGroupLabel {{
+    color: {GLASS.muted};
+    font-size: 9.5px;
+    font-weight: 760;
+    letter-spacing: 0.7px;
+    padding-right: 2px;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QFrame#metricTile {{
+    background: rgba(255, 255, 255, 0.80);
+    border: 1px solid rgba(122, 2, 25, 0.14);
+    border-left: 3.5px solid rgba(122, 2, 25, 0.35);
+    border-radius: 10px;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QFrame#metricTile[accent="maroon"] {{
+    border-left: 3.5px solid {GLASS.maroon};
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QFrame#metricTile[accent="gold"] {{
+    border-left: 3.5px solid #c98a00;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QFrame#metricTile[accent="teal"] {{
+    border-left: 3.5px solid {GLASS.teal};
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QFrame#metricTile[accent="ready"] {{
+    border-left: 3.5px solid #15803d;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QFrame#metricTile[accent="warning"] {{
+    border-left: 3.5px solid #b45309;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLabel#metricKey {{
+    color: {GLASS.muted};
+    font-size: 9.5px;
+    font-weight: 740;
+    letter-spacing: 0.7px;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLabel#pathPill {{
+    color: #261E21;
+    background: transparent;
+    border: none;
+    padding: 0px;
+    font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: 12px;
+    font-weight: 700;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLabel#valuePill {{
+    color: #261E21;
+    background: transparent;
+    border: none;
+    padding: 0px;
+    font-size: 14px;
+    font-weight: 760;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLabel#metricSub {{
+    color: {GLASS.muted};
+    font-size: 10px;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLabel#sectionEyebrow {{
+    color: {GLASS.maroon};
+    font-size: 9.5px;
+    font-weight: 760;
+    letter-spacing: 0.7px;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLabel#cardTitle {{
+    color: {GLASS.maroon_dark};
+    font-size: 14px;
+    font-weight: 760;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLabel#sectionTitle {{
+    color: {GLASS.maroon_dark};
+    font-size: 16.5px;
+    font-weight: 780;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLabel#subtitle,
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLabel#hint {{
+    color: {GLASS.muted};
+    font-size: 10.5px;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLabel#metaPill {{
+    background: rgba(122, 2, 25, 0.08);
+    border: 1px solid rgba(122, 2, 25, 0.18);
+    border-radius: 9px;
+    padding: 3px 10px;
+    color: {GLASS.maroon_dark};
+    font-size: 10.5px;
+    font-weight: 700;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLabel#emptyHint {{
+    color: #5c4b4e;
+    background: rgba(255, 251, 244, 0.82);
+    border: 1px solid rgba(180, 120, 10, 0.24);
+    border-left: 3px solid {GLASS.gold};
+    border-radius: 9px;
+    padding: 6px 9px;
+    font-size: 10.5px;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLabel#statusChip {{
+    background: rgba(255, 255, 255, 0.86);
+    border: 1px solid rgba(73, 59, 62, 0.24);
+    border-radius: 9px;
+    padding: 4px 10px;
+    color: #3f3235;
+    font-size: 10.5px;
+    font-weight: 700;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLabel#statusChip[status="ready"] {{
+    color: #14532d;
+    background: rgba(220, 252, 231, 0.90);
+    border-color: rgba(21, 128, 61, 0.45);
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLabel#statusChip[status="active"] {{
+    color: #713f12;
+    background: rgba(254, 249, 195, 0.92);
+    border-color: rgba(202, 138, 4, 0.50);
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLabel#statusChip[status="warning"] {{
+    color: #7c2d12;
+    background: rgba(255, 237, 213, 0.92);
+    border-color: rgba(180, 83, 9, 0.48);
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLabel#statusChip[status="error"],
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLabel#statusChip[status="unavailable"] {{
+    color: #7f1d1d;
+    background: rgba(254, 226, 226, 0.92);
+    border-color: rgba(185, 28, 28, 0.50);
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLabel#statusChip[status="simulated"] {{
+    color: #4c1d95;
+    background: rgba(237, 233, 254, 0.92);
+    border-color: rgba(109, 40, 217, 0.48);
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QPushButton {{
+    min-height: 22px;
+    padding: 5px 11px;
+    border-radius: 9px;
+    font-size: 11px;
+    font-weight: 620;
+    color: #261E21;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(255, 255, 255, 0.96), stop:1 rgba(250, 245, 242, 0.84));
+    border: 1px solid rgba(122, 2, 25, 0.28);
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QPushButton:hover {{
+    background: rgba(255, 255, 255, 1.0);
+    border-color: rgba(122, 2, 25, 0.56);
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QPushButton:pressed {{
+    background: rgba(242, 228, 224, 0.96);
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QPushButton:focus {{
+    border: 2px solid {GLASS.maroon};
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QPushButton:disabled {{
+    color: rgba(56, 46, 48, 0.44);
+    background: rgba(255, 255, 255, 0.42);
+    border: 1px dashed rgba(122, 2, 25, 0.22);
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QPushButton#accent {{
+    color: #fff9eb;
+    font-weight: 720;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 {GLASS.maroon}, stop:1 {GLASS.maroon_dark});
+    border: 1px solid rgba(76, 0, 16, 0.82);
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QPushButton#accent:hover {{
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 #940422, stop:1 #5d0013);
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QPushButton#accent:focus {{
+    border: 2px solid {GLASS.gold};
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QPushButton#accent:disabled {{
+    color: rgba(255, 255, 255, 0.72);
+    background: rgba(122, 2, 25, 0.36);
+    border: 1px solid rgba(122, 2, 25, 0.26);
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QPushButton#dangerSubtle:enabled {{
+    color: #88131d;
+    background: rgba(254, 242, 242, 0.86);
+    border: 1px solid rgba(185, 28, 28, 0.34);
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QPushButton#dangerSubtle:hover:enabled {{
+    background: rgba(254, 226, 226, 0.96);
+    border-color: rgba(185, 28, 28, 0.62);
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLineEdit {{
+    min-height: 22px;
+    padding: 5px 9px;
+    border-radius: 9px;
+    background: rgba(255, 255, 255, 0.94);
+    border: 1px solid rgba(122, 2, 25, 0.26);
+    color: #261E21;
+    font-size: 11px;
+    selection-background-color: {GLASS.maroon};
+    selection-color: #ffffff;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QLineEdit:focus {{
+    border: 2px solid {GLASS.maroon};
+    background: #ffffff;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QListWidget {{
+    background: rgba(255, 255, 255, 0.92);
+    border: 1px solid rgba(122, 2, 25, 0.16);
+    border-radius: 11px;
+    padding: 4px;
+    outline: none;
+    font-size: 11.5px;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QListWidget:focus {{
+    border: 1.5px solid {GLASS.maroon};
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QListWidget::item {{
+    padding: 6px 10px;
+    margin: 1px 0px;
+    border-radius: 7px;
+    color: #261E21;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QListWidget::item:hover {{
+    background: rgba(122, 2, 25, 0.08);
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QListWidget::item:selected {{
+    background: rgba(122, 2, 25, 0.14);
+    color: {GLASS.maroon_dark};
+    font-weight: 700;
+    border-left: 3px solid {GLASS.maroon};
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QTableWidget#entryTable {{
+    background: rgba(255, 255, 255, 0.96);
+    alternate-background-color: rgba(250, 245, 241, 0.90);
+    border: 1px solid rgba(122, 2, 25, 0.18);
+    border-radius: 10px;
+    padding: 0px;
+    gridline-color: rgba(122, 2, 25, 0.10);
+    selection-background-color: rgba(253, 181, 21, 0.48);
+    selection-color: #261E21;
+    font-size: 11.5px;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QTableWidget#entryTable:focus {{
+    border: 1.5px solid {GLASS.maroon};
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QTableWidget#entryTable::item {{
+    padding: 4px 12px;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QTableWidget#entryTable QHeaderView {{
+    background: transparent;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QTableWidget#entryTable QHeaderView::section {{
+    background: #f5ece8;
+    border: none;
+    border-right: 1px solid rgba(122, 2, 25, 0.12);
+    border-bottom: 1.5px solid rgba(122, 2, 25, 0.24);
+    border-radius: 0px;
+    padding: 6px 12px;
+    color: {GLASS.maroon_dark};
+    font-size: 11px;
+    font-weight: 740;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QTableWidget#entryTable QHeaderView::section:first {{
+    border-top-left-radius: 9px;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QTableWidget#entryTable QHeaderView::section:last {{
+    border-right: none;
+    border-top-right-radius: 9px;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QTableWidget#entryTable QLineEdit {{
+    border-radius: 4px;
+    padding: 2px 6px;
+    border: 1.5px solid {GLASS.maroon};
+    background: #ffffff;
+}}
+QMainWindow#settingsEditorWindow QWidget#glassBackdrop QPlainTextEdit#historyConsole {{
+    background: #251a1e;
+    color: #fff3d1;
+    border-radius: 11px;
+    border: 1px solid rgba(253, 181, 21, 0.34);
+    padding: 6px 8px;
+    font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: 10px;
+    selection-background-color: {GLASS.maroon};
+    selection-color: #ffffff;
+}}
+QMainWindow#settingsEditorWindow QStatusBar {{
+    background: rgba(255, 252, 250, 0.94);
+    border-top: 1px solid rgba(122, 2, 25, 0.16);
+    color: #4f4144;
+    font-size: 11px;
+    padding: 2px 12px;
+}}
+QMainWindow#settingsEditorWindow QStatusBar::item {{
+    border: none;
+}}
+QMainWindow#settingsEditorWindow QStatusBar QLabel#statusHint {{
+    color: {GLASS.muted};
+    font-size: 10.5px;
+    padding-right: 6px;
+}}
+"""
 
 
 @dataclass
@@ -135,9 +539,13 @@ def document_from_json_payload(payload: object) -> IniDocument:
 
 
 class MainWindow(QtWidgets.QMainWindow):
+    _DEFAULT_WINDOW_SIZE = (1280, 800)
+
     def __init__(self) -> None:
         super().__init__()
+        self.setObjectName("settingsEditorWindow")
         self.setWindowTitle("RapidPy Settings Editor")
+        self.setAccessibleName("RapidPy Settings Editor")
         self.current_path: Path | None = None
         self.document = IniDocument()
         self._dirty = False
@@ -145,103 +553,289 @@ class MainWindow(QtWidgets.QMainWindow):
         self._updating_entries = False
         self._build_ui()
         self._apply_style_overrides()
-        self.setMinimumSize(1240, 820)
-        self.resize(1460, 920)
+        self.setMinimumSize(960, 620)
+        self.resize(*self._DEFAULT_WINDOW_SIZE)
         if DEFAULT_INI_PATH.exists():
             self._load_document(DEFAULT_INI_PATH)
         else:
             self._set_dirty(False)
             self._refresh_ui()
+            self._update_status_bar("STATUS — Ready. Open an INI file or import JSON to begin.")
+
+    def _fit_to_screen(self, screen: QtGui.QScreen | None = None) -> None:
+        target_screen = screen or self.screen() or QtWidgets.QApplication.primaryScreen()
+        if target_screen is None:
+            return
+        area = target_screen.availableGeometry()
+        width, height = workspace_window_size(
+            area,
+            (self.width(), self.height()),
+            (min(960, area.width()), min(620, area.height())),
+        )
+        self.setMinimumSize(min(960, area.width()), min(620, area.height()))
+        self.setMaximumSize(area.width(), area.height())
+        if self.isMaximized() or self.isFullScreen():
+            return
+        self.resize(width, height)
+        frame = self.frameGeometry()
+        new_x = max(area.left(), min(frame.left(), area.right() - frame.width() + 1))
+        new_y = max(area.top(), min(frame.top(), area.bottom() - frame.height() + 1))
+        self.move(new_x, new_y)
+
+    def _build_metric_tile(
+        self,
+        eyebrow: str,
+        value_widget: QtWidgets.QLabel,
+        subtext: str,
+        *,
+        accent: str = "maroon",
+    ) -> tuple[QtWidgets.QFrame, QtWidgets.QLabel]:
+        tile = QtWidgets.QFrame()
+        tile.setObjectName("metricTile")
+        tile.setProperty("accent", accent)
+        tile_layout = QtWidgets.QVBoxLayout(tile)
+        tile_layout.setContentsMargins(11, 7, 11, 7)
+        tile_layout.setSpacing(1)
+        key_label = QtWidgets.QLabel(eyebrow)
+        key_label.setObjectName("metricKey")
+        sub_label = QtWidgets.QLabel(subtext)
+        sub_label.setObjectName("metricSub")
+        tile_layout.addWidget(key_label)
+        tile_layout.addWidget(value_widget)
+        tile_layout.addWidget(sub_label)
+        apply_glass_shadow(tile, blur=16, offset_y=3, alpha=18)
+        return tile, sub_label
 
     def _build_ui(self) -> None:
-        root = QtWidgets.QWidget(self)
-        self.setCentralWidget(root)
-        layout = QtWidgets.QVBoxLayout(root)
-        layout.setContentsMargins(14, 14, 14, 14)
-        layout.setSpacing(14)
+        content = QtWidgets.QWidget(self)
+        layout = QtWidgets.QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
 
-        header_card, header_layout = self._build_card(
-            "Settings Editor",
-            "Load VB6-compatible INI files, edit them by section, exchange them as JSON, and keep restorable pre-save snapshots.",
+        self._header = install_glass_shell(
+            self,
+            content,
+            title="Settings Editor",
+            subtitle="Edit VB6-compatible RAPID INI files by section, exchange JSON, and restore pre-save snapshots.",
+            badge="INI EDITOR",
+            margins=12,
         )
-        badge_row = QtWidgets.QHBoxLayout()
-        badge_row.setSpacing(8)
+        icon = load_app_icon(_ICON_NAME, _ASSETS_DIR)
+        if not icon.isNull():
+            brand_mark = QtWidgets.QLabel()
+            brand_mark.setObjectName("brandMark")
+            brand_mark.setPixmap(icon.pixmap(36, 36))
+            brand_mark.setFixedSize(36, 36)
+            header_layout = self._header.layout()
+            if isinstance(header_layout, QtWidgets.QHBoxLayout):
+                header_layout.insertWidget(0, brand_mark)
+        _set_semantic_chip(
+            self._header.status_chip,
+            "No INI loaded",
+            "neutral",
+            accessible_name="Document save state",
+        )
+
+        # Top telemetry strip: active file path, document counts, and snapshot count
+        summary_row = QtWidgets.QHBoxLayout()
+        summary_row.setSpacing(10)
+
         self.file_path_label = QtWidgets.QLabel("No INI loaded")
         self.file_path_label.setObjectName("pathPill")
+        self.file_path_label.setAccessibleName("Active INI file path")
         self.file_path_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        self.file_path_label.setMinimumWidth(0)
+        self._path_tile, self._path_sub_label = self._build_metric_tile(
+            "ACTIVE INI FILE",
+            self.file_path_label,
+            "VB6-compatible configuration source",
+            accent="maroon",
+        )
+
         self.summary_label = QtWidgets.QLabel("0 sections, 0 keys")
         self.summary_label.setObjectName("valuePill")
+        self.summary_label.setAccessibleName("Document sections and keys count")
+        self._summary_tile, self._summary_sub_label = self._build_metric_tile(
+            "DOCUMENT SCOPE",
+            self.summary_label,
+            "Loaded VB6 INI sections & keys",
+            accent="teal",
+        )
+
         self.snapshot_label = QtWidgets.QLabel("No snapshots yet")
         self.snapshot_label.setObjectName("valuePill")
-        badge_row.addWidget(self.file_path_label, stretch=1)
-        badge_row.addWidget(self.summary_label)
-        badge_row.addWidget(self.snapshot_label)
-        header_layout.addLayout(badge_row)
+        self.snapshot_label.setAccessibleName("Pre-save snapshot count")
+        self._snapshot_tile, self._snapshot_sub_label = self._build_metric_tile(
+            "PRE-SAVE SNAPSHOTS",
+            self.snapshot_label,
+            "Captured automatically before saving",
+            accent="gold",
+        )
 
-        action_row = QtWidgets.QHBoxLayout()
+        summary_row.addWidget(self._path_tile, stretch=5)
+        summary_row.addWidget(self._summary_tile, stretch=2)
+        summary_row.addWidget(self._snapshot_tile, stretch=2)
+        layout.addLayout(summary_row)
+
+        # Unified document command ribbon grouped by task
+        command_bar = QtWidgets.QFrame()
+        command_bar.setObjectName("commandBar")
+        apply_glass_shadow(command_bar, blur=20, offset_y=4, alpha=22)
+        action_row = QtWidgets.QHBoxLayout(command_bar)
+        action_row.setContentsMargins(12, 7, 12, 7)
+        action_row.setSpacing(7)
+
+        file_group_lbl = QtWidgets.QLabel("FILE")
+        file_group_lbl.setObjectName("toolbarGroupLabel")
         self.load_defaults_btn = QtWidgets.QPushButton("Load Defaults.ini")
+        self.load_defaults_btn.setAccessibleName("Load VB6 Defaults.ini")
+        self.load_defaults_btn.setToolTip(f"Load default INI ({DEFAULT_INI_PATH})")
         self.open_btn = QtWidgets.QPushButton("Open INI")
+        self.open_btn.setAccessibleName("Open INI file")
         self.reload_btn = QtWidgets.QPushButton("Reload")
+        self.reload_btn.setAccessibleName("Reload current INI file from disk")
+
+        divider_1 = QtWidgets.QFrame()
+        divider_1.setObjectName("toolbarDivider")
+
+        save_group_lbl = QtWidgets.QLabel("WRITE")
+        save_group_lbl.setObjectName("toolbarGroupLabel")
         self.save_btn = QtWidgets.QPushButton("Save")
         self.save_btn.setObjectName("accent")
+        self.save_btn.setAccessibleName("Save active INI file")
+        self.save_btn.setToolTip("Snapshot previous INI and write changes to disk")
         self.save_as_btn = QtWidgets.QPushButton("Save As")
+        self.save_as_btn.setAccessibleName("Save INI file as")
+
+        divider_2 = QtWidgets.QFrame()
+        divider_2.setObjectName("toolbarDivider")
+
+        json_group_lbl = QtWidgets.QLabel("JSON EXCHANGE")
+        json_group_lbl.setObjectName("toolbarGroupLabel")
         self.export_json_btn = QtWidgets.QPushButton("Export JSON")
+        self.export_json_btn.setAccessibleName("Export settings to JSON")
         self.import_json_btn = QtWidgets.QPushButton("Import JSON")
-        for button in (
-            self.load_defaults_btn,
-            self.open_btn,
-            self.reload_btn,
-            self.save_btn,
-            self.save_as_btn,
-            self.export_json_btn,
-            self.import_json_btn,
-        ):
-            action_row.addWidget(button)
+        self.import_json_btn.setAccessibleName("Import settings from JSON")
+
+        action_row.addWidget(file_group_lbl)
+        action_row.addWidget(self.load_defaults_btn)
+        action_row.addWidget(self.open_btn)
+        action_row.addWidget(self.reload_btn)
+        action_row.addWidget(divider_1)
+        action_row.addWidget(save_group_lbl)
+        action_row.addWidget(self.save_btn)
+        action_row.addWidget(self.save_as_btn)
         action_row.addStretch(1)
-        header_layout.addLayout(action_row)
-        layout.addWidget(header_card)
+        action_row.addWidget(divider_2)
+        action_row.addWidget(json_group_lbl)
+        action_row.addWidget(self.export_json_btn)
+        action_row.addWidget(self.import_json_btn)
+        layout.addWidget(command_bar)
 
-        splitter = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
-        splitter.setChildrenCollapsible(False)
-        layout.addWidget(splitter, stretch=1)
+        # Main 3-column workspace splitter
+        self._splitter = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        self._splitter.setChildrenCollapsible(False)
+        self._splitter.setHandleWidth(8)
+        workspace_scroll = QtWidgets.QScrollArea()
+        workspace_scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        workspace_scroll.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        workspace_scroll.setWidgetResizable(True)
+        workspace_scroll.viewport().setAutoFillBackground(False)
+        workspace_scroll.setWidget(self._splitter)
+        layout.addWidget(workspace_scroll, stretch=1)
 
+        # Left column: Sections navigator card
         sections_card, sections_layout = self._build_card(
             "Sections",
-            "Browse the INI by logical section instead of scrolling a single flat file.",
+            "Browse and filter INI sections.",
+            eyebrow="NAVIGATION",
         )
+        sections_card.setMinimumWidth(235)
+        self._section_count_pill = QtWidgets.QLabel("0 sections")
+        self._section_count_pill.setObjectName("metaPill")
+        self._section_count_pill.setAccessibleName("Visible section count")
+        self._section_count_pill.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Fixed, QtWidgets.QSizePolicy.Policy.Fixed
+        )
+        self._attach_card_header_widget(sections_layout, self._section_count_pill)
+
         self.section_search = QtWidgets.QLineEdit()
-        self.section_search.setPlaceholderText("Filter sections")
+        self.section_search.setPlaceholderText("Filter sections...")
+        self.section_search.setAccessibleName("Filter sections")
         sections_layout.addWidget(self.section_search)
+
         self.section_list = QtWidgets.QListWidget()
         self.section_list.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        self.section_list.setAccessibleName("INI sections list")
         sections_layout.addWidget(self.section_list, stretch=1)
-        section_button_row = QtWidgets.QHBoxLayout()
-        self.add_section_btn = QtWidgets.QPushButton("Add Section")
-        self.rename_section_btn = QtWidgets.QPushButton("Rename")
-        self.remove_section_btn = QtWidgets.QPushButton("Remove")
-        section_button_row.addWidget(self.add_section_btn)
-        section_button_row.addWidget(self.rename_section_btn)
-        section_button_row.addWidget(self.remove_section_btn)
-        sections_layout.addLayout(section_button_row)
-        splitter.addWidget(sections_card)
 
-        editor_card, editor_layout = self._build_card(
-            "Section Values",
-            "Edit key/value pairs directly. Keys stay ordered exactly as shown in the table.",
-        )
+        section_actions_col = QtWidgets.QVBoxLayout()
+        section_actions_col.setSpacing(6)
+        self.add_section_btn = QtWidgets.QPushButton("Add Section")
+        self.add_section_btn.setAccessibleName("Add new INI section")
+        section_actions_col.addWidget(self.add_section_btn)
+
+        section_button_row = QtWidgets.QHBoxLayout()
+        section_button_row.setSpacing(6)
+        self.rename_section_btn = QtWidgets.QPushButton("Rename")
+        self.rename_section_btn.setAccessibleName("Rename selected INI section")
+        self.remove_section_btn = QtWidgets.QPushButton("Remove")
+        self.remove_section_btn.setObjectName("dangerSubtle")
+        self.remove_section_btn.setAccessibleName("Remove selected INI section")
+        section_button_row.addWidget(self.rename_section_btn, stretch=1)
+        section_button_row.addWidget(self.remove_section_btn, stretch=1)
+        section_actions_col.addLayout(section_button_row)
+        sections_layout.addLayout(section_actions_col)
+        self._splitter.addWidget(sections_card)
+
+        # Center hero column: Active section key/value table
+        editor_card = QtWidgets.QFrame()
+        editor_card.setObjectName("liveHeroCard")
+        editor_card.setMinimumWidth(420)
+        editor_layout = QtWidgets.QVBoxLayout(editor_card)
+        editor_layout.setContentsMargins(14, 11, 14, 12)
+        editor_layout.setSpacing(8)
+        apply_glass_shadow(editor_card, blur=26, offset_y=6, alpha=30)
+
+        editor_header_row = QtWidgets.QHBoxLayout()
+        editor_header_row.setContentsMargins(0, 0, 0, 0)
+        editor_header_row.setSpacing(8)
+        editor_title_col = QtWidgets.QVBoxLayout()
+        editor_title_col.setContentsMargins(0, 0, 0, 0)
+        editor_title_col.setSpacing(1)
+        editor_eyebrow = QtWidgets.QLabel("SECTION VALUES")
+        editor_eyebrow.setObjectName("sectionEyebrow")
         self.section_title = QtWidgets.QLabel("Select a section")
         self.section_title.setObjectName("sectionTitle")
+        self.section_title.setAccessibleName("Active section name")
+        editor_title_col.addWidget(editor_eyebrow)
+        editor_title_col.addWidget(self.section_title)
+        editor_header_row.addLayout(editor_title_col, stretch=1)
+
+        self._section_keys_pill = QtWidgets.QLabel("0 keys")
+        self._section_keys_pill.setObjectName("metaPill")
+        self._section_keys_pill.setAccessibleName("Keys in active section")
+        self._section_keys_pill.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Fixed, QtWidgets.QSizePolicy.Policy.Fixed
+        )
+        editor_header_row.addWidget(self._section_keys_pill, alignment=QtCore.Qt.AlignmentFlag.AlignVCenter)
+        editor_layout.addLayout(editor_header_row)
+
         self.section_help = QtWidgets.QLabel(
-            "Use Add Key to insert a new setting. Edit cells in place. Remove selected rows to delete settings from the current section."
+            "Edit keys or values in place (double-click or press F2). Select rows to remove."
         )
         self.section_help.setObjectName("subtitle")
         self.section_help.setWordWrap(True)
-        editor_layout.addWidget(self.section_title)
         editor_layout.addWidget(self.section_help)
+
         self.entry_table = QtWidgets.QTableWidget(0, 2)
         self.entry_table.setObjectName("entryTable")
+        self.entry_table.setAccessibleName("Section key and value table")
         self.entry_table.setHorizontalHeaderLabels(["Key", "Value"])
         self.entry_table.verticalHeader().setVisible(False)
+        self.entry_table.verticalHeader().setDefaultSectionSize(29)
+        self.entry_table.setAlternatingRowColors(True)
+        self.entry_table.setShowGrid(True)
         self.entry_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.entry_table.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
         self.entry_table.setEditTriggers(
@@ -250,38 +844,99 @@ class MainWindow(QtWidgets.QMainWindow):
             | QtWidgets.QAbstractItemView.SelectedClicked
         )
         entry_header = self.entry_table.horizontalHeader()
+        entry_header.setDefaultAlignment(QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter)
+        entry_header.setMinimumSectionSize(195)
         entry_header.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
         entry_header.setSectionResizeMode(1, QtWidgets.QHeaderView.Stretch)
+        self._mono_font = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont)
+        self._mono_font.setPointSizeF(9.5)
         editor_layout.addWidget(self.entry_table, stretch=1)
+
         entry_button_row = QtWidgets.QHBoxLayout()
+        entry_button_row.setSpacing(8)
         self.add_entry_btn = QtWidgets.QPushButton("Add Key")
+        self.add_entry_btn.setAccessibleName("Add key to active section")
         self.remove_entry_btn = QtWidgets.QPushButton("Remove Selected")
+        self.remove_entry_btn.setObjectName("dangerSubtle")
+        self.remove_entry_btn.setAccessibleName("Remove selected keys from active section")
+        entry_order_hint = QtWidgets.QLabel("Key order preserved on save")
+        entry_order_hint.setObjectName("hint")
         entry_button_row.addWidget(self.add_entry_btn)
         entry_button_row.addWidget(self.remove_entry_btn)
         entry_button_row.addStretch(1)
+        entry_button_row.addWidget(entry_order_hint)
         editor_layout.addLayout(entry_button_row)
-        splitter.addWidget(editor_card)
+        self._splitter.addWidget(editor_card)
+
+        # Right column: stacked Pre-Save Snapshots card + Activity Log card
+        right_column = QtWidgets.QWidget()
+        right_column.setMinimumWidth(260)
+        right_layout = QtWidgets.QVBoxLayout(right_column)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(10)
 
         history_card, history_layout = self._build_card(
-            "Snapshots And Exchange",
-            "Every save captures the previous INI into an internal history folder so you can inspect and restore older revisions.",
+            "Pre-Save Snapshots",
+            "Previous INI revisions captured before each save.",
+            eyebrow="VERSION HISTORY",
         )
+        self._history_count_pill = QtWidgets.QLabel("0 saved")
+        self._history_count_pill.setObjectName("metaPill")
+        self._history_count_pill.setAccessibleName("Saved snapshot count")
+        self._history_count_pill.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Fixed, QtWidgets.QSizePolicy.Policy.Fixed
+        )
+        self._attach_card_header_widget(history_layout, self._history_count_pill)
+
+        self._history_empty_note = QtWidgets.QLabel(
+            "No snapshots yet. Each Save stores a restorable checkpoint in .rapidpy_history/."
+        )
+        self._history_empty_note.setObjectName("emptyHint")
+        self._history_empty_note.setWordWrap(True)
+        history_layout.addWidget(self._history_empty_note)
+
         self.history_list = QtWidgets.QListWidget()
         self.history_list.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        self.history_list.setAccessibleName("Pre-save snapshot history list")
+        self.history_list.setMinimumHeight(72)
         history_layout.addWidget(self.history_list, stretch=1)
-        history_button_row = QtWidgets.QHBoxLayout()
+
+        history_button_col = QtWidgets.QVBoxLayout()
+        history_button_col.setSpacing(6)
         self.restore_snapshot_btn = QtWidgets.QPushButton("Load Snapshot Into Editor")
+        self.restore_snapshot_btn.setAccessibleName("Load selected snapshot into editor")
         self.open_history_btn = QtWidgets.QPushButton("Open History Folder")
-        history_button_row.addWidget(self.restore_snapshot_btn)
-        history_button_row.addWidget(self.open_history_btn)
-        history_layout.addLayout(history_button_row)
+        self.open_history_btn.setAccessibleName("Open snapshot history folder")
+        history_button_col.addWidget(self.restore_snapshot_btn)
+        history_button_col.addWidget(self.open_history_btn)
+        history_layout.addLayout(history_button_col)
+        right_layout.addWidget(history_card, stretch=5)
+
+        log_card, log_layout = self._build_card(
+            "Activity Log",
+            None,
+            eyebrow="SESSION LOG",
+        )
         self.status_console = QtWidgets.QPlainTextEdit()
         self.status_console.setReadOnly(True)
         self.status_console.setObjectName("historyConsole")
-        self.status_console.setMinimumHeight(180)
-        history_layout.addWidget(self.status_console)
-        splitter.addWidget(history_card)
-        splitter.setSizes([250, 720, 340])
+        self.status_console.setAccessibleName("Settings editor activity log")
+        self.status_console.setMinimumHeight(130)
+        log_layout.addWidget(self.status_console, stretch=1)
+        right_layout.addWidget(log_card, stretch=4)
+
+        self._splitter.addWidget(right_column)
+        self._splitter.setStretchFactor(0, 2)
+        self._splitter.setStretchFactor(1, 6)
+        self._splitter.setStretchFactor(2, 3)
+        self._splitter.setSizes([250, 690, 300])
+
+        # Status bar
+        status_bar = self.statusBar()
+        status_bar.setSizeGripEnabled(False)
+        self._status_bar_hint = QtWidgets.QLabel("Double-click or F2 to edit · Pre-save snapshots enabled")
+        self._status_bar_hint.setObjectName("statusHint")
+        status_bar.addPermanentWidget(self._status_bar_hint)
 
         self.load_defaults_btn.clicked.connect(self._load_defaults)
         self.open_btn.clicked.connect(self._open_ini)
@@ -302,60 +957,93 @@ class MainWindow(QtWidgets.QMainWindow):
         self.open_history_btn.clicked.connect(self._open_history_folder)
         self.history_list.itemDoubleClicked.connect(lambda _item: self._load_selected_snapshot_into_editor())
 
-    def _build_card(self, title_text: str, subtitle_text: str | None = None) -> tuple[QtWidgets.QFrame, QtWidgets.QVBoxLayout]:
+    def _attach_card_header_widget(self, card_layout: QtWidgets.QVBoxLayout, widget: QtWidgets.QWidget) -> None:
+        header_item = card_layout.itemAt(0)
+        if header_item is not None and isinstance(header_item.layout(), QtWidgets.QHBoxLayout):
+            header_item.layout().addWidget(widget, alignment=QtCore.Qt.AlignmentFlag.AlignVCenter)
+
+    def _build_card(
+        self,
+        title_text: str,
+        subtitle_text: str | None = None,
+        *,
+        eyebrow: str | None = None,
+        hero: bool = False,
+    ) -> tuple[QtWidgets.QFrame, QtWidgets.QVBoxLayout]:
         card = QtWidgets.QFrame()
-        card.setObjectName("card")
+        card.setObjectName("liveHeroCard" if hero else "card")
         layout = QtWidgets.QVBoxLayout(card)
-        layout.setContentsMargins(14, 14, 14, 14)
-        layout.setSpacing(10)
+        layout.setContentsMargins(13, 11, 13, 12)
+        layout.setSpacing(8)
+
+        header_row = QtWidgets.QHBoxLayout()
+        header_row.setContentsMargins(0, 0, 0, 0)
+        header_row.setSpacing(8)
+        title_col = QtWidgets.QVBoxLayout()
+        title_col.setContentsMargins(0, 0, 0, 0)
+        title_col.setSpacing(1)
+        if eyebrow:
+            eyebrow_lbl = QtWidgets.QLabel(eyebrow)
+            eyebrow_lbl.setObjectName("sectionEyebrow")
+            title_col.addWidget(eyebrow_lbl)
         title = QtWidgets.QLabel(title_text)
-        title.setObjectName("title")
-        layout.addWidget(title)
+        title.setObjectName("cardTitle")
+        title_col.addWidget(title)
+        header_row.addLayout(title_col, stretch=1)
+        layout.addLayout(header_row)
+
         if subtitle_text:
             subtitle = QtWidgets.QLabel(subtitle_text)
             subtitle.setObjectName("subtitle")
             subtitle.setWordWrap(True)
             layout.addWidget(subtitle)
-        apply_card_shadow(card)
+        apply_glass_shadow(card, blur=26 if hero else 22, offset_y=6 if hero else 5, alpha=30 if hero else 24)
         return card, layout
 
     def _apply_style_overrides(self) -> None:
-        self.setStyleSheet(
-            self.styleSheet()
-            + """
-            QLabel#pathPill {
-                background: rgba(255, 255, 255, 0.92);
-                border: 1px solid rgba(122, 2, 25, 0.16);
-                border-radius: 16px;
-                padding: 8px 10px;
-                font-weight: 640;
-            }
-            QLabel#sectionTitle {
-                color: #7a0219;
-                font-size: 18px;
-                font-weight: 720;
-            }
-            QListWidget,
-            QTableWidget {
-                background: rgba(255, 255, 255, 0.90);
-                border: 1px solid rgba(122, 2, 25, 0.14);
-                border-radius: 16px;
-                padding: 6px;
-                selection-background-color: rgba(122, 2, 25, 0.18);
-            }
-            QPlainTextEdit#historyConsole {
-                background: rgba(31, 23, 22, 0.92);
-                color: #fef0c7;
-                border-radius: 16px;
-                border: 1px solid rgba(255, 215, 130, 0.24);
-                padding: 8px;
-            }
-            """
-        )
+        if SETTINGS_EDITOR_QSS not in self.styleSheet():
+            self.setStyleSheet(self.styleSheet() + SETTINGS_EDITOR_QSS)
+
+    def _update_status_bar(self, message: str) -> None:
+        self.statusBar().showMessage(message)
+
+    def _update_semantic_state(self) -> None:
+        if self._dirty:
+            _set_semantic_chip(
+                self._header.status_chip,
+                "Unsaved changes",
+                "warning",
+                accessible_name="Document save state",
+            )
+            self._path_tile.setProperty("accent", "warning")
+            self._path_sub_label.setText("Modified in editor — click Save to write INI")
+        elif self.current_path is not None:
+            _set_semantic_chip(
+                self._header.status_chip,
+                "Saved",
+                "ready",
+                accessible_name="Document save state",
+            )
+            self._path_tile.setProperty("accent", "ready")
+            self._path_sub_label.setText("Synced with disk · VB6-compatible INI")
+        else:
+            _set_semantic_chip(
+                self._header.status_chip,
+                "No INI attached",
+                "neutral",
+                accessible_name="Document save state",
+            )
+            self._path_tile.setProperty("accent", "maroon")
+            self._path_sub_label.setText("Open an INI file or import JSON")
+        _repolish(self._path_tile)
 
     def _append_status(self, message: str) -> None:
         timestamp = datetime.now().strftime("%H:%M:%S")
         self.status_console.appendPlainText(f"[{timestamp}] {message}")
+        prefix = "WARNING" if self._dirty else ("READY" if self.current_path is not None else "STATUS")
+        if "failed" in message.lower():
+            prefix = "ERROR"
+        self._update_status_bar(f"{prefix} — {message}")
 
     def _history_dir_for(self, target: Path) -> Path:
         return target.parent / ".rapidpy_history" / target.stem
@@ -401,6 +1089,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._dirty = dirty
         suffix = " *" if dirty else ""
         self.setWindowTitle(f"RapidPy Settings Editor{suffix}")
+        self._update_semantic_state()
 
     def _section_and_key_count(self) -> tuple[int, int]:
         section_count = len(self.document.sections)
@@ -413,11 +1102,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self._refresh_history_list()
 
     def _refresh_summary_labels(self) -> None:
-        self.file_path_label.setText(str(self.current_path) if self.current_path else "Editor content is not attached to an INI yet")
+        path_text = str(self.current_path) if self.current_path else "Editor content is not attached to an INI yet"
+        self.file_path_label.setText(path_text)
+        self.file_path_label.setToolTip(path_text)
         section_count, key_count = self._section_and_key_count()
         self.summary_label.setText(f"{section_count} sections, {key_count} keys")
         snapshot_count = len(self._history_files_for_current_path())
         self.snapshot_label.setText("No snapshots yet" if snapshot_count == 0 else f"{snapshot_count} snapshots")
+        self._history_count_pill.setText(f"{snapshot_count} saved")
         self.reload_btn.setEnabled(self.current_path is not None)
         self.save_btn.setEnabled(bool(self.document.sections) or self.current_path is not None)
         self.save_as_btn.setEnabled(bool(self.document.sections))
@@ -425,6 +1117,7 @@ class MainWindow(QtWidgets.QMainWindow):
         has_history = snapshot_count > 0
         self.restore_snapshot_btn.setEnabled(has_history)
         self.open_history_btn.setEnabled(self.current_path is not None)
+        self._update_semantic_state()
 
     def _refresh_section_list(self, preferred_section: str | None = None) -> None:
         if isinstance(preferred_section, str) and not preferred_section.strip():
@@ -439,18 +1132,26 @@ class MainWindow(QtWidgets.QMainWindow):
                 continue
             item = QtWidgets.QListWidgetItem(section.name)
             item.setData(QtCore.Qt.UserRole, section.name)
-            item.setToolTip(f"{len(section.entries)} keys")
+            item.setToolTip(f"{section.name} — {len(section.entries)} keys")
             self.section_list.addItem(item)
         self._updating_sections = False
 
-        if self.section_list.count() == 0:
+        visible_count = self.section_list.count()
+        total_count = len(self.document.sections)
+        if filter_text:
+            self._section_count_pill.setText(f"{visible_count}/{total_count}")
+        else:
+            unit = "section" if total_count == 1 else "sections"
+            self._section_count_pill.setText(f"{total_count} {unit}")
+
+        if visible_count == 0:
             self.section_title.setText("No section selected")
             self._refresh_entry_table(None)
             return
 
         target_name = preferred_section
         if target_name:
-            for index in range(self.section_list.count()):
+            for index in range(visible_count):
                 item = self.section_list.item(index)
                 if item.data(QtCore.Qt.UserRole) == target_name:
                     self.section_list.setCurrentRow(index)
@@ -465,18 +1166,23 @@ class MainWindow(QtWidgets.QMainWindow):
         self.entry_table.setRowCount(0)
         if section is None:
             self.section_title.setText("No section selected")
+            self._section_keys_pill.setText("0 keys")
             self.add_entry_btn.setEnabled(False)
             self.remove_entry_btn.setEnabled(False)
             self._updating_entries = False
             return
 
         self.section_title.setText(section.name)
+        key_unit = "key" if len(section.entries) == 1 else "keys"
+        self._section_keys_pill.setText(f"{len(section.entries)} {key_unit}")
         self.add_entry_btn.setEnabled(True)
         self.remove_entry_btn.setEnabled(bool(section.entries))
         self.entry_table.setRowCount(len(section.entries))
         for row, entry in enumerate(section.entries):
             key_item = QtWidgets.QTableWidgetItem(entry.key)
+            key_item.setFont(self._mono_font)
             value_item = QtWidgets.QTableWidgetItem(entry.value)
+            value_item.setFont(self._mono_font)
             self.entry_table.setItem(row, 0, key_item)
             self.entry_table.setItem(row, 1, value_item)
         self._updating_entries = False
@@ -485,12 +1191,15 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _refresh_history_list(self) -> None:
         self.history_list.clear()
-        for snapshot in self._history_files_for_current_path():
+        snapshots = self._history_files_for_current_path()
+        for snapshot in snapshots:
             item = QtWidgets.QListWidgetItem(snapshot.stem)
             item.setData(QtCore.Qt.UserRole, str(snapshot))
             item.setToolTip(str(snapshot))
             self.history_list.addItem(item)
-        self.restore_snapshot_btn.setEnabled(self.history_list.count() > 0)
+        has_snapshots = self.history_list.count() > 0
+        self._history_empty_note.setVisible(not has_snapshots)
+        self.restore_snapshot_btn.setEnabled(has_snapshots)
 
     def _load_document(self, path: Path) -> None:
         self.document = load_ini_document(path)
@@ -772,10 +1481,9 @@ class MainWindow(QtWidgets.QMainWindow):
 def main() -> int:
     app = QtWidgets.QApplication(sys.argv)
     apply_window_bounds_guard(app)
-    apply_liquid_glass_theme(app)
-    assets_dir = Path(__file__).resolve().parent.parent / "assets"
-    set_app_icon(app, "settings_editor_icon.png", assets_dir)
+    apply_glassmorphism_theme(app)
+    set_app_icon(app, _ICON_NAME, _ASSETS_DIR)
     window = MainWindow()
-    set_app_icon(window, "settings_editor_icon.png", assets_dir)
+    set_app_icon(window, _ICON_NAME, _ASSETS_DIR)
     window.show()
     return app.exec()
