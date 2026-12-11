@@ -124,7 +124,10 @@ def run_performance_check(specimens, idle_seconds, queue_timeout_seconds, *, ent
             return 2
         from rapid_main.app import MainWindow
 
+        from rapidpy_common.gui_gc import install as install_gui_thread_gc
+
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        install_gui_thread_gc(app)
         app.setQuitOnLastWindowClosed(False)
         window = MainWindow()
         unexpected_dialogs = []

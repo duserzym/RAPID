@@ -5302,11 +5302,14 @@ def _apply_desktop_theme(app: QtWidgets.QApplication) -> None:
 
 def main() -> int:
     from rapidpy_common.af_history import start_history_writer
+    from rapidpy_common.gui_gc import install as install_gui_thread_gc
 
     start_history_writer()
     from rapidpy_common.updates import add_update_button, update_config
 
     app = QtWidgets.QApplication(sys.argv)
+    # Queue and measurement workers must never free cyclic Qt garbage.
+    install_gui_thread_gc(app)
     last_crash = previous_crash_summary()
     status_sink: dict = {}
     install_error_logging(lambda text: status_sink["window"].set_status(text) if "window" in status_sink else None)

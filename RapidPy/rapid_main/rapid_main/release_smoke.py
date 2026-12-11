@@ -475,7 +475,9 @@ def run_smoke_test() -> int:
         try:
             # Constructing this window uses only explicit No-Communication backends.
             from rapid_main.app import MainWindow
+            from rapidpy_common.gui_gc import install as install_gui_thread_gc
             app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+            install_gui_thread_gc(app)
             app.setQuitOnLastWindowClosed(False)
             window = MainWindow()
             window.show()
