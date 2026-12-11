@@ -9,6 +9,8 @@ from queue import Empty, Full, Queue
 from threading import Event, Lock, Thread
 import time
 
+from rapidpy_common.sample_tray import TRAY_CENTER_DROP_HOLE
+
 
 @dataclass(frozen=True, slots=True)
 class SensorSample:
@@ -122,3 +124,53 @@ class InstrumentMonitor:
         with self._lock:
             self.recording = BaselineLog(path)
             return self.recording
+
+
+def legacy_motion_levels(config):
+    """Return the fixed diagram's original count and pixel landmarks."""
+    return ((0, 38), (config.motion.sample_bottom, 46),
+            (config.susceptibility.coil_position, 64),
+            (config.af_demag.coil_position, 80),
+            (config.motion.measurement_position(), 98),
+            (config.motor_station.lift_floor_counts, 106))
+
+
+def legacy_height(lift, levels):
+    """Project a readback through the original descending landmarks."""
+    if lift is None:
+        return None
+    counts, height = levels[0]
+    for lower, next_height in levels[1:]:
+        if lower is None or lower >= counts:
+            continue
+        if lift >= lower:
+            return height + (next_height - height) * max(0., (counts - lift) / (counts - lower))
+        counts, height = lower, next_height
+    return height if counts else None
+
+
+def legacy_tray_bounds(station):
+    points = [pair for pair in station.xy_positions.values() if len(pair) == 2]
+    return tuple((min(axis), max(axis)) for axis in zip(*points)) if points else None
+
+
+def legacy_tray_fraction(positions, bounds):
+    changer = [positions.get(axis) for axis in ("ChangerX", "ChangerY")]
+    if bounds and None not in changer:
+        return tuple(max(-1., min(1., 2 * (count - lo) / (hi - lo) - 1)) if lo != hi else 0.
+                     for count, (lo, hi) in zip(changer, bounds))
+    return None
+
+
+def legacy_companion_motion(config, positions):
+    """Keep the original Mobile motion fields, units and insertion order."""
+    station = config.motor_station
+    levels = legacy_motion_levels(config)
+    height = legacy_height(positions.get("UpDown"), levels)
+    rotation = station.controller.get("turning_motor_full_rotation")
+    turn = positions.get("Turning")
+    return {"lift_fraction": (height - levels[0][1]) / (levels[-1][1] - levels[0][1]) if height is not None else None,
+            "turn_degrees": (turn / -rotation * 360) % 360 if turn is not None and rotation else None,
+            "tray_mode": "chain" if station.use_xy_table is False else "xy",
+            "tray_xy": legacy_tray_fraction(positions, legacy_tray_bounds(station)),
+            "clearance_slot": station.hole_slot or TRAY_CENTER_DROP_HOLE}
