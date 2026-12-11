@@ -830,6 +830,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self._splitter.setSizes([left_w, right_w])
         self._splitter_sized = True
 
+    def _add_history_tab(self) -> None:
+        """Add the firing-history browser; a failure here must never affect tuning."""
+        try:
+            from .history_view import AfHistoryView
+            self._history_view = AfHistoryView(parent=self)
+        except Exception as exc:  # noqa: BLE001 - history is optional for the tuner
+            self._history_view = None
+            placeholder = QtWidgets.QLabel(f"Firing history is unavailable: {exc}")
+            placeholder.setWordWrap(True)
+            self._workspace_tabs.addTab(placeholder, "History")
+            return
+        self._workspace_tabs.addTab(self._history_view, "History")
+
     def _set_compact_layout(self, compact) -> None:
         if self._compact_layout == compact:
             return
@@ -926,17 +939,26 @@ class MainWindow(QtWidgets.QMainWindow):
         outer.setContentsMargins(12, 10, 12, 10)
         outer.setSpacing(10)
 
+        # STOP and the status chips stay in the header above both tabs.
+        self._workspace_tabs = QtWidgets.QTabWidget()
+        self._workspace_tabs.setAccessibleName("Tuner and firing history")
+        outer.addWidget(self._workspace_tabs, stretch=1)
+        tuner_page = QtWidgets.QWidget()
+        tuner_layout = QtWidgets.QVBoxLayout(tuner_page)
+        tuner_layout.setContentsMargins(0, 0, 0, 0)
+        self._workspace_tabs.addTab(tuner_page, "Tuner")
+
         splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False)
         splitter.setHandleWidth(8)
-        outer.addWidget(splitter, stretch=1)
+        tuner_layout.addWidget(splitter, stretch=1)
         self._splitter = splitter
         self._splitter_sized = False
         self._compact_layout = False
         self._compact_tabs = QtWidgets.QTabWidget()
         self._compact_tabs.setAccessibleName("Workspace sections")
         self._compact_tabs.hide()
-        outer.addWidget(self._compact_tabs, stretch=1)
+        tuner_layout.addWidget(self._compact_tabs, stretch=1)
 
         left_scroll = QtWidgets.QScrollArea()
         left_scroll.setObjectName("panelScroll")
@@ -969,6 +991,7 @@ class MainWindow(QtWidgets.QMainWindow):
         splitter.setSizes([520, 1100])
 
         outer.insertWidget(0, self._build_header_bar())
+        self._add_history_tab()
         self.auto_tune_btn.clicked.connect(self._toggle_autotune)
         self.capture_btn.clicked.connect(self._toggle_capture)
 
