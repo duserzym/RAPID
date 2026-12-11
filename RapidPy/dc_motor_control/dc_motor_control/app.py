@@ -30,13 +30,269 @@ from rapidpy_common.hardware import (  # noqa: E402
     MoveResult,
     convert_position_to_hole,
 )
-from rapidpy_common.ui import (  # noqa: E402
-    apply_card_shadow,
-    apply_liquid_glass_theme,
-    workspace_window_size,
-    apply_window_bounds_guard,
-    set_app_icon,
+from rapidpy_common.glass import (  # noqa: E402
+    GLASS,
+    apply_glass_shadow,
+    apply_glassmorphism_theme,
+    install_glass_shell,
 )
+from rapidpy_common.ui import (  # noqa: E402
+    apply_window_bounds_guard,
+    load_app_icon,
+    set_app_icon,
+    workspace_window_size,
+)
+
+
+_ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
+_ICON_NAME = "dc_motor_control_icon.png"
+
+DC_MOTOR_GLASS_QSS = f"""
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QFrame#glassHeader {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(255, 255, 255, 0.90), stop:1 rgba(255, 250, 248, 0.74));
+    border: 1px solid rgba(122, 2, 25, 0.20);
+    border-radius: 16px;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QLabel#glassHeaderTitle {{
+    color: {GLASS.maroon_dark};
+    font-size: 19px;
+    font-weight: 780;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QLabel#glassHeaderSubtitle {{
+    color: {GLASS.muted};
+    font-size: 11px;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QLabel#brandMark {{
+    background: transparent;
+    border: none;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QFrame#card {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(255, 255, 255, 0.86), stop:1 rgba(255, 252, 250, 0.70));
+    border: 1px solid rgba(255, 255, 255, 0.94);
+    border-bottom-color: rgba(122, 2, 25, 0.16);
+    border-radius: 15px;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QFrame#liveHeroCard {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(255, 255, 255, 0.94), stop:1 rgba(255, 248, 244, 0.80));
+    border: 1px solid rgba(122, 2, 25, 0.22);
+    border-left: 4px solid {GLASS.maroon};
+    border-radius: 15px;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QFrame#plotContainer {{
+    background: #fffdf9;
+    border: 1px solid rgba(122, 2, 25, 0.16);
+    border-radius: 11px;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QFrame#divider {{
+    background: rgba(122, 2, 25, 0.13);
+    min-height: 1px;
+    max-height: 1px;
+    border: none;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QScrollArea#panelScroll,
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QScrollArea#panelScroll > QWidget > QWidget {{
+    background: transparent;
+    border: none;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QLabel#cardTitle {{
+    color: {GLASS.maroon_dark};
+    font-size: 13.5px;
+    font-weight: 760;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QLabel#sectionEyebrow {{
+    color: {GLASS.maroon};
+    font-size: 9.5px;
+    font-weight: 760;
+    letter-spacing: 0.7px;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QLabel#hint {{
+    color: {GLASS.muted};
+    font-size: 10.5px;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QLabel#fieldLabel {{
+    color: {GLASS.ink};
+    font-size: 11px;
+    font-weight: 600;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QLabel#metaPill {{
+    background: rgba(122, 2, 25, 0.08);
+    border: 1px solid rgba(122, 2, 25, 0.18);
+    border-radius: 8px;
+    padding: 2px 8px;
+    color: {GLASS.maroon_dark};
+    font-size: 10px;
+    font-weight: 700;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QLabel#valuePill {{
+    background: rgba(255, 255, 255, 0.88);
+    border: 1px solid rgba(122, 2, 25, 0.16);
+    border-left: 3px solid rgba(122, 2, 25, 0.35);
+    border-top-left-radius: 3px;
+    border-bottom-left-radius: 3px;
+    border-top-right-radius: 8px;
+    border-bottom-right-radius: 8px;
+    padding: 5px 9px;
+    color: {GLASS.ink};
+    font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: 11px;
+    font-weight: 680;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QLabel#valuePill[prominence="primary"] {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(255, 255, 255, 0.97), stop:1 rgba(253, 246, 242, 0.91));
+    border: 1px solid rgba(122, 2, 25, 0.22);
+    border-left: 3.5px solid {GLASS.maroon};
+    color: {GLASS.maroon_dark};
+    font-size: 11.5px;
+    font-weight: 760;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QLabel#valuePill[channel="target"] {{
+    border-left: 3.5px solid #d69f00;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QLabel#valuePill[channel="actual"] {{
+    border-left: 3.5px solid #7a0219;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QLabel#valuePill[channel="delta"] {{
+    border-left: 3.5px solid #8f4ba8;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QLabel#valuePill[channel="error"] {{
+    border-left: 3.5px solid #d05f2d;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QLabel#valuePill[channel="vel1"] {{
+    border-left: 3px solid #31566d;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QLabel#valuePill[channel="vel2"] {{
+    border-left: 3px solid #70a2b8;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QLabel#valuePill[channel="torque"] {{
+    border-left: 3px solid #28755f;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QLabel#statusChip {{
+    background: rgba(255, 255, 255, 0.84);
+    border: 1px solid rgba(73, 59, 62, 0.24);
+    border-radius: 9px;
+    padding: 4px 10px;
+    color: #493b3e;
+    font-size: 10.5px;
+    font-weight: 700;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QPushButton {{
+    min-height: 20px;
+    padding: 3px 10px;
+    border-radius: 9px;
+    font-size: 11px;
+    font-weight: 600;
+    color: {GLASS.ink};
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(255, 255, 255, 0.95), stop:1 rgba(250, 245, 242, 0.82));
+    border: 1px solid rgba(122, 2, 25, 0.26);
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QPushButton:hover {{
+    background: rgba(255, 255, 255, 1.0);
+    border-color: rgba(122, 2, 25, 0.52);
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QPushButton:pressed {{
+    background: rgba(242, 228, 224, 0.96);
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QPushButton:focus {{
+    border: 2px solid {GLASS.maroon};
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QPushButton:disabled {{
+    color: rgba(56, 46, 48, 0.44);
+    background: rgba(255, 255, 255, 0.44);
+    border: 1px dashed rgba(122, 2, 25, 0.20);
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QPushButton#accent {{
+    color: #fff9eb;
+    font-weight: 720;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 {GLASS.maroon}, stop:1 {GLASS.maroon_dark});
+    border: 1px solid rgba(76, 0, 16, 0.78);
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QPushButton#accent:hover {{
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 #940422, stop:1 #5d0013);
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QPushButton#accent:focus {{
+    border: 2px solid {GLASS.gold};
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QPushButton#accent:disabled {{
+    color: rgba(255, 255, 255, 0.65);
+    background: rgba(122, 2, 25, 0.35);
+    border: 1px solid rgba(122, 2, 25, 0.25);
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QPushButton#secondaryTint:enabled {{
+    color: {GLASS.maroon_dark};
+    background: rgba(253, 181, 21, 0.24);
+    border: 1px solid rgba(180, 120, 10, 0.48);
+    font-weight: 680;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QPushButton#secondaryTint:hover:enabled {{
+    background: rgba(253, 181, 21, 0.36);
+    border-color: rgba(180, 120, 10, 0.72);
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QLineEdit,
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QComboBox,
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QSpinBox,
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QDoubleSpinBox {{
+    min-height: 20px;
+    padding: 4px 8px;
+    border-radius: 9px;
+    background: rgba(255, 255, 255, 0.92);
+    border: 1px solid rgba(122, 2, 25, 0.26);
+    color: {GLASS.ink};
+    selection-background-color: {GLASS.maroon};
+    selection-color: #ffffff;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QComboBox {{
+    padding-right: 30px;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QSpinBox,
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QDoubleSpinBox {{
+    padding-right: 28px;
+    font-family: Consolas, "Cascadia Mono", monospace;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QLineEdit:focus,
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QComboBox:focus,
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QSpinBox:focus,
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QDoubleSpinBox:focus {{
+    border: 2px solid {GLASS.maroon};
+    background: #ffffff;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QCheckBox {{
+    color: {GLASS.ink};
+    font-weight: 600;
+    spacing: 6px;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QCheckBox::indicator {{
+    width: 15px;
+    height: 15px;
+    background: #ffffff;
+    border: 1.5px solid rgba(122, 2, 25, 0.55);
+    border-radius: 4px;
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QCheckBox::indicator:checked {{
+    background: {GLASS.maroon};
+    border: 1.5px solid {GLASS.maroon_dark};
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QCheckBox:focus {{
+    color: {GLASS.maroon_dark};
+}}
+QMainWindow#dcMotorWindow QWidget#glassBackdrop QFrame#card QPlainTextEdit#console {{
+    background: #251a1e;
+    color: #fff3d1;
+    border: 1px solid rgba(253, 181, 21, 0.34);
+    border-radius: 10px;
+    padding: 6px 8px;
+    font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: 10.5px;
+    selection-background-color: {GLASS.maroon};
+    selection-color: #ffffff;
+}}
+"""
 
 
 class TelemetryThread(QtCore.QThread):
@@ -171,20 +427,23 @@ class MainWindow(QtWidgets.QMainWindow):
         "actual_pos",
         "encoder_counts",
     )
-    _VALUE_GRID_COLUMNS = 2
+    _VALUE_GRID_COLUMNS = 4
     _VALUE_GRID_COMPACT_COLUMNS = 2
     _VALUE_GRID_NARROW_COLUMNS = 1
     _COMPACT_SPLIT_WIDTH = 1200
     _COMPACT_SPLIT_HEIGHT = 700
     _NARROW_SPLIT_WIDTH = 560
-    _DEFAULT_WINDOW_SIZE = (1100, 760)
-    _SPLIT_LEFT_WIDTH_MIN = 160
-    _SPLIT_LEFT_WIDTH_MAX = 340
+    _DEFAULT_WINDOW_SIZE = (1280, 800)
+    _SPLIT_LEFT_WIDTH_MIN = 200
+    _SPLIT_LEFT_WIDTH_MAX = 372
 
     def __init__(self) -> None:
         super().__init__()
+        self.setObjectName("dcMotorWindow")
         self.setWindowTitle("RapidPy DC Motor Control")
+        self.setAccessibleName("RapidPy Quicksilver DC Motor Control")
         self.resize(*self._DEFAULT_WINDOW_SIZE)
+        self.setStyleSheet(DC_MOTOR_GLASS_QSS)
         self.client = MotorSerialClient()
         self._values_per_row = self._VALUE_GRID_COLUMNS
         self.axes = {
@@ -226,37 +485,40 @@ class MainWindow(QtWidgets.QMainWindow):
         self._plot_timer.start()
 
     def _build_ui(self) -> None:
-        root = QtWidgets.QWidget(self)
-        self.setCentralWidget(root)
-        layout = QtWidgets.QVBoxLayout(root)
-        layout.setContentsMargins(14, 14, 14, 14)
-        layout.setSpacing(12)
+        workspace = QtWidgets.QWidget(self)
+        workspace_layout = QtWidgets.QVBoxLayout(workspace)
+        workspace_layout.setContentsMargins(0, 0, 0, 0)
+        workspace_layout.setSpacing(0)
 
-        header = QtWidgets.QHBoxLayout()
-        heading = QtWidgets.QVBoxLayout()
-        title = QtWidgets.QLabel("Quicksilver Motor Lab")
-        title.setObjectName("title")
-        subtitle = QtWidgets.QLabel(
-            "Command input/output and encoder feedback live trace for the active motor"
+        self._header = install_glass_shell(
+            self,
+            workspace,
+            title="Quicksilver Motor Lab",
+            subtitle="Multi-axis DC motor control · Live command/encoder feedback, velocity filters & torque traces",
+            badge="DC MOTORS",
+            margins=10,
         )
-        subtitle.setObjectName("subtitle")
-        subtitle.setWordWrap(True)
-        subtitle.setSizePolicy(
-            QtWidgets.QSizePolicy.Policy.Ignored,
-            QtWidgets.QSizePolicy.Policy.Preferred,
-        )
-        heading.addWidget(title)
-        heading.addWidget(subtitle)
-        header.addLayout(heading)
-        header.addStretch(1)
-        self.status = QtWidgets.QLabel("Disconnected")
-        self.status.setObjectName("valuePill")
-        header.addWidget(self.status)
-        layout.addLayout(header)
+        icon = load_app_icon(_ICON_NAME, _ASSETS_DIR)
+        if not icon.isNull():
+            brand_mark = QtWidgets.QLabel(self._header)
+            brand_mark.setObjectName("brandMark")
+            brand_mark.setPixmap(icon.pixmap(34, 34))
+            brand_mark.setFixedSize(36, 36)
+            brand_mark.setAccessibleName("DC Motor Control icon")
+            header_layout = self._header.layout()
+            if isinstance(header_layout, QtWidgets.QHBoxLayout):
+                header_layout.insertWidget(0, brand_mark)
+
+        self.status = self._header.status_chip
+        self.status.setText("Disconnected")
+        self.status.setAccessibleDescription("")
+        self.status.setWordWrap(True)
+        self.status.setMaximumWidth(260)
+        self._header.title_label.setWordWrap(True)
 
         splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False)
-        splitter.setHandleWidth(6)
+        splitter.setHandleWidth(8)
         splitter.addWidget(self._build_control_scroll())
         splitter.addWidget(self._build_telemetry_panel())
         splitter.setStretchFactor(0, 0)
@@ -265,8 +527,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self._SPLIT_LEFT_WIDTH_MAX,
             max(1, self._DEFAULT_WINDOW_SIZE[0] - self._SPLIT_LEFT_WIDTH_MAX),
         ])
-        layout.addWidget(splitter, 1)
+        workspace_layout.addWidget(splitter, 1)
         self._splitter = splitter
+
+        self._update_active_axis_badges(self._selected_axis())
 
         self.connect_btn.clicked.connect(self._connect)
         self.disconnect_btn.clicked.connect(self._disconnect)
@@ -282,131 +546,279 @@ class MainWindow(QtWidgets.QMainWindow):
         self.dropoff_btn.clicked.connect(self._sample_dropoff)
         self.clear_plot_btn.clicked.connect(self._clear_traces)
 
+    @staticmethod
+    def _make_card(object_name: str = "card") -> QtWidgets.QFrame:
+        card = QtWidgets.QFrame()
+        card.setObjectName(object_name)
+        apply_glass_shadow(card, blur=24.0, offset_y=6.0, alpha=26)
+        return card
+
+    @staticmethod
+    def _make_field_label(text: str, buddy: QtWidgets.QWidget | None = None) -> QtWidgets.QLabel:
+        label = QtWidgets.QLabel(text)
+        label.setObjectName("fieldLabel")
+        if buddy is not None:
+            label.setBuddy(buddy)
+        return label
+
     def _build_control_scroll(self) -> QtWidgets.QScrollArea:
         scroll = QtWidgets.QScrollArea()
         scroll.setObjectName("panelScroll")
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
-        left = QtWidgets.QFrame()
-        left.setObjectName("card")
-        left.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred, QtWidgets.QSizePolicy.Policy.Expanding)
-        l = QtWidgets.QVBoxLayout(left)
-        l.setContentsMargins(18, 18, 18, 18)
-        l.setSpacing(12)
+        rail = QtWidgets.QWidget()
+        rail.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred, QtWidgets.QSizePolicy.Policy.Expanding)
+        rail_layout = QtWidgets.QVBoxLayout(rail)
+        rail_layout.setContentsMargins(0, 0, 2, 0)
+        rail_layout.setSpacing(7)
 
-        section = QtWidgets.QLabel("Connection")
-        section.setObjectName("title")
-        section.setStyleSheet("font-size:18px;")
-        l.addWidget(section)
+        # Card 1: Serial connection
+        conn_card = self._make_card()
+        conn_layout = QtWidgets.QVBoxLayout(conn_card)
+        conn_layout.setContentsMargins(12, 8, 12, 9)
+        conn_layout.setSpacing(6)
+
+        conn_hdr = QtWidgets.QHBoxLayout()
+        conn_title = QtWidgets.QLabel("Connection")
+        conn_title.setObjectName("cardTitle")
+        conn_baud = QtWidgets.QLabel("57600 baud")
+        conn_baud.setObjectName("metaPill")
+        conn_hdr.addWidget(conn_title)
+        conn_hdr.addStretch(1)
+        conn_hdr.addWidget(conn_baud)
+        conn_layout.addLayout(conn_hdr)
 
         conn_row = QtWidgets.QHBoxLayout()
+        conn_row.setSpacing(6)
         self.port_edit = QtWidgets.QLineEdit("COM4")
         self.port_edit.setPlaceholderText("COM port")
+        self.port_edit.setAccessibleName("Motor serial COM port")
+        self.port_edit.setToolTip("RS-232 serial port for the Quicksilver motor chain (57600 baud)")
         self.connect_btn = QtWidgets.QPushButton("Connect")
         self.connect_btn.setObjectName("accent")
+        self.connect_btn.setAccessibleName("Connect to motor serial port")
         self.disconnect_btn = QtWidgets.QPushButton("Disconnect")
+        self.disconnect_btn.setAccessibleName("Disconnect from motor serial port")
         conn_row.addWidget(self.port_edit, 1)
         conn_row.addWidget(self.connect_btn)
         conn_row.addWidget(self.disconnect_btn)
-        l.addLayout(conn_row)
+        conn_layout.addLayout(conn_row)
+        rail_layout.addWidget(conn_card)
+
+        # Card 2: Axis selection & direct move
+        axis_card = self._make_card()
+        axis_layout = QtWidgets.QVBoxLayout(axis_card)
+        axis_layout.setContentsMargins(12, 8, 12, 9)
+        axis_layout.setSpacing(6)
+
+        axis_hdr = QtWidgets.QHBoxLayout()
+        axis_title = QtWidgets.QLabel("Axis & Direct Move")
+        axis_title.setObjectName("cardTitle")
+        axis_title.setWordWrap(True)
+        self._axis_addr_badge = QtWidgets.QLabel("@1")
+        self._axis_addr_badge.setObjectName("metaPill")
+        self._axis_addr_badge.setAccessibleName("Selected motor controller address")
+        axis_hdr.addWidget(axis_title)
+        axis_hdr.addStretch(1)
+        axis_hdr.addWidget(self._axis_addr_badge)
+        axis_layout.addLayout(axis_hdr)
 
         self.axis_combo = QtWidgets.QComboBox()
         self.axis_combo.addItems(list(self.axes.keys()))
+        self.axis_combo.setAccessibleName("Active motor axis")
+        self.axis_combo.setToolTip("Select the motor axis for direct moves and live telemetry")
+
         self.pos_spin = QtWidgets.QSpinBox()
         self.pos_spin.setRange(-5_000_000, 5_000_000)
+        self.pos_spin.setAccessibleName("Target position in encoder counts")
+        self.pos_spin.setToolTip("Absolute target position (-5,000,000 to +5,000,000 counts)")
+
         self.speed_spin = QtWidgets.QSpinBox()
         self.speed_spin.setRange(50, 500_000_000)
         self.speed_spin.setValue(1200)
+        self.speed_spin.setAccessibleName("Move velocity")
+
         self.move_btn = QtWidgets.QPushButton("Move Axis")
         self.move_btn.setObjectName("accent")
+        self.move_btn.setAccessibleName("Move active axis to target position")
 
         form = QtWidgets.QFormLayout()
+        form.setHorizontalSpacing(10)
+        form.setVerticalSpacing(5)
         form.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        form.addRow("Active Axis", self.axis_combo)
-        form.addRow("Target Position", self.pos_spin)
-        form.addRow("Velocity", self.speed_spin)
-        form.addRow("", self.move_btn)
-        l.addLayout(form)
+        form.setRowWrapPolicy(QtWidgets.QFormLayout.RowWrapPolicy.WrapLongRows)
+        form.addRow(self._make_field_label("Active Axis", self.axis_combo), self.axis_combo)
+        form.addRow(self._make_field_label("Target Position", self.pos_spin), self.pos_spin)
+        form.addRow(self._make_field_label("Velocity", self.speed_spin), self.speed_spin)
+        axis_layout.addLayout(form)
+        axis_layout.addWidget(self.move_btn)
+        rail_layout.addWidget(axis_card)
 
-        divider = QtWidgets.QFrame()
-        divider.setFrameShape(QtWidgets.QFrame.Shape.HLine)
-        l.addWidget(divider)
+        # Card 3: Turning & Sample Changer
+        stage_card = self._make_card()
+        stage_layout = QtWidgets.QVBoxLayout(stage_card)
+        stage_layout.setContentsMargins(12, 8, 12, 9)
+        stage_layout.setSpacing(6)
+
+        stage_title = QtWidgets.QLabel("Turning & Sample Changer")
+        stage_title.setObjectName("cardTitle")
+        stage_title.setWordWrap(True)
+        stage_layout.addWidget(stage_title)
+
+        turning_eyebrow = QtWidgets.QLabel("TURNING MOTOR (@2)")
+        turning_eyebrow.setObjectName("sectionEyebrow")
+        stage_layout.addWidget(turning_eyebrow)
 
         self.spin_rps = QtWidgets.QDoubleSpinBox()
         self.spin_rps.setRange(0.01, 20.0)
         self.spin_rps.setValue(1.0)
+        self.spin_rps.setAccessibleName("Turning motor spin speed in revolutions per second")
         self.spin_btn = QtWidgets.QPushButton("Spin Turning Motor")
+        self.spin_btn.setAccessibleName("Spin turning motor at configured speed")
+
         spin_form = QtWidgets.QFormLayout()
-        spin_form.addRow("Spin (rps)", self.spin_rps)
-        spin_form.addRow("", self.spin_btn)
-        l.addLayout(spin_form)
+        spin_form.setHorizontalSpacing(10)
+        spin_form.setVerticalSpacing(5)
+        spin_form.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        spin_form.addRow(self._make_field_label("Spin (rps)", self.spin_rps), self.spin_rps)
+        stage_layout.addLayout(spin_form)
+        stage_layout.addWidget(self.spin_btn)
+
+        divider = QtWidgets.QFrame()
+        divider.setObjectName("divider")
+        divider.setFrameShape(QtWidgets.QFrame.Shape.HLine)
+        stage_layout.addWidget(divider)
+
+        changer_hdr = QtWidgets.QHBoxLayout()
+        changer_eyebrow = QtWidgets.QLabel("SAMPLE CHANGER (@1)")
+        changer_eyebrow.setObjectName("sectionEyebrow")
+        changer_range = QtWidgets.QLabel("1.0–101.0")
+        changer_range.setObjectName("hint")
+        changer_hdr.addWidget(changer_eyebrow)
+        changer_hdr.addStretch(1)
+        changer_hdr.addWidget(changer_range)
+        stage_layout.addLayout(changer_hdr)
 
         self.hole_spin = QtWidgets.QDoubleSpinBox()
         self.hole_spin.setRange(1.0, 101.0)
         self.hole_spin.setDecimals(1)
+        self.hole_spin.setAccessibleName("Target changer hole number from 1.0 to 101.0")
+        self.hole_spin.setToolTip("Target sample changer slot (1.0 to 101.0)")
         self.goto_hole_btn = QtWidgets.QPushButton("Changer Motor To Hole")
+        self.goto_hole_btn.setAccessibleName("Move changer motor to target hole")
         self.read_hole_btn = QtWidgets.QPushButton("Read Changer Hole")
+        self.read_hole_btn.setAccessibleName("Read current changer hole from encoder position")
+
         hole_form = QtWidgets.QFormLayout()
-        hole_form.addRow("Target Hole", self.hole_spin)
-        hole_form.addRow("", self.goto_hole_btn)
-        hole_form.addRow("", self.read_hole_btn)
-        l.addLayout(hole_form)
+        hole_form.setHorizontalSpacing(10)
+        hole_form.setVerticalSpacing(5)
+        hole_form.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        hole_form.addRow(self._make_field_label("Target Hole", self.hole_spin), self.hole_spin)
+        stage_layout.addLayout(hole_form)
 
-        ops = QtWidgets.QGridLayout()
+        stage_layout.addWidget(self.goto_hole_btn)
+        stage_layout.addWidget(self.read_hole_btn)
+        rail_layout.addWidget(stage_card)
+
+        # Card 4: Homing & Sample Operations
+        ops_card = self._make_card()
+        ops_layout = QtWidgets.QVBoxLayout(ops_card)
+        ops_layout.setContentsMargins(12, 8, 12, 9)
+        ops_layout.setSpacing(6)
+
+        ops_title = QtWidgets.QLabel("Homing & Sample Operations")
+        ops_title.setObjectName("cardTitle")
+        ops_title.setWordWrap(True)
+        ops_layout.addWidget(ops_title)
+
         self.home_top_btn = QtWidgets.QPushButton("Home Z To Top")
+        self.home_top_btn.setObjectName("secondaryTint")
+        self.home_top_btn.setAccessibleName("Home Up/Down Z axis to top switch")
         self.home_center_btn = QtWidgets.QPushButton("Home XY To Center")
+        self.home_center_btn.setObjectName("secondaryTint")
+        self.home_center_btn.setAccessibleName("Home XY changer stage to center")
         self.corner_btn = QtWidgets.QPushButton("Move XY To Corner")
+        self.corner_btn.setAccessibleName("Move XY changer stage to corner")
         self.pickup_btn = QtWidgets.QPushButton("Sample Pickup")
+        self.pickup_btn.setAccessibleName("Execute Up/Down sample pickup sequence")
         self.dropoff_btn = QtWidgets.QPushButton("Sample Dropoff")
-        ops.addWidget(self.home_top_btn, 0, 0)
-        ops.addWidget(self.home_center_btn, 0, 1)
-        ops.addWidget(self.corner_btn, 1, 0)
-        ops.addWidget(self.pickup_btn, 1, 1)
-        ops.addWidget(self.dropoff_btn, 2, 0, 1, 2)
-        l.addLayout(ops)
-        l.addStretch(1)
+        self.dropoff_btn.setAccessibleName("Execute Up/Down sample dropoff sequence")
+        ops_layout.addWidget(self.home_top_btn)
+        ops_layout.addWidget(self.home_center_btn)
+        ops_layout.addWidget(self.corner_btn)
+        ops_layout.addWidget(self.pickup_btn)
+        ops_layout.addWidget(self.dropoff_btn)
+        rail_layout.addWidget(ops_card)
 
-        scroll.setWidget(left)
-        apply_card_shadow(left)
+        rail_layout.addStretch(1)
+        scroll.setWidget(rail)
         return scroll
 
-    def _build_telemetry_panel(self) -> QtWidgets.QFrame:
-        panel = QtWidgets.QFrame()
-        panel.setObjectName("card")
+    def _build_telemetry_panel(self) -> QtWidgets.QWidget:
+        panel = QtWidgets.QWidget()
         r = QtWidgets.QVBoxLayout(panel)
-        r.setContentsMargins(16, 16, 16, 16)
-        r.setSpacing(10)
+        r.setContentsMargins(2, 0, 0, 0)
+        r.setSpacing(8)
 
-        telemetry_header = QtWidgets.QVBoxLayout()
-        legend = QtWidgets.QLabel("Live Controller Feedback")
-        legend.setObjectName("title")
-        legend.setStyleSheet("font-size:20px;")
+        # Top Hero Card: Live Telemetry Readouts & Trace Controls
+        hero_card = self._make_card("liveHeroCard")
+        hero_layout = QtWidgets.QVBoxLayout(hero_card)
+        hero_layout.setContentsMargins(13, 8, 13, 9)
+        hero_layout.setSpacing(7)
+
+        telemetry_header = QtWidgets.QHBoxLayout()
+        telemetry_header.setSpacing(8)
+        legend = QtWidgets.QLabel("LIVE CONTROLLER FEEDBACK")
+        legend.setObjectName("sectionEyebrow")
+        legend.setWordWrap(True)
+        self._live_axis_badge = QtWidgets.QLabel("Changer (X) · @1")
+        self._live_axis_badge.setObjectName("metaPill")
+        self._live_axis_badge.setAccessibleName("Active telemetry axis")
         telemetry_header.addWidget(legend)
+        telemetry_header.addWidget(self._live_axis_badge)
+        telemetry_header.addStretch(1)
+        hero_layout.addLayout(telemetry_header)
+
         trace_controls = QtWidgets.QHBoxLayout()
-        trace_controls.addStretch(1)
+        trace_controls.setSpacing(8)
         self.pause_plot = QtWidgets.QCheckBox("Pause traces")
+        self.pause_plot.setAccessibleName("Pause live telemetry trace updates")
+        window_lbl = QtWidgets.QLabel("Window:")
+        window_lbl.setObjectName("hint")
         self.history_combo = QtWidgets.QComboBox()
         self.history_combo.addItems(["30 s", "60 s", "120 s", "240 s"])
         self.history_combo.setCurrentText("60 s")
+        self.history_combo.setFixedWidth(84)
+        self.history_combo.setAccessibleName("Trace history window duration")
+        window_lbl.setBuddy(self.history_combo)
         self.clear_plot_btn = QtWidgets.QPushButton("Clear")
+        self.clear_plot_btn.setAccessibleName("Clear live telemetry traces and readouts")
         trace_controls.addWidget(self.pause_plot)
+        trace_controls.addStretch(1)
+        trace_controls.addWidget(window_lbl)
         trace_controls.addWidget(self.history_combo)
         trace_controls.addWidget(self.clear_plot_btn)
-        telemetry_header.addLayout(trace_controls)
-        r.addLayout(telemetry_header)
+        hero_layout.addLayout(trace_controls)
 
         values = QtWidgets.QGridLayout()
-        values.setHorizontalSpacing(8)
+        values.setHorizontalSpacing(7)
+        values.setVerticalSpacing(5)
         self._values_grid = values
-        self.target_value = self._make_value("Input command --")
-        self.actual_value = self._make_value("Output actual --")
-        self.io_delta_value = self._make_value("Input/output delta --")
-        self.error_value = self._make_value("Error --")
-        self.velocity_value = self._make_value("Velocity1 --")
-        self.velocity2_value = self._make_value("Velocity2 --")
-        self.torque_value = self._make_value("Torque -- (N/A)")
+        self.target_value = self._make_value("Input command --", primary=True, channel="target")
+        self.target_value.setAccessibleName("Command input position readout")
+        self.actual_value = self._make_value("Output actual --", primary=True, channel="actual")
+        self.actual_value.setAccessibleName("Actual encoder feedback position readout")
+        self.io_delta_value = self._make_value("Input/output delta --", primary=True, channel="delta")
+        self.io_delta_value.setAccessibleName("Input to output position delta readout")
+        self.error_value = self._make_value("Error --", primary=True, channel="error")
+        self.error_value.setAccessibleName("Controller position error readout")
+        self.velocity_value = self._make_value("Velocity1 --", channel="vel1")
+        self.velocity_value.setAccessibleName("Velocity filter 1 readout")
+        self.velocity2_value = self._make_value("Velocity2 --", channel="vel2")
+        self.velocity2_value.setAccessibleName("Velocity filter 2 readout")
+        self.torque_value = self._make_value("Torque -- (N/A)", channel="torque")
+        self.torque_value.setAccessibleName("Actual torque feedback readout")
         self._value_grid_tiles = (
             self.target_value,
             self.actual_value,
@@ -417,18 +829,58 @@ class MainWindow(QtWidgets.QMainWindow):
             self.torque_value,
         )
         self._apply_value_grid_columns(self._values_per_row)
-        r.addLayout(values)
+        hero_layout.addLayout(values)
+        r.addWidget(hero_card)
 
-        self._build_plots(r)
+        # Center Card: Live Telemetry Plots
+        plots_card = self._make_card()
+        plots_layout = QtWidgets.QVBoxLayout(plots_card)
+        plots_layout.setContentsMargins(11, 7, 11, 8)
+        plots_layout.setSpacing(5)
+
+        plots_hdr = QtWidgets.QHBoxLayout()
+        plots_title = QtWidgets.QLabel("Live Telemetry Traces")
+        plots_title.setObjectName("cardTitle")
+        plots_hint = QtWidgets.QLabel("Vertically time-aligned · Position, Error, Velocity, I/O Delta & Torque")
+        plots_hint.setObjectName("hint")
+        plots_hint.setWordWrap(True)
+        plots_hdr.addWidget(plots_title)
+        plots_hdr.addStretch(1)
+        plots_hdr.addWidget(plots_hint)
+        plots_layout.addLayout(plots_hdr)
+
+        self._build_plots(plots_layout)
+        r.addWidget(plots_card, 1)
+
+        # Bottom Card: Activity Console
+        console_card = self._make_card()
+        console_layout = QtWidgets.QVBoxLayout(console_card)
+        console_layout.setContentsMargins(11, 7, 11, 8)
+        console_layout.setSpacing(4)
+
+        console_hdr = QtWidgets.QHBoxLayout()
+        console_title = QtWidgets.QLabel("Activity Console")
+        console_title.setObjectName("cardTitle")
+        console_hint = QtWidgets.QLabel("Connection, axis & motion events")
+        console_hint.setObjectName("hint")
+        console_hdr.addWidget(console_title)
+        console_hdr.addStretch(1)
+        console_hdr.addWidget(console_hint)
+        console_layout.addLayout(console_hdr)
 
         self.console = QtWidgets.QPlainTextEdit()
         self.console.setObjectName("console")
         self.console.setReadOnly(True)
         self.console.setMaximumBlockCount(500)
-        self.console.setMaximumHeight(125)
-        self.console.setPlaceholderText("Connection and motion events")
-        r.addWidget(self.console)
-        apply_card_shadow(panel)
+        self.console.setMinimumHeight(60)
+        self.console.setMaximumHeight(82)
+        self.console.setPlaceholderText("Connection and motion events appear here.")
+        console_palette = self.console.palette()
+        console_palette.setColor(QtGui.QPalette.ColorRole.PlaceholderText, QtGui.QColor("#cbb89d"))
+        self.console.setPalette(console_palette)
+        self.console.setAccessibleName("Motor controller activity console")
+        console_layout.addWidget(self.console)
+        r.addWidget(console_card)
         return panel
 
     def _apply_value_grid_columns(self, columns: int) -> None:
@@ -447,16 +899,38 @@ class MainWindow(QtWidgets.QMainWindow):
             if widget is not None:
                 layout.removeWidget(widget)
 
+        last_index = len(self._value_grid_tiles) - 1
         for index, widget in enumerate(self._value_grid_tiles):
-            layout.addWidget(widget, index // columns, index % columns)
+            row = index // columns
+            col = index % columns
+            col_span = (
+                2
+                if index == last_index and columns in (2, 4) and col + 2 <= columns
+                else 1
+            )
+            layout.addWidget(widget, row, col, 1, col_span)
 
     @staticmethod
-    def _make_value(text: str) -> QtWidgets.QLabel:
+    def _make_value(
+        text: str,
+        *,
+        primary: bool = False,
+        channel: str | None = None,
+    ) -> QtWidgets.QLabel:
         label = QtWidgets.QLabel(text)
         label.setObjectName("valuePill")
+        if primary:
+            label.setProperty("prominence", "primary")
+        if channel:
+            label.setProperty("channel", channel)
+        label.setWordWrap(True)
         label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
         label.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
         return label
+
+    def _update_active_axis_badges(self, axis: MotorAxisConfig) -> None:
+        self._axis_addr_badge.setText(f"@{axis.address}")
+        self._live_axis_badge.setText(f"{self.axis_combo.currentText()} · @{axis.address}")
 
     @staticmethod
     def _read_sample_field(sample: object, field: str) -> object | None:
@@ -544,39 +1018,71 @@ class MainWindow(QtWidgets.QMainWindow):
             return
 
         graph = pg.GraphicsLayoutWidget()
-        graph.setBackground("#fffdf8")
-        # Five stacked traces need ~130 px each to stay readable; on short
-        # screens the graph scrolls instead of collapsing the plots together.
-        graph.setMinimumHeight(5 * 130)
+        graph.setBackground("#fffdf9")
+        graph.ci.layout.setContentsMargins(6, 2, 10, 2)
+        graph.ci.layout.setVerticalSpacing(2)
+        # Five vertically aligned traces share one exact X-axis; a 370 px
+        # minimum keeps all five traces plus the Elapsed (s) axis visible
+        # without scrolling at 1280x800 and expands generously at 1920x1080.
+        graph.setMinimumHeight(370)
 
-        position_plot = graph.addPlot(row=0, col=0, title="Command input vs encoder output")
-        error_plot = graph.addPlot(row=1, col=0, title="Position error")
-        velocity_plot = graph.addPlot(row=2, col=0, title="Actual velocity filters")
-        delta_plot = graph.addPlot(row=3, col=0, title="Input-output delta")
-        torque_plot = graph.addPlot(row=4, col=0, title="Actual torque feedback")
+        position_plot = graph.addPlot(row=0, col=0)
+        error_plot = graph.addPlot(row=1, col=0)
+        velocity_plot = graph.addPlot(row=2, col=0)
+        delta_plot = graph.addPlot(row=3, col=0)
+        torque_plot = graph.addPlot(row=4, col=0)
+        graph.ci.layout.setRowStretchFactor(0, 12)
+        graph.ci.layout.setRowStretchFactor(1, 9)
+        graph.ci.layout.setRowStretchFactor(2, 10)
+        graph.ci.layout.setRowStretchFactor(3, 9)
+        graph.ci.layout.setRowStretchFactor(4, 14)
+
+        title_specs = (
+            (position_plot, "Command input vs encoder output"),
+            (error_plot, "Position error"),
+            (velocity_plot, "Actual velocity filters"),
+            (delta_plot, "Input-output delta"),
+            (torque_plot, "Actual torque feedback"),
+        )
         self._plots = [position_plot, error_plot, velocity_plot, delta_plot, torque_plot]
-        for plot in self._plots:
-            plot.showGrid(x=True, y=True, alpha=0.16)
+        axis_pen = pg.mkPen("#9a888c", width=1)
+        text_pen = pg.mkPen(GLASS.ink)
+        label_style = {"color": GLASS.ink, "font-size": "8pt"}
+        for plot, heading in title_specs:
+            plot.setTitle(heading, color=GLASS.maroon_dark, size="9pt")
+            plot.showGrid(x=True, y=True, alpha=0.18)
             plot.setDownsampling(auto=True, mode="peak")
             plot.setClipToView(True)
-            plot.getAxis("left").setTextPen("#61534d")
-            plot.getAxis("bottom").setTextPen("#61534d")
+            left_axis = plot.getAxis("left")
+            left_axis.setPen(axis_pen)
+            left_axis.setTextPen(text_pen)
+            bottom_axis = plot.getAxis("bottom")
+            bottom_axis.setPen(axis_pen)
+            bottom_axis.setTextPen(text_pen)
         for plot in self._plots[:-1]:
             plot.hideAxis("bottom")
-        torque_plot.setLabel("bottom", "Elapsed", units="s")
-        position_plot.setLabel("left", "Position", units="counts")
-        error_plot.setLabel("left", "Error", units="counts")
-        velocity_plot.setLabel("left", "Velocity", units="SAV")
-        delta_plot.setLabel("left", "Input-Output", units="counts")
-        torque_plot.setLabel("left", "Torque", units="controller")
+        torque_plot.setLabel("bottom", "Elapsed", units="s", **label_style)
+        position_plot.setLabel("left", "Position", units="counts", **label_style)
+        error_plot.setLabel("left", "Error", units="counts", **label_style)
+        velocity_plot.setLabel("left", "Velocity", units="SAV", **label_style)
+        delta_plot.setLabel("left", "Input-Output", units="counts", **label_style)
+        torque_plot.setLabel("left", "Torque", units="controller", **label_style)
         error_plot.setXLink(position_plot)
         velocity_plot.setXLink(position_plot)
         delta_plot.setXLink(position_plot)
         torque_plot.setXLink(position_plot)
 
-        position_plot.addLegend(offset=(8, 8))
-        velocity_plot.addLegend(offset=(8, 8))
-        delta_plot.addLegend(offset=(8, 8))
+        for legend_plot, cols in ((position_plot, 2), (velocity_plot, 2), (delta_plot, 1)):
+            legend = legend_plot.addLegend(
+                offset=(6, 2),
+                colCount=cols,
+                horSpacing=16,
+                verSpacing=-2,
+                labelTextColor=GLASS.ink,
+                labelTextSize="8pt",
+            )
+            legend.setBrush(pg.mkBrush(255, 253, 249, 225))
+            legend.setPen(pg.mkPen(122, 2, 25, 36))
         self._curves["target"] = position_plot.plot(
             pen=pg.mkPen("#d69f00", width=2), name="Target / input command"
         )
@@ -588,7 +1094,7 @@ class MainWindow(QtWidgets.QMainWindow):
             pen=pg.mkPen("#31566d", width=2), name="Filter 1"
         )
         self._curves["velocity_2"] = velocity_plot.plot(
-            pen=pg.mkPen("#70a2b8", width=1), name="Filter 2"
+            pen=pg.mkPen("#70a2b8", width=1.5), name="Filter 2"
         )
         self._curves["io_delta"] = delta_plot.plot(
             pen=pg.mkPen("#8f4ba8", width=2), name="Actual - Command"
@@ -600,7 +1106,13 @@ class MainWindow(QtWidgets.QMainWindow):
         graph_scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
         graph_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         graph_scroll.setWidget(graph)
-        layout.addWidget(graph_scroll, 1)
+
+        plot_frame = QtWidgets.QFrame()
+        plot_frame.setObjectName("plotContainer")
+        plot_frame_layout = QtWidgets.QVBoxLayout(plot_frame)
+        plot_frame_layout.setContentsMargins(4, 4, 4, 4)
+        plot_frame_layout.addWidget(graph_scroll)
+        layout.addWidget(plot_frame, 1)
         self._graph = graph
         self._graph_scroll = graph_scroll
 
@@ -626,6 +1138,7 @@ class MainWindow(QtWidgets.QMainWindow):
         axis = self._selected_axis()
         self._telemetry_thread.set_axis(axis)
         self._clear_traces()
+        self._update_active_axis_badges(axis)
         self._log(f"Telemetry axis: {self.axis_combo.currentText()} (@{axis.address})")
 
     def _connect(self) -> None:
@@ -1038,9 +1551,9 @@ class MainWindow(QtWidgets.QMainWindow):
 def main() -> int:
     app = QtWidgets.QApplication(sys.argv)
     apply_window_bounds_guard(app)
-    apply_liquid_glass_theme(app)
-    set_app_icon(app, "dc_motor_control_icon.png", Path(__file__).resolve().parent.parent / "assets")
+    apply_glassmorphism_theme(app)
+    set_app_icon(app, _ICON_NAME, _ASSETS_DIR)
     window = MainWindow()
-    set_app_icon(window, "dc_motor_control_icon.png", Path(__file__).resolve().parent.parent / "assets")
+    set_app_icon(window, _ICON_NAME, _ASSETS_DIR)
     window.show()
     return app.exec()
