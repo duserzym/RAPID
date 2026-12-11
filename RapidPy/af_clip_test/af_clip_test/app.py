@@ -36,6 +36,7 @@ from rapidpy_common.glass import (  # noqa: E402
     set_status_chip,
     style_glass_plot,
 )
+from rapidpy_common.dense_plot import DensePlot, waveform_curve  # noqa: E402
 from rapidpy_common.ui import (  # noqa: E402
     apply_window_bounds_guard,
     load_app_icon,
@@ -1486,10 +1487,12 @@ class MainWindow(QtWidgets.QMainWindow):
         wave_item.setLabel("left", "Voltage", units="V", color="#261E21")
         wave_item.setLabel("bottom", "Time", units="ms", color="#261E21")
         wave_item.addLegend(offset=(12, 10), brush=pg.mkBrush(255, 255, 255, 205), pen=pg.mkPen(122, 2, 25, 50))
-        self.wave_dac_curve = wave_item.plot(name="DAC", pen=pg.mkPen(GLASS.maroon, width=2.0))
-        self.wave_adc_curve = wave_item.plot(name="ADC", pen=pg.mkPen(GLASS.teal, width=2.0))
-        self.wave_dac_curve.setClipToView(True)
-        self.wave_adc_curve.setClipToView(True)
+        self.wave_dac_curve = waveform_curve(self.wave_plot, name="DAC", pen=pg.mkPen(GLASS.maroon))
+        self.wave_adc_curve = waveform_curve(self.wave_plot, name="ADC", pen=pg.mkPen(GLASS.teal))
+        self._dense_wave = DensePlot(self.wave_plot)
+        self._dense_wave.loaded.connect(lambda: self._dense_wave.fit(padding=0.02))
+        self._dense_wave.failed.connect(lambda message: self._append(f"[ERROR] Waveform plot: {message}"))
+        self.wave_plot.scene().sigMouseClicked.connect(self._on_wave_mouse_clicked)
 
         self.save_plot_btn.clicked.connect(self._save_plot_image)
         self.save_csv_btn.clicked.connect(self._save_plot_csv)
@@ -1987,14 +1990,16 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _refresh_wave_plot(self) -> None:
         if self._last_result is None or self._last_result.preview_capture is None:
-            self.wave_dac_curve.setData([], [])
-            self.wave_adc_curve.setData([], [])
+            self._dense_wave.clear()
             return
         capture = self._last_result.preview_capture
-        time_ms = [value * 1000.0 for value in capture.time_s]
-        self.wave_dac_curve.setData(time_ms, capture.dac_v)
-        self.wave_adc_curve.setData(time_ms, capture.adc_v)
-        self.wave_plot.getPlotItem().enableAutoRange()
+        self._dense_wave.load_capture(capture.time_s, (
+            (self.wave_dac_curve, capture.dac_v), (self.wave_adc_curve, capture.adc_v),
+        ), time_scale=1000)
+
+    def _on_wave_mouse_clicked(self, event) -> None:
+        if event.double() and self._dense_wave.view.sceneBoundingRect().contains(event.scenePos()):
+            self._dense_wave.fit(padding=0.02)
 
     def _save_active_limits(self) -> None:
         coil = self._active_coil_name()
@@ -2025,8 +2030,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._last_result = None
         self.residual_curve.setData([], [])
         self.monitor_curve.setData([], [])
-        self.wave_dac_curve.setData([], [])
-        self.wave_adc_curve.setData([], [])
+        self._dense_wave.clear()
         self.plot_summary.setText(
             "No clipping scan loaded yet. Run the clip test to populate the RMS and monitor curves, then save new limits if the result looks correct."
         )

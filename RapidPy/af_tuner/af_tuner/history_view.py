@@ -20,6 +20,7 @@ import sys
 import warnings
 from typing import Any, Callable, Sequence
 
+import numpy as np
 import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -32,6 +33,7 @@ def _bootstrap_common_imports() -> None:
 
 _bootstrap_common_imports()
 from rapidpy_common.af_history import AfHistory, FiringTrace  # noqa: E402
+from rapidpy_common.dense_plot import DensePlot, DenseSeries, nearest_sample, waveform_curve  # noqa: E402
 
 
 # UMN shared warm-glass palette tokens (aligned with rapid_main/glass_theme.py & restyled AF Tuner)
@@ -734,9 +736,11 @@ class AfHistoryView(QtWidgets.QWidget):
         self._page_limit = self.DEFAULT_PAGE_SIZE
         self._has_more = False
 
-        self._preview_cache: OrderedDict[str, FiringTrace] = OrderedDict()
-        self._full_cache: OrderedDict[str, FiringTrace] = OrderedDict()
+        self._preview_cache: OrderedDict[str, tuple[FiringTrace, DenseSeries]] = OrderedDict()
+        self._full_cache: OrderedDict[str, tuple[FiringTrace, DenseSeries]] = OrderedDict()
         self._current_traces: list[FiringTrace] = []
+        self._current_waveforms: list[DenseSeries] = []
+        self._drive_readout_times = np.empty(0)
         self._current_full_res = False
         self._current_y_unit = "mT"
         self._last_fingerprint: tuple[tuple[str, int, int], ...] = ()
@@ -1303,6 +1307,7 @@ class AfHistoryView(QtWidgets.QWidget):
         pf_layout.setContentsMargins(4, 4, 4, 4)
 
         self.wave_plot = self._create_plot_widget("Time", "Field", "ms", "mT")
+        self._dense_wave = DensePlot(self.wave_plot)
         self.wave_plot.setMinimumHeight(240)
         plot_item = self.wave_plot.getPlotItem()
         plot_item.showAxis("right")
@@ -1335,7 +1340,10 @@ class AfHistoryView(QtWidgets.QWidget):
         self.wave_plot.addItem(self._vline, ignoreBounds=True)
         self.wave_plot.addItem(self._hline, ignoreBounds=True)
 
-        self.wave_plot.scene().sigMouseMoved.connect(self._on_wave_mouse_moved)
+        self._wave_mouse_proxy = pg.SignalProxy(
+            self.wave_plot.scene().sigMouseMoved, rateLimit=60,
+            delay=1 / 60, slot=self._on_wave_mouse_moved, threadSafe=False,
+        )
         self.wave_plot.scene().sigMouseClicked.connect(self._on_wave_mouse_clicked)
 
         pf_layout.addWidget(self.wave_plot)
@@ -1716,7 +1724,10 @@ class AfHistoryView(QtWidgets.QWidget):
         if not ids:
             self.table_summary.setText(f"{len(self._records)} firings · none selected")
             self._clear_details()
+            self._generations["trace"] += 1
             self._current_traces = []
+            self._current_waveforms = []
+            self._drive_readout_times = np.empty(0)
             self._replot_waveforms()
             self._update_trend_selection_highlights([])
             return
@@ -1734,10 +1745,10 @@ class AfHistoryView(QtWidgets.QWidget):
     def _request_traces(self, firing_ids: Sequence[str], *, full_resolution: bool) -> None:
         ids = list(firing_ids)
         cache = self._full_cache if full_resolution else self._preview_cache
-        if all(fid in cache for fid in ids):
-            traces = [cache[fid] for fid in ids]
-            for fid in ids:
-                cache.move_to_end(fid)
+        prepared = {fid: cache[fid] for fid in ids if fid in cache}
+        if len(prepared) == len(ids):
+            self._generations["trace"] += 1
+            traces = [prepared[fid] for fid in ids]
             self._apply_trace_result({"traces": traces, "full": full_resolution})
             return
 
@@ -1749,29 +1760,35 @@ class AfHistoryView(QtWidgets.QWidget):
         )
 
         def _load() -> dict[str, Any]:
-            traces: list[FiringTrace] = []
+            traces = []
             for fid in ids:
-                if full_resolution:
-                    traces.append(self._history.load_waveform(fid))
-                else:
-                    traces.append(self._history.load_preview(fid))
+                if fid in prepared:
+                    traces.append(prepared[fid])
+                    continue
+                trace = self._history.load_waveform(fid) if full_resolution else self._history.load_preview(fid)
+                times = np.asarray(trace.time_s, dtype=float) * 1000
+                values = trace.field_mT if trace.field_mT is not None else trace.monitor_v
+                traces.append((trace, DenseSeries(times, values)))
             return {"traces": traces, "full": full_resolution}
 
         self._submit("trace", _load)
 
     def _apply_trace_result(self, payload: dict[str, Any]) -> None:
-        traces: list[FiringTrace] = payload["traces"]
+        prepared: list[tuple[FiringTrace, DenseSeries]] = payload["traces"]
+        traces = [trace for trace, _ in prepared]
         full = bool(payload["full"])
         cache = self._full_cache if full else self._preview_cache
         max_items = self.MAX_FULL_CACHE if full else self.MAX_PREVIEW_CACHE
-        for trace in traces:
+        for trace, waveform in prepared:
             fid = trace.metadata.get("id")
             if isinstance(fid, str):
-                cache[fid] = trace
+                cache[fid] = trace, waveform
                 cache.move_to_end(fid)
                 while len(cache) > max_items:
                     cache.popitem(last=False)
         self._current_traces = traces
+        self._current_waveforms = [waveform for _, waveform in prepared]
+        self._drive_readout_times = np.asarray(traces[0].drive_envelope_time_s if traces else [], dtype=float)
         self._current_full_res = full
         if not traces:
             _set_chip(self.wave_mode_chip, "Empty", "neutral", prefix="TRACE")
@@ -1946,6 +1963,7 @@ class AfHistoryView(QtWidgets.QWidget):
     # ------------------------------------------------------------------
 
     def _clear_wave_plot(self) -> None:
+        self._dense_wave.clear()
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="Failed to disconnect", category=RuntimeWarning)
             plot_item = self.wave_plot.getPlotItem()
@@ -1988,29 +2006,29 @@ class AfHistoryView(QtWidgets.QWidget):
         max_abs_y = 0.0
         max_drive_v = 0.0
         plotted_any_drive = False
+        visible_waveforms = []
 
-        for idx, trace in enumerate(traces):
+        for idx, (trace, waveform) in enumerate(zip(traces, self._current_waveforms)):
             rec = trace.metadata
             color = _OVERLAY_COLORS[idx % len(_OVERLAY_COLORS)]
             coil_tag = "loopback" if _is_loopback(rec) else str(rec.get("coil") or "coil")
             label_base = f"{_short_timestamp(rec.get('utc'))} {coil_tag}"
 
-            times_ms = [t * 1000.0 for t in trace.time_s]
-            y_vals = trace.field_mT if (use_mt and trace.field_mT is not None) else (None if use_mt else trace.monitor_v)
-
-            if times_ms and y_vals is not None:
-                max_abs_y = max(max_abs_y, max((abs(v) for v in y_vals), default=0.0))
-                curve = self.wave_plot.plot(
-                    times_ms,
-                    y_vals,
+            if len(waveform.times) and (not use_mt or trace.field_mT is not None):
+                low, high = waveform.extrema(0, len(waveform.times))
+                abs_peak = max(abs(waveform.values[low]), abs(waveform.values[high]))
+                max_abs_y = max(max_abs_y, abs_peak)
+                curve = waveform_curve(
+                    self.wave_plot,
                     name=label_base,
-                    pen=pg.mkPen(color, width=1.45),
-                    antialias=True,
+                    pen=pg.mkPen(color),
                 )
-                curve.setClipToView(True)
+                visible_waveforms.append((curve, waveform))
 
-                if show_peaks:
-                    marker_max = self._add_peak_markers(trace, times_ms, y_vals, color, use_mt, is_primary=(idx == 0))
+                if show_peaks and np.isfinite(abs_peak):
+                    marker_max = self._add_peak_markers(
+                        trace, waveform, high, abs_peak, color, use_mt, is_primary=(idx == 0),
+                    )
                     max_abs_y = max(max_abs_y, marker_max)
 
             # Smoothed commanded drive envelope on right ViewBox (Volts)
@@ -2031,6 +2049,7 @@ class AfHistoryView(QtWidgets.QWidget):
                 self._wave_legend.addItem(pos_item, env_name)
                 plotted_any_drive = True
 
+        self._dense_wave.set_series(visible_waveforms)
         self.wave_plot.getPlotItem().getAxis("right").setVisible(plotted_any_drive)
         self._last_wave_bounds = (max_abs_y, max_drive_v if plotted_any_drive else 0.0, len(traces))
         self._reset_wave_zoom()
@@ -2053,21 +2072,20 @@ class AfHistoryView(QtWidgets.QWidget):
     def _add_peak_markers(
         self,
         trace: FiringTrace,
-        times_ms: list[float],
-        y_vals: list[float],
+        waveform: DenseSeries,
+        pos_i: int,
+        abs_peak: float,
         color: str,
         use_mt: bool,
         *,
         is_primary: bool,
     ) -> float:
         rec = trace.metadata
-        marker_max = 0.0
         # Anchor positive peak marker on positive half-cycle so it compares cleanly with commanded & 908A peaks
-        pos_i = max(range(len(y_vals)), key=lambda i: y_vals[i])
-        abs_peak = max((abs(v) for v in y_vals), default=0.0)
+        times_ms = waveform.times
         peak_t = times_ms[pos_i]
-        peak_y = y_vals[pos_i]
-        marker_max = max(marker_max, abs(peak_y), abs_peak)
+        peak_y = waveform.values[pos_i]
+        marker_max = abs_peak
         meas_scatter = pg.ScatterPlotItem(
             [peak_t],
             [peak_y],
@@ -2082,7 +2100,7 @@ class AfHistoryView(QtWidgets.QWidget):
 
         # Commanded peak reference line
         cmd_val = rec.get("commanded_peak_mT") if use_mt else rec.get("programmed_drive_v", rec.get("drive_peak_v"))
-        if isinstance(cmd_val, (int, float)) and math.isfinite(cmd_val) and cmd_val > 0 and times_ms:
+        if isinstance(cmd_val, (int, float)) and math.isfinite(cmd_val) and cmd_val > 0:
             marker_max = max(marker_max, abs(cmd_val))
             t0, t1 = times_ms[0], times_ms[-1]
             cmd_line = self.wave_plot.plot(
@@ -2098,7 +2116,7 @@ class AfHistoryView(QtWidgets.QWidget):
         if use_mt and isinstance(meter, (int, float)) and math.isfinite(meter):
             meter_abs = abs(meter)
             marker_max = max(marker_max, meter_abs)
-            mid_t = times_ms[len(times_ms) // 2] if times_ms else peak_t
+            mid_t = times_ms[len(times_ms) // 2]
             meter_scatter = pg.ScatterPlotItem(
                 [mid_t],
                 [meter_abs],
@@ -2114,8 +2132,10 @@ class AfHistoryView(QtWidgets.QWidget):
         return marker_max
 
     def _reset_wave_zoom(self) -> None:
-        self.wave_plot.enableAutoRange(axis="xy", enable=True)
-        self.wave_plot.autoRange(padding=0.06)
+        if self._dense_wave.series:
+            self._dense_wave.fit(padding=0.06)
+        else:
+            self.wave_plot.autoRange(padding=0.06)
         max_abs_y, max_drive_v, overlay_count = self._last_wave_bounds
         bottom_scale = 1.14
         top_scale = 1.84 if overlay_count > 1 else 1.56
@@ -2126,7 +2146,8 @@ class AfHistoryView(QtWidgets.QWidget):
         if max_drive_v > 0:
             self._drive_vb.setYRange(-max_drive_v * bottom_scale, max_drive_v * top_scale, padding=0.0)
 
-    def _on_wave_mouse_moved(self, scene_pos: QtCore.QPointF) -> None:
+    def _on_wave_mouse_moved(self, event) -> None:
+        scene_pos = event[0]
         vb = self.wave_plot.getPlotItem().vb
         if not vb.sceneBoundingRect().contains(scene_pos):
             self._vline.hide()
@@ -2145,11 +2166,7 @@ class AfHistoryView(QtWidgets.QWidget):
         if self._current_traces:
             primary = self._current_traces[0]
             if primary.drive_envelope_time_s and primary.drive_envelope_v:
-                target_s = time_ms / 1000.0
-                nearest = min(
-                    range(len(primary.drive_envelope_time_s)),
-                    key=lambda i: abs(primary.drive_envelope_time_s[i] - target_s),
-                )
+                nearest = nearest_sample(self._drive_readout_times, time_ms / 1000.0)
                 parts.append(f"Drive env = {primary.drive_envelope_v[nearest]:.3f} V")
         text = "  ·  ".join(parts)
         self.crosshair_readout.setText(text)

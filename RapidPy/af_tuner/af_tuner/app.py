@@ -6,6 +6,7 @@ import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+import numpy as np
 import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -33,6 +34,7 @@ from rapidpy_common.glass import (  # noqa: E402
     apply_glassmorphism_theme,
     style_glass_plot,
 )
+from rapidpy_common.dense_plot import DensePlot, waveform_curve  # noqa: E402
 from rapidpy_common.ui import (  # noqa: E402
     apply_window_bounds_guard,
     load_app_icon,
@@ -470,6 +472,8 @@ class CaptureEnvelope:
     freq_hz: float
     amplitude_v: float
     capture: AdwinDenseCaptureResult
+    observed_ramp_v: float
+    observed_monitor_v: float
 
 
 COIL_CONFIG_PATH = Path.home() / ".rapidpy_af_tuner.json"
@@ -733,6 +737,8 @@ class DenseCaptureWorker(QtCore.QObject):
                     freq_hz=self._freq_hz,
                     amplitude_v=self._amplitude_v,
                     capture=capture,
+                    observed_ramp_v=float(np.max(np.abs(capture.dac_v), initial=0.0)),
+                    observed_monitor_v=float(np.max(np.abs(capture.adc_v), initial=0.0)),
                 )
             )
             self.finished.emit()
@@ -1582,11 +1588,11 @@ class MainWindow(QtWidgets.QMainWindow):
         legend_brush = pg.mkBrush(255, 252, 248, 228)
         legend_pen = pg.mkPen(122, 2, 25, 45)
         self.wave_plot.addLegend(offset=(12, 10), brush=legend_brush, pen=legend_pen)
-        self.wave_dac_curve = self.wave_plot.plot(name="DAC out", pen=pg.mkPen("#0f766e", width=2.0))
-        self.wave_adc_curve = self.wave_plot.plot(name="ADC in", pen=pg.mkPen("#b45309", width=2.0))
-        for curve in (self.wave_dac_curve, self.wave_adc_curve):
-            curve.setClipToView(True)
-            curve.setDownsampling(auto=True, method="peak")
+        self.wave_dac_curve = waveform_curve(self.wave_plot, name="DAC out", pen=pg.mkPen("#0f766e"))
+        self.wave_adc_curve = waveform_curve(self.wave_plot, name="ADC in", pen=pg.mkPen("#b45309"))
+        self._dense_wave = DensePlot(self.wave_plot)
+        self._dense_wave.loaded.connect(self._reset_wave_plot_view)
+        self._dense_wave.failed.connect(lambda message: self._append(f"[ERROR] Waveform plot: {message}"))
 
         self.sweep_plot.addLegend(offset=(12, 10), brush=legend_brush, pen=legend_pen)
         self.sweep_monitor_curve = self.sweep_plot.plot(
@@ -2290,12 +2296,12 @@ class MainWindow(QtWidgets.QMainWindow):
         if envelope is None:
             return
         capture = envelope.capture
-        self._wave_time = list(capture.time_s)
-        self._wave_dac = list(capture.dac_v)
-        self._wave_adc = list(capture.adc_v)
+        self._wave_time = capture.time_s
+        self._wave_dac = capture.dac_v
+        self._wave_adc = capture.adc_v
         self._refresh_wave_plot()
-        observed_ramp = max((abs(value) for value in capture.dac_v), default=0.0)
-        observed_monitor = max((abs(value) for value in capture.adc_v), default=0.0)
+        observed_ramp = envelope.observed_ramp_v
+        observed_monitor = envelope.observed_monitor_v
         self.new_ramp.setValue(observed_ramp)
         self.new_monitor.setValue(observed_monitor)
         self._last_export_kind = "waveform"
@@ -2359,10 +2365,9 @@ class MainWindow(QtWidgets.QMainWindow):
     # Plot helpers
     # ------------------------------------------------------------------
     def _refresh_wave_plot(self) -> None:
-        time_ms = [value * 1000.0 for value in self._wave_time]
-        self.wave_dac_curve.setData(time_ms, self._wave_dac)
-        self.wave_adc_curve.setData(time_ms, self._wave_adc)
-        self._reset_wave_plot_view()
+        self._dense_wave.load_capture(self._wave_time, (
+            (self.wave_dac_curve, self._wave_dac), (self.wave_adc_curve, self._wave_adc),
+        ), time_scale=1000)
 
     def _refresh_sweep_plot(self) -> None:
         self.sweep_monitor_curve.setData(self._sweep_freqs, self._sweep_monitor)
@@ -2370,14 +2375,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self._reset_sweep_plot_view()
 
     def _clear_plots(self) -> None:
-        self._wave_time.clear()
-        self._wave_dac.clear()
-        self._wave_adc.clear()
+        self._wave_time = []
+        self._wave_dac = []
+        self._wave_adc = []
         self._sweep_freqs.clear()
         self._sweep_monitor.clear()
         self._sweep_ramp.clear()
-        self.wave_dac_curve.setData([], [])
-        self.wave_adc_curve.setData([], [])
+        self._dense_wave.clear()
         self.sweep_monitor_curve.setData([], [])
         self.sweep_ramp_curve.setData([], [])
         self.plot_summary.setText("Plots cleared.")
@@ -2405,6 +2409,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if not event.double():
             return
         if plot.getViewBox().sceneBoundingRect().contains(event.scenePos()):
+            if plot is self.wave_plot and self._dense_wave.series:
+                self._dense_wave.fit(padding=0.02)
+                return
             plot.enableAutoRange(axis=pg.ViewBox.XYAxes, enable=True)
             plot.getViewBox().autoRange()
             plot.enableAutoRange(axis=pg.ViewBox.XYAxes, enable=False)
@@ -2418,6 +2425,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if not self._wave_time and not self._sweep_freqs:
             self._append("[WARNING] No plot data is loaded yet.")
             return
+        if target is self.wave_plot and not self._dense_wave.series:
+            self._append("[WARNING] The waveform is not ready to save.")
+            return
         default_path = str(Path.home() / f"{self._capture_basename(self._last_export_kind)}.png")
         path, _ = QtWidgets.QFileDialog.getSaveFileName(
             self,
@@ -2427,6 +2437,8 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         if not path:
             return
+        if target is self.wave_plot:
+            self._dense_wave.redraw()
         pixmap = target.grab()
         if not pixmap.save(path):
             self._append(f"[ERROR] Failed to save plot image: {path}")

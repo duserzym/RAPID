@@ -558,6 +558,7 @@
         description: [
           "Intended as a pre-flight hardware validation app before running AF demagnetisation routines.",
           "Supports high-density captures and exportable plots for troubleshooting DAC/ADC timing and digital lines.",
+          "The source update adds time-only scroll zoom and pan, right-drag selection, a full-capture overview, and a cursor readout of the nearest DAC and ADC sample. Use Fit to restore the whole capture or 5 Periods to check the waveform in detail. The display was tested offscreen with synthetic captures.",
           "Firing history tags coils-off sine captures as ADwin loopback for comparison with amplifier and coil readback. The history integration has been tested with fakes."
         ],
         launch: "conda activate paleomag\npython RapidPy/adwin_comms/main.py",
@@ -568,6 +569,7 @@
         ],
         links: [
           ["App source folder", "RapidPy/adwin_comms", "https://github.com/duserzym/RAPID/tree/main/RapidPy/adwin_comms"],
+          ["Dense-plot benchmark", "tools/bench_dense_plot.py", "https://github.com/duserzym/RAPID/blob/main/tools/bench_dense_plot.py"],
           ["Dependencies", "RapidPy/adwin_comms/requirements.txt", "https://github.com/duserzym/RAPID/blob/main/RapidPy/adwin_comms/requirements.txt"],
           ["User manual", "docs/adwin-comms-user-manual.md", "https://github.com/duserzym/RAPID/blob/main/docs/adwin-comms-user-manual.md"],
           ["Loopback wiring (section 9.0)", "docs/adwin-comms-user-manual.md", "https://github.com/duserzym/RAPID/blob/main/docs/adwin-comms-user-manual.md#90-dac--adc-loopback-wiring-adwin-light-16"],
@@ -679,6 +681,7 @@
         description: [
           "Tracks the VB6 AF tuner workflow while modernising communications, visualization, and operator guidance.",
           "Currently focused on hardware parity, coil routing clarity, and safer tuning feedback.",
+          "The source update uses peak-preserving rendering for board-timed firing captures, History waveforms, and the AF Clip Test waveform preview. The waveform renderer was tested offscreen.",
           "The firing history backend captures monitor ADC and commanded DAC waveforms after RAPID treatments and auto-tune points. For a coil and frequency without an accepted drive calibration, acknowledge the commissioning warning to fire within the configured ADwin DAC limits and record readback. Ratio drift warns after the ramp. Calibrated operation can abort on a readback mismatch. Commissioning and the guard have been tested with fakes. Bench qualification and the tuner History view are pending."
         ],
         launch: "conda activate paleomag\npython RapidPy/af_tuner/main.py",

@@ -29,7 +29,7 @@ It is not the AF tuning UI, and it does not perform a full demagnetization run b
 Before using this tool:
 
 - Do not connect the power amplifier or AF coils while running DAC, ADC, or sine loopback tests.
-- For analog testing, use only a short DAC to ADC patch cable.
+- For analog testing, use only the DAC1 → ADC01 loopback jumpers (section 9.0).
 - Treat the relay panel as a logic and wiring test, not as permission to energize the instrument rack.
 - Return relay outputs to OFF when done.
 - Return the DAC to 0 V when done with spot checks.
@@ -402,21 +402,14 @@ Status line examples:
 
 ![Dense loopback waveform example](images/adwin-comms-plot-waveform.png)
 
-The plot displays:
+Maroon shows the DAC drive and teal shows the ADC monitor. The voltage range follows the samples visible on the time axis. At wide zoom, the plot preserves the minimum and maximum of each displayed sample block.
 
-- DAC out in green,
-- ADC in in gold.
-
-Mouse actions:
-
-- left-drag: box zoom,
-- double-click: auto-rescale,
-- Clear Plot: clear traces and restore the default time and voltage view.
-
-Export actions:
-
-- Save Plot: export the current plot image,
-- Save CSV: export `time_s`, `dac_v`, and `adc_v`.
+- Scroll to zoom in time, left-drag to pan, and right-drag to select a time span.
+- Drag the highlighted overview region or its handles to change the time span. Click the overview to center the current span.
+- Hover over the main waveform to read the nearest sample's time in milliseconds and both voltages.
+- Click **Fit** or double-click the main plot to show the full capture. Click **5 Periods** to zoom around the last hovered sample or the drive peak.
+- Click **Clear Plot** to clear the capture and reset the axes.
+- Click **Save Plot** for an image of the current view or **Save CSV** for all captured `time_s`, `dac_v`, and `adc_v` samples.
 
 The plot export is intended for documenting a completed test run. If no capture is loaded, the app warns instead of writing an empty result file.
 
