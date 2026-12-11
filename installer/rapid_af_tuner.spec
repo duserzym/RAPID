@@ -22,6 +22,7 @@ a = Analysis(
     binaries=[],
     datas=[
         (str(COMMON_DIR / "assets"), "rapidpy_common/assets"),
+        (str(REPO_ROOT / "VB6" / "ADwin" / "sineout.T91"), "VB6/ADwin"),
         (str(APP_DIR / "assets"), "assets"),
     ],
     hiddenimports=[],

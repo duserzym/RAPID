@@ -483,8 +483,8 @@ def _repo_root() -> Path:
 
 
 def _default_process_file() -> str:
-    candidate = _repo_root() / "VB6" / "ADwin" / "sineout.T91"
-    return str(candidate) if candidate.exists() else ""
+    from rapidpy_common.adwin_af import default_sineout_process_file
+    return default_sineout_process_file()
 
 
 def _assets_dir() -> Path:
