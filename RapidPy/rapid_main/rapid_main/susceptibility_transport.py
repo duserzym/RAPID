@@ -23,6 +23,15 @@ class SusceptibilityTransportError(RuntimeError):
     """Raised when bridge configuration, transport, or response data is invalid."""
 
 
+def prepare_susceptibility_serial(port: str, *, dtr: bool, rts: bool, **settings) -> serial.Serial:
+    """Configure modem outputs before opening the serial handle."""
+    transport = serial.Serial(port=None, **settings)
+    transport.dtr = dtr
+    transport.rts = rts
+    transport.port = port
+    return transport
+
+
 @dataclass(frozen=True)
 class SusceptibilityTransportConfig:
     port: str
@@ -139,11 +148,7 @@ class SusceptibilitySerialClient:
             )
 
     def _open_serial(self, *, port: str, **settings: object) -> object:
-        # Apply the VB6 control-line states before opening the Windows handle.
-        transport = serial.Serial(port=None, **settings)
-        transport.rts = False
-        transport.dtr = True
-        transport.port = port
+        transport = prepare_susceptibility_serial(port, dtr=True, rts=False, **settings)
         self._serial = transport
         transport.open()
         return transport
