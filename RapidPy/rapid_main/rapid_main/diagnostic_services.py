@@ -45,6 +45,7 @@ from rapid_main.config import (
     SquidConfig,
     SusceptibilityConfig,
     VacuumConfig,
+    serial_port_key,
 )
 from rapid_main.communication_log import CommunicationEvent, CommunicationLogger
 from rapid_main.dac import DacChannelConfig, DacCommandPlanner, DacVoltageCommand
@@ -3111,6 +3112,7 @@ def build_vacuum_backend(
     nocomm: bool = False,
     allow_simulation_fallback: bool = False,
     squid_port: str = "",
+    instrument_ports: Mapping[str, str] | None = None,
 ) -> VacuumBackend:
     """Build a vacuum backend for the configured mode.
 
@@ -3119,9 +3121,12 @@ def build_vacuum_backend(
     """
     if nocomm:
         return VacuumNoCommBackend(cfg)
-    if squid_port and str(cfg.port).strip().upper() == str(squid_port).strip().upper():
+    port = serial_port_key(cfg.port)
+    reserved = {"SQUID": squid_port, **(instrument_ports or {})}
+    conflicts = [name for name, value in reserved.items() if port and port == serial_port_key(value)]
+    if conflicts:
         raise HardwareUnavailableError(
-            f"Vacuum serial port {cfg.port} is the SQUID port. Import the station INI "
+            f"Vacuum serial port {port} conflicts with the configured {' and '.join(conflicts)} port. Import the station INI "
             "or set the vacuum port in Settings before leaving No-Comm."
         )
     try:

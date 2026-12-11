@@ -4,9 +4,12 @@ from datetime import datetime, timezone
 import re
 import time
 
+from rapid_main.calibration_registry import CalibrationRegistryError
+from rapid_main.config import serial_port_key
 from rapidpy_common.gaussmeter import GaussmeterClient, GaussmeterError, GaussmeterTimeoutError
 
 from .af import finite
+from .evidence import decoded
 from .model import CalibrationPreconditionError, MeterChoice, MeterInfo, PeakMode, PeakSample, PreconditionCode
 
 
@@ -26,15 +29,9 @@ def signed_mT(value, unit):
 
 
 def check_port(config, port):
-    ports = [*config.motor_station.ports.values()]
-    for section in ("squid", "susceptibility", "vacuum", "changer", "irm_arm", "pulse_irm"):
-        ports.append(getattr(getattr(config, section), "port", None))
-    reserved = set()
-    for value in ports:
-        match = re.fullmatch(r"COM0*([1-9][0-9]*)", str(value).strip(), re.IGNORECASE)
-        if match:
-            reserved.add(int(match[1]))
-    if port in reserved:
+    ports = config.instrument_serial_ports()
+    ports.pop("Hirst gaussmeter", None)
+    if f"COM{port}" in map(serial_port_key, ports.values()):
         raise CalibrationPreconditionError(PreconditionCode.PORT_CONFLICT, f"COM{port} is reserved by the station.")
 
 
@@ -73,6 +70,35 @@ class MeterQualification:
         self.validate()
         if not self.info.reports_over_range and self.overload_upper_mT > field_cap_mT:
             raise unqualified("The meter can under-read on overload and its independent bound exceeds the field cap.")
+
+
+def configured_hirst_meter(request, config, probe_id):
+    if request.meter_choice != MeterChoice.HIRST_SERIAL or not config.hirst_meter_profile:
+        raise unqualified("Set hirst_meter_profile in RAPID config.json for the qualified probe, then select Hirst 908A (serial). "
+                          "USB peak capture is unavailable in this build.")
+    try:
+        settings = dict(config.hirst_meter_profile)
+        port = settings.pop("serial_port")
+        installed_probe = settings.pop("probe_id")
+        profile = decoded(MeterQualification, settings)
+    except (CalibrationRegistryError, KeyError, TypeError, ValueError) as exc:
+        raise unqualified(f"Correct hirst_meter_profile in RAPID config.json. {exc}") from exc
+    if type(port) is not int or port != request.serial_port or installed_probe != probe_id:
+        raise unqualified("The selected COM port and confirmed probe ID must match hirst_meter_profile in RAPID config.json.")
+    info = profile.info
+    if (info.backend != "gm0" or info.peak_mode != PeakMode.DC_PEAK or info.reports_over_range
+            or not info.firmware or not info.firmware.strip()):
+        raise unqualified("hirst_meter_profile requires gm0 DC Peak, the qualified firmware and an independent overload bound.")
+    profile.validate()
+
+    def identify(client, selected_port, confirmed_probe):
+        # gm0 exposes the connection state, while the operator qualifies and
+        # confirms the probe and firmware installed on this physical endpoint.
+        if client.connected and client.port == selected_port == port and confirmed_probe == installed_probe:
+            return info.model, info.identity, info.firmware
+        return None
+
+    return {"hirst_profile": profile, "hirst_identity": identify}
 
 
 class HirstPeakMeter:

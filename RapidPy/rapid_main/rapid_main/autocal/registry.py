@@ -10,7 +10,7 @@ from rapid_main.config import AppConfig
 from rapidpy_common.adwin_af import AdwinRampResult
 from rapidpy_common.af_readback_guard import accepted_guard
 
-from .af import canonical_json, digest, effective_config, finite, reduce_point, station_profile
+from .af import canonical_json, digest, effective_config, finite, matches_config_digest, reduce_point, station_profile
 from .evidence import CURVE_SCHEMA, INTENT_SCHEMA, Journal, decoded, file_digest, read_object, write_object
 from .meter import MeterQualification
 from .model import (AttemptStatus, Coil, CoilRecords, MeterInfo, Mode, ProcedureId,
@@ -185,7 +185,7 @@ def validate_activation(registry, record, *, config_path, operator, reason, now)
     if (intent.get("schema") != INTENT_SCHEMA or intent.get("record_id") != record.record_id
             or intent.get("procedure_id") != record.procedure_id or intent.get("coil") != plan.coil
             or intent.get("operator") != operator or intent.get("reason") != reason
-            or intent.get("new_config_sha256") != digest(asdict(disk))
+            or not matches_config_digest(disk, intent.get("new_config_sha256"))
             or not applied_matches(disk, record, payload["proposal"])
             or getattr(disk.af_demag, f"{plan.coil.value.lower()}_drive_calibration") != drive_curve
             or registry.state_for(record.record_id, now=now).status not in {"inactive", "active"}):
@@ -350,10 +350,10 @@ class AfRegistry:
         actual = digest(asdict(saved))
         if actual != digest(asdict(persisted_config)):
             _refuse("AF apply reconciliation requires the current on-disk settings.")
-        if actual == intent.get("old_config_sha256"):
+        if matches_config_digest(saved, intent.get("old_config_sha256")):
             self.intent_path.unlink()
             return "cancelled"
-        if actual != intent.get("new_config_sha256"):
+        if not matches_config_digest(saved, intent.get("new_config_sha256")):
             _refuse("The saved RAPID settings match neither side of the AF apply intent.")
         record = self.registry.get(intent.get("record_id"))
         operator, reason = intent["operator"], intent["reason"]

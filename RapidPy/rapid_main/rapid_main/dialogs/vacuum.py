@@ -38,10 +38,12 @@ class VacuumDialog(QtWidgets.QDialog):
         self,
         parent: QtWidgets.QWidget | None = None,
         backend: VacuumBackend | None = None,
+        *, recovery_only: bool = False,
     ) -> None:
         super().__init__(parent)
         self._backend: VacuumBackend = backend or VacuumNoCommBackend()
         self._manual_mcc_release = getattr(self._backend, 'manual_mcc_release_available', False) is True
+        self._recovery_only = recovery_only
         self._command_thread = self._command_worker = None
         self._closing = False
         self._close_release_attempted = self._close_disconnect_attempted = False
@@ -310,7 +312,7 @@ class VacuumDialog(QtWidgets.QDialog):
         available = getattr(self._backend, 'is_available', lambda: True)()
         self._connect_btn.setEnabled(bool(available and not connected and not busy and callable(getattr(self._backend, 'connect', None))))
         self._disconnect_btn.setEnabled(bool(connected and not busy and not getattr(self._backend, 'outputs_held', False) and callable(getattr(self._backend, 'disconnect', None))))
-        self._pump_btn.setEnabled(connected and not busy and not recovery)
+        self._pump_btn.setEnabled(connected and not busy and not recovery and not self._recovery_only)
         self._release_btn.setEnabled((connected or self._manual_mcc_release) and not busy)
         if self._last_error:
             self._set_status(self._last_error, 'error')
@@ -370,6 +372,9 @@ class VacuumDialog(QtWidgets.QDialog):
             self._start_command('Release / Verify Off', lambda: self._backend.set_pump(False))
 
     def _on_pump_toggle(self, on: bool) -> None:
+        if on and self._recovery_only:
+            self._sync_from_backend()
+            return
         self._start_command('Pump On' if on else 'Release / Verify Off', lambda: self._backend.set_pump(on))
 
     def _refresh(self) -> None:

@@ -1,5 +1,5 @@
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -13,7 +13,8 @@ from rapid_main.autocal import (
 )
 from rapid_main.autocal.af import canonical_json
 from rapid_main.autocal.evidence import Journal, parse_json, sync_write
-from rapid_main.autocal.meter import DetectedUsbMeter, HirstPeakMeter, MeterQualification
+from rapid_main.autocal.meter import DetectedUsbMeter, MeterQualification, open_peak_meter
+from rapid_main.config import AppConfig
 from rapid_main.autocal.simulation import SimulatedPeakMeter, SimulatedSafety, SimulatedStation, VirtualClock
 from rapid_main.autocal.station import ThermalGuard
 from rapidpy_common import af_history
@@ -147,8 +148,10 @@ class RunnerTests(ServiceFixture):
         class PeakHoldingClient:
             held_mT = 0.
 
+            port = 99
+
             def connect(self, *, timeout_s):
-                pass
+                self.connected = True
 
             def disconnect(self):
                 pass
@@ -183,16 +186,33 @@ class RunnerTests(ServiceFixture):
                       (MeterRange(2, 30., .001),), False),
             polarity=1, overload_upper_mT=10.,
         )
-        self.make_meter = lambda: HirstPeakMeter(
-            client, profile, identify=lambda _: ("908A", "fixture Hirst", "1"), clock=clock.monotonic,
-        )
+        self.config.hirst_meter_profile = parse_json(canonical_json(asdict(profile)))
+        self.config.hirst_meter_profile.update(serial_port=99, probe_id="fixture")
+        self.config.save(self.config_path)
+        self.config = AppConfig.load(self.config_path)
+        self.service._meter_factory = None
         self.station.on_ramp = lambda point: setattr(client, "held_mT", max(client.held_mT, 10 * point.target_drive_v))
         plan = self.service.preview(curve_request(meter_choice=MeterChoice.HIRST_SERIAL, serial_port=99))
-        report = self.run_sweep(plan)
+        client_factory = Mock(return_value=client)
+        with patch("rapid_main.autocal.service.open_peak_meter",
+                   side_effect=lambda *args, **kwargs: open_peak_meter(*args, client_factory=client_factory, **kwargs)):
+            report = self.run_sweep(plan)
+        client_factory.assert_called_once_with(backend="gm0", port=99, mode=1)
         self.assertEqual(report.state, RunState.COMPLETE, report.error)
         self.assertEqual(len(report.attempts), 9)
         self.assertGreaterEqual(min(read_delays) + 1e-9, 1.)
         self.assertTrue(all(attempt.baseline.signed_mT == .01 for attempt in report.attempts))
+
+    def test_live_meter_requires_named_setting_before_opening_station(self):
+        self.service._meter_factory = None
+        self.service._station_factory = Mock()
+        for request in (curve_request(), curve_request(meter_choice=MeterChoice.HIRST_SERIAL, serial_port=99)):
+            with self.subTest(meter=request.meter_choice):
+                plan = self.service.preview(request)
+                with self.assertRaisesRegex(CalibrationPreconditionError, "hirst_meter_profile") as err:
+                    self.run_sweep(plan)
+                self.assertEqual(err.exception.code, PreconditionCode.METER_UNQUALIFIED)
+        self.service._station_factory.assert_not_called()
 
     def test_fresh_session_cools_prior_fire_after_restart_and_only_for_its_coil(self):
         cancel = Event()

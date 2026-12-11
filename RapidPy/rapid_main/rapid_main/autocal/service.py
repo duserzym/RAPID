@@ -1,7 +1,7 @@
 """Qt-free automated calibration facade and application composition boundary."""
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 import secrets
 from threading import RLock
@@ -12,9 +12,9 @@ from rapid_main.config import AppConfig
 from rapidpy_common.hardware import HardwareError
 from rapidpy_common.hardware_safety import HardwareSafetyError, HardwareSafetyStore, default_safety_path
 
-from .af import check_predicted_field, digest, effective_config, finite, station_profile
+from .af import check_predicted_field, effective_config, finite, matches_config_digest, station_profile
 from .evidence import INTENT_SCHEMA, CoilCooling, Journal, decoded, file_digest, read_object, write_object
-from .meter import check_port, open_peak_meter
+from .meter import check_port, configured_hirst_meter, open_peak_meter
 from .model import (
     Activity, CalibrationPreconditionError, Coil, MeterChoice, MeterInfo, Mode, Operation, PreconditionCode,
     ProcedureId, ProcedureInfo, Quality, QualityLimits, RunState, StationState, Sweep,
@@ -148,16 +148,18 @@ class CalibrationService:
             try:
                 intent = read_object(self._registry.intent_path)
                 if (intent.get("schema") == INTENT_SCHEMA
-                        and intent.get("new_config_sha256") == digest(asdict(restored))):
+                        and matches_config_digest(restored, intent.get("new_config_sha256"))):
                     return ""
             except (OSError, ValueError, CalibrationRegistryError):
                 pass
         return self._apply_block or "AF settings are awaiting apply reconciliation."
 
-    def station_admission_reason(self):
+    def station_admission_reason(self, *, recovery_owner=False):
         """Keep other app owners out during calibration or its durable recovery."""
         if self._operation != Operation.NONE:
             return "An automated calibration operation is in progress."
+        if recovery_owner:
+            return ""
         reason = self.apply_intent_reason()
         if reason:
             return reason
@@ -352,12 +354,16 @@ class CalibrationService:
                 if snapshot.mode == Mode.LIVE and self._admit_ramps is not None:
                     self._admit_ramps(plan, interactive=False)
                 confirmation = self._consume(plan, confirmation, resume_id, clock)
+                meter_options = {}
+                if snapshot.mode == Mode.LIVE and self._meter_factory is None:
+                    meter_options = configured_hirst_meter(plan.request, snapshot.config, confirmation.probe_id)
                 station = self._station(snapshot, clock)
                 self._check_thermal(snapshot, station)
                 return self._run_journal(journal, plan, confirmation, snapshot, token, station, clock,
-                                         cancel=cancel, emit=emit, resume_id=resume_id)
+                                         cancel=cancel, emit=emit, resume_id=resume_id, meter_options=meter_options)
 
-    def _run_journal(self, journal, plan, confirmation, snapshot, token, station, clock, *, cancel, emit, resume_id):
+    def _run_journal(self, journal, plan, confirmation, snapshot, token, station, clock, *, cancel, emit, resume_id,
+                     meter_options):
         with ExitStack() as stack:
             try:
                 if resume_id and not journal.folder.is_dir():
@@ -386,6 +392,8 @@ class CalibrationService:
                 if (current.mode != snapshot.mode or current.operator != snapshot.operator
                         or current.config.af_demag != snapshot.config.af_demag
                         or current.config.motor_station != snapshot.config.motor_station
+                        or (plan.request.meter_choice == MeterChoice.HIRST_SERIAL
+                            and current.config.hirst_meter_profile != snapshot.config.hirst_meter_profile)
                         or self._identity(current) != self._identity(snapshot)):
                     self._refuse(PreconditionCode.PLAN_CHANGED, "The station snapshot changed during the sweep.")
                 reason = self._blocker(Operation.RUN, token)
@@ -397,7 +405,7 @@ class CalibrationService:
                     return SimulatedPeakMeter(session, profile=self._simulation_profile, clock=clock)
                 if self._meter_factory is not None:
                     return self._meter_factory(plan.request, snapshot, confirmation.probe_id)
-                return open_peak_meter(plan.request, snapshot.config, confirmation.probe_id)
+                return open_peak_meter(plan.request, snapshot.config, confirmation.probe_id, **meter_options)
 
             runner = SweepRunner(plan, journal, station, meter_factory, clock=clock, cancel=cancel, emit=emit,
                                  drive_cap=ceiling, confirmation=confirmation, resume=resume_id is not None,

@@ -131,6 +131,13 @@ def _read_peak(meter):
             "peak_mT": reading.value * factor}
 
 
+def has_pending_transverse_recovery(store):
+    pending = store.pending()
+    return bool(pending and pending["family"] == "station_diagnostic"
+                and pending["profile"].get("helper") == HELPER
+                and pending["plan"].get("action") in TRANSVERSE_ACTIONS)
+
+
 class NativeTransverseScan:
     def __init__(self, config, motors, af, *, meter_factory=GaussmeterClient, wait=_wait):
         if not isinstance(motors, DCMotorBackendAdapter) or not isinstance(af, AfDemagBackendAdapter):
@@ -163,10 +170,7 @@ class NativeTransverseScan:
         }, "af_height": self.height, "lift_counts_per_cm": self.scale}
 
     def pending_recovery(self):
-        pending = self.store.pending()
-        return bool(pending and pending["family"] == "station_diagnostic"
-                    and pending["profile"].get("helper") == HELPER
-                    and pending["plan"].get("action") in TRANSVERSE_ACTIONS)
+        return has_pending_transverse_recovery(self.store)
 
     def _field_off(self, observations):
         self.af.recover_field()

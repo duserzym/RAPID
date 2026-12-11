@@ -17,6 +17,7 @@ from rapid_main.autocal.evidence import INTENT_SCHEMA, write_object
 from rapid_main.config import AppConfig
 from rapid_main.device_ownership import DeviceOwnershipError
 from rapid_main.diagnostic_services import AfDemagBackendAdapter
+from rapid_main.transverse_scan import HELPER
 from rapid_main.offline_profile import offline_profile
 from rapid_main.release_smoke import _check_instrument_monitor
 from rapid_main.update_gate import busy_reason
@@ -127,6 +128,44 @@ class AutocalAppTests(unittest.TestCase):
         with self.assertRaisesRegex(CalibrationPreconditionError, "pulse or rotation safe state"):
             with window._autocal._claim(Operation.RUN):
                 self.fail("Calibration claimed a station with an unresolved rotation")
+
+    def test_durable_calibration_gates_admit_matching_recovery_owners_only(self):
+        window = self.window()
+        self.config.general.nocomm = False
+        window.config = self.config
+        window._publish_autocal_snapshot()
+        window._vacuum_backend = SimpleNamespace(can_recover_pending=True)
+        window._dc_motor_backend = SimpleNamespace(can_recover_pending=True)
+        pending = {"family": "station_diagnostic", "plan": {"action": "autocal_af_verify"}}
+        window._autocal._pending = lambda: pending
+        reason = "Verify safe state"
+        for gate in ("recovery", "intent"):
+            with self.subTest(gate=gate):
+                window.acquire_device("vacuum", "vacuum_panel").release()
+                window.acquire_device("changer", "dc_motors_panel").release()
+                with self.assertRaisesRegex(DeviceOwnershipError, reason):
+                    window.acquire_device("measurement", "measurement_panel")
+                window._vacuum_backend.can_recover_pending = False
+                with self.assertRaisesRegex(DeviceOwnershipError, reason):
+                    window.acquire_devices(("vacuum", "changer"), "vacuum_panel")
+                self.assertIsNone(window._ownership.owner_of("changer"))
+                window._vacuum_backend.manual_mcc_release_available = True
+                window.acquire_device("vacuum", "vacuum_panel").release()
+                window._vacuum_backend.manual_mcc_release_available = False
+                window._vacuum_backend.can_recover_pending = True
+                pending = None
+                if gate == "recovery":
+                    self.write_intent(self.config, self.config)
+                    reason = "reconciliation"
+
+        window._measurement_backend = SimpleNamespace(_durable_fault_family=lambda: "af", has_unresolved_hardware_fault=True)
+        window.acquire_devices(("measurement", "changer", "af_demag", "irm"), "irm_panel").release()
+        window._dc_motor_backend._safety_store = SimpleNamespace(pending=lambda: {
+            "family": "station_diagnostic", "profile": {"helper": HELPER}, "plan": {"action": "transverse_probe_scan"},
+        })
+        window.acquire_device("transverse_probe", HELPER).release()
+        with self.assertRaisesRegex(DeviceOwnershipError, reason):
+            window.acquire_devices(("changer", "af_demag"), HELPER)
 
     def test_companion_exposes_and_dispatches_only_stop(self):
         window = self.window()

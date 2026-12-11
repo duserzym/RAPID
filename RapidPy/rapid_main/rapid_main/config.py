@@ -22,6 +22,7 @@ import dataclasses
 import json
 import math
 import os
+import re
 import tempfile
 from dataclasses import dataclass, field, asdict
 from datetime import date, datetime, timezone
@@ -506,6 +507,20 @@ class AppConfig:
     motion:     MotionPositionsConfig = field(default_factory=MotionPositionsConfig)
     sequence:   SequenceTimesConfig = field(default_factory=SequenceTimesConfig)
     twin_display: TwinDisplayConfig = field(default_factory=TwinDisplayConfig)
+    hirst_meter_profile: dict[str, Any] = field(default_factory=dict)
+
+    def instrument_serial_ports(self):
+        ports = {
+            "SQUID": self.squid.port,
+            "susceptibility bridge": self.susceptibility.port,
+            "sample changer": (self.changer.port or "COM3").strip(),
+            "vacuum": self.vacuum.port,
+        }
+        ports.update({f"motor axis {axis}": port for axis, port in self.motor_station.ports.items()})
+        profile = self.hirst_meter_profile
+        if isinstance(profile, dict) and type(profile.get("serial_port")) is int:
+            ports["Hirst gaussmeter"] = f"COM{profile['serial_port']}"
+        return ports
 
     # ── Persistence ───────────────────────────────────────────────────────────
 
@@ -567,7 +582,14 @@ class AppConfig:
             motion=     _merge(MotionPositionsConfig, d.get("motion",    {})),
             sequence=   _merge(SequenceTimesConfig, d.get("sequence",    {})),
             twin_display=twin_display,
+            hirst_meter_profile=d.get("hirst_meter_profile", {}),
         )
+
+
+def serial_port_key(port):
+    value = str(port or "").strip().upper().removeprefix("\\\\.\\")
+    match = re.fullmatch(r"COM0*([1-9][0-9]*)", value)
+    return f"COM{match[1]}" if match else value
 
 
 def write_config_backup(config: AppConfig, path: Path | str) -> Path:
@@ -600,7 +622,7 @@ def read_config_backup(path: Path | str) -> AppConfig:
     config_payload = payload.get("config")
     if not isinstance(config_payload, dict):
         raise ValueError("Settings backup does not contain a configuration object.")
-    required_sections = {field.name for field in dataclasses.fields(AppConfig)} - {"twin_display"}
+    required_sections = {field.name for field in dataclasses.fields(AppConfig)} - {"twin_display", "hirst_meter_profile"}
     missing = sorted(required_sections - set(config_payload))
     if missing:
         raise ValueError("Settings backup is missing sections: " + ", ".join(missing))

@@ -2489,7 +2489,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         return NativeStation(scan, thermal=thermal, calibrated_capture_qualified=capture_qualified)
 
-    def _calibration_admission_reason(self):
+    def _calibration_admission_reason(self, *, recovery_owner=False):
         service = getattr(self, "_autocal", None)
         if service is None:
             return ""
@@ -2497,7 +2497,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if getattr(panel, "autocal_active", lambda: False)():
             return "An automated calibration operation is in progress."
         with service.ownership_gate():
-            return service.station_admission_reason()
+            return service.station_admission_reason(recovery_owner=recovery_owner)
 
     def _bind_measurement_af_admission(self):
         setter = getattr(type(self._measurement_backend), "set_af_admission", None)
@@ -2635,20 +2635,30 @@ class MainWindow(QtWidgets.QMainWindow):
             raise DeviceOwnershipError('Shutdown cleanup is in progress; wait for active hardware owners to finish.')
         if install_in_progress(self):
             raise DeviceOwnershipError("RAPID is installing an update.")
-        reason = MainWindow._calibration_admission_reason(self)
-        if reason:
-            raise DeviceOwnershipError(reason)
         backend = getattr(self,"_measurement_backend",None)
         from rapidpy_common.hardware_safety import HardwareSafetyError
         try:
             dc_recovery = resource == 'changer' and owner == 'dc_motors_panel' and getattr(getattr(self, '_dc_motor_backend', None), 'can_recover_pending', False) is True
-            vacuum_recovery = resource == 'vacuum' and owner == 'vacuum_panel' and getattr(getattr(self, '_vacuum_backend', None), 'can_recover_pending', False) is True
+            vacuum = getattr(self, '_vacuum_backend', None)
+            vacuum_recovery = resource == 'vacuum' and owner == 'vacuum_panel' and getattr(vacuum, 'can_recover_pending', False) is True
+            mcc_safe_off = (resource == 'vacuum' and owner == 'vacuum_panel'
+                            and getattr(vacuum, 'manual_mcc_release_available', False) is True)
             irm_recovery = resource == 'af_demag' and owner == 'irm_panel'
+            treatment_recovery = owner == 'irm_panel' and resource in {'measurement', 'changer', 'af_demag', 'irm'} and MainWindow._can_recover_manual_treatment(backend)
+            transverse_recovery = False
+            if resource == 'transverse_probe':
+                from .transverse_scan import HELPER, has_pending_transverse_recovery
+                store = getattr(getattr(self, '_dc_motor_backend', None), '_safety_store', None)
+                transverse_recovery = owner == HELPER and store is not None and has_pending_transverse_recovery(store)
             unresolved = any(getattr(backend, name, False) is True for name in ('has_unresolved_hardware_fault', 'has_unresolved_pulse_fault', 'has_unresolved_rotation_fault'))
         except HardwareSafetyError as exc:
             raise DeviceOwnershipError(str(exc)) from exc
+        recovery_owner = dc_recovery or vacuum_recovery or treatment_recovery or transverse_recovery
+        reason = MainWindow._calibration_admission_reason(self, recovery_owner=recovery_owner or mcc_safe_off)
+        if reason:
+            raise DeviceOwnershipError(reason)
         native_reentrant = owner == 'queue_workflow' and self._allows_native_queue_reentrant(resource, owner)
-        if resource in {'measurement', 'changer', 'af_demag', 'vacuum', 'squid', 'susceptibility'} and not (irm_recovery or dc_recovery or vacuum_recovery or native_reentrant) and unresolved:
+        if resource in {'measurement', 'changer', 'af_demag', 'vacuum', 'squid', 'susceptibility'} and not (irm_recovery or recovery_owner or native_reentrant) and unresolved:
             raise DeviceOwnershipError("Hardware safe state is unverified. Recover the unfinished operation with its original panel or helper before using other controls.")
 
     def acquire_devices(self, resources, owner, *, allow_reentrant=True):
@@ -3005,9 +3015,11 @@ class MainWindow(QtWidgets.QMainWindow):
         simulator, so the diagnostics windows stay usable while queue and
         measurement preflight still block.
         """
+        instrument_ports = self.config.instrument_serial_ports()
+        del instrument_ports["vacuum"]
         self._vacuum_backend = build_backend_or_unavailable(
             "Vacuum", build_vacuum_backend, self.config.vacuum, nocomm=nocomm,
-            squid_port=self.config.squid.port,
+            instrument_ports=instrument_ports,
         )
         self._irm_arm_backend = build_backend_or_unavailable(
             "IRM/ARM", build_irm_arm_backend, self.config.irm_arm, nocomm=nocomm
@@ -3198,6 +3210,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 backend=self._dc_motor_backend,
                 port=(self.config.changer.port or "COM3").strip(),
                 baud=int(self.config.changer.baud or 9600),
+                recovery_only=bool(self._calibration_admission_reason()),
             ),
             modal=False,
         )
@@ -3314,17 +3327,26 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         return True
 
+    @staticmethod
+    def _can_recover_manual_treatment(backend):
+        durable_family = getattr(backend, '_durable_fault_family', lambda: '')()
+        if durable_family:
+            return durable_family in {'af', 'arm', 'pulse', 'rrm'}
+        return any(getattr(backend, name, False) is True for name in (
+            'has_unresolved_pulse_fault', 'has_unresolved_rotation_fault'))
+
     def _launch_irm(self) -> None:
         leases = []
         try:
-            for resource in ("measurement", "changer", "af_demag", "irm"):
-                leases.append(self.acquire_device(resource, "irm_panel", allow_reentrant=False))
+            leases.append(self.acquire_devices(("measurement", "changer", "af_demag", "irm"),
+                                               "irm_panel", allow_reentrant=False))
             from .manual_treatment import ManualArmTreatment
             manual_arm = None
             if not self.config.general.nocomm:
                 manual_arm = ManualArmTreatment(self._measurement_backend, Path(self.config.general.data_dir) / "manual_treatments")
             dialog = IrmArmDialog(self, backend=manual_arm or self._irm_arm_backend, manual_arm=manual_arm,
-                                  admit_treatments=self.admit_treatment_plan)
+                                  admit_treatments=self.admit_treatment_plan,
+                                  recovery_only=MainWindow._can_recover_manual_treatment(self._measurement_backend))
             dialog.setWindowIcon(self.windowIcon())
             dialog.exec()
         except (DeviceOwnershipError, RuntimeError) as exc:
@@ -3344,7 +3366,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._run_owned_dialog(
             "vacuum",
             "vacuum_panel",
-            lambda owner: VacuumDialog(owner, backend=self._vacuum_backend),
+            lambda owner: VacuumDialog(owner, backend=self._vacuum_backend,
+                                       recovery_only=bool(self._calibration_admission_reason())),
             modal=False,
         )
 

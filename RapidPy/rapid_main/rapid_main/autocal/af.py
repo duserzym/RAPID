@@ -25,6 +25,14 @@ def digest(value) -> str:
     return sha256(canonical_json(value)).hexdigest()
 
 
+def matches_config_digest(config, expected):
+    payload = asdict(config)
+    if digest(payload) == expected:
+        return True
+    # Older apply intents predate the optional Hirst setting.
+    return payload.pop("hirst_meter_profile") == {} and digest(payload) == expected
+
+
 def finite(value) -> bool:
     return type(value) in (int, float) and math.isfinite(value)
 
@@ -61,12 +69,15 @@ def hardware_config(config, coil, cap):
 
 
 def station_profile(config, request, cap, identity):
-    return {
+    profile = {
         "identity": identity,
         "hardware": hardware_config(config, request.procedure_id.coil, cap),
         "meter_choice": request.meter_choice,
         "serial_port": request.serial_port,
     }
+    if request.meter_choice == MeterChoice.HIRST_SERIAL and config.hirst_meter_profile:
+        profile["hirst_meter_profile"] = config.hirst_meter_profile
+    return profile
 
 
 def _refuse(code, message):
