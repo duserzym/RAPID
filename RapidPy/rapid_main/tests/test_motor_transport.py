@@ -74,7 +74,7 @@ class MotorTransportEvidenceTests(unittest.TestCase):
         client, _serial, events = self._client([b"malformed\r"])
         axis = MotorAxisConfig("ChangerX", 1, 1)
 
-        with self.assertRaisesRegex(HardwareError, "Unable to parse position"):
+        with self.assertRaisesRegex(HardwareError, "not a position ACK"):
             client.read_position(axis)
 
         self.assertEqual([event[0] for event in events], ["TX", "RX", "ERROR"])

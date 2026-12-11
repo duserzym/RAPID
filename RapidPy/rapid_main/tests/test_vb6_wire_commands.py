@@ -112,3 +112,29 @@ class AdwinWireTests(unittest.TestCase):
             call.start(1, 6),
         ])
         self.assertEqual((result.out_count, result.in_count), (15, 20))
+
+
+class PositionReplyGuardTests(unittest.TestCase):
+    """Guards added after the 2026-12-10 audit; stricter than VB6 on purpose."""
+
+    def test_only_an_ack_is_read_as_a_position(self):
+        from rapidpy_common.hardware import HardwareError, MotorSerialClient
+
+        self.assertEqual(MotorSerialClient._parse_position("# 10 000C FFFF FCE1"), -799)
+        for reply in ("! 10 000C 0004", "  10 000C 0004 0001", "000C 0004", ""):
+            with self.assertRaises(HardwareError):
+                MotorSerialClient._parse_position(reply)
+
+    def test_lift_retry_never_leaves_the_commanded_travel(self):
+        from types import SimpleNamespace
+        from rapidpy_common.hardware import HardwareError, MotorSerialClient
+
+        client = MotorSerialClient.__new__(MotorSerialClient)
+        client.config = SimpleNamespace(lift_speed_slow=1, lift_speed_normal=2, lift_speed_fast=3)
+        readings = iter((0, 786436))
+        moves = []
+        client.read_position = lambda axis: next(readings)
+        client.move_motor = lambda axis, target, *a, **k: moves.append(target)
+        with self.assertRaises(HardwareError):
+            client.updown_move(SimpleNamespace(motor_id=16), -97500, 1)
+        self.assertEqual(moves, [-97500])

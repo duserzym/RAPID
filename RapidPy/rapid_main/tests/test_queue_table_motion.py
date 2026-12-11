@@ -45,7 +45,7 @@ class PositionSerial(FakeSerial):
                       for register in self.command.split()[1:]]
             words = ' '.join(f'{value & 0xffffffff:08X}'[:4] + ' ' + f'{value & 0xffffffff:08X}'[4:]
                              for value in values)
-            return f'@16 ACK {words}\r'.encode()
+            return f'# 10 000C {words}\r'.encode()
         if self.command == '20':
             return f'@16 ACK {self.status:04X}\r'.encode()
         return super().read_until(terminator)
