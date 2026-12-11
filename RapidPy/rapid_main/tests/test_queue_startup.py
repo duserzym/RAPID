@@ -3,6 +3,7 @@ import copy
 import unittest
 from unittest.mock import patch
 
+from rapid_main.af_thermal import AfThermalProtection
 from rapid_main.diagnostic_services import VacuumBackendAdapter
 from rapid_main.pulse_circuit import PulseCircuit
 from rapid_main.queue_command_worker import QueueCommandWorker
@@ -49,6 +50,29 @@ class QueueStartupFixture(backend_fixture.QueueBackendCoordinatorFixture):
         self.vacuum._safety_store = self.store
         return daq, writes, reads
 
+    def use_cooler(self, *, enabled=True):
+        config = self.backend._config.af_demag
+        config.cooler_enabled = enabled
+        config.cooler_output = [0, 1, 2]
+        events = []
+        fixture = self
+
+        class Daq:
+            board = 0
+            level = 0
+
+            def digital_output(self, port, bit, high):
+                phase = fixture.store.pending()['cooler']['phase']
+                events.append((phase, port, bit, high))
+                self.level = int(high)
+
+            def digital_input(self, port, bit):
+                return self.level
+
+        daq = Daq()
+        self.backend._af_demag._thermal = AfThermalProtection(config, daq_factory=lambda board: daq)
+        return daq, events
+
     def use_chain_station(self):
         from rapid_main.hardware_contracts import QueueHardwareBackend
         station = self.backend._config.motor_station
@@ -69,7 +93,10 @@ class QueueStartupFixture(backend_fixture.QueueBackendCoordinatorFixture):
     def prepare(self, *, plan=None, **kwargs):
         arguments = dict(run_id='new-run', operator='Operator', empty_rod_confirmed=True)
         arguments.update(kwargs)
-        startup = self.backend.prepare_queue_lifetime(self.vacuum, plan or {'samples': ['S1']}, **arguments)
+        original = plan if plan is not None else {
+            'commands': [{'command_type': 'Meas', 'measurement_labels': ['AF50']}], 'samples': ['S1'],
+        }
+        startup = self.backend.prepare_queue_lifetime(self.vacuum, original, **arguments)
         self.addCleanup(startup.session.release)
         self.session = startup.session
         # Use deterministic clocks for native verification; commands remain real
@@ -194,6 +221,87 @@ class QueueStartupTests(QueueStartupFixture, unittest.TestCase):
         self.assertEqual([entry.get('transport', 'serial') for entry in release['command_evidence']],
                          ['serial', 'mcc', 'serial', 'mcc'])
         self.assertIsNone(startup.session.store.pending())
+
+    def test_dual_vacuum_requires_serial_valve_off_before_pump_enable(self):
+        _, writes, _ = self.use_mcc_vacuum(port='COM11')
+        self.vacuum_serial._responses['10V00'] = 'ERR'
+        self.prepare()
+        worker = self.command(self.backend.start_queue_lifetime)
+        self.assertFalse(worker.ok)
+        self.assertIn('serial valve', worker.error)
+        self.assertEqual(writes, [(1, 6, False)])
+        self.assertNotIn(b'10MFF', self.vacuum_serial.writes)
+        self.assertTrue(self.vacuum.outputs_held)
+        self.assertFalse(self.vacuum.output_state_known)
+        self.assertEqual(self.store.pending()['stage']['status'], 'pending')
+
+    def test_enabled_cooler_stays_on_across_ramp_contexts_until_terminal(self):
+        _, events = self.use_cooler()
+        startup = self.prepare()
+        self.assertEqual(events, [])
+        self.assertEqual(self.store.pending()['cooler']['phase'], 'idle')
+        with self.arm_xy_edges():
+            worker = self.command(self.backend.start_queue_lifetime)
+        self.assertTrue(worker.ok, worker.error)
+        self.assertEqual(self.store.pending()['cooler']['on_readback'], 1)
+        with startup.session.claim():
+            for _ in range(2):
+                startup.cooler.require_on()
+                with startup.cooler.thermal.cooling():
+                    self.assertTrue(startup.cooler.thermal.cooler_active)
+        self.assertEqual(events, [('enable_pending', 1, 2, True)])
+        worker = self.command(self.backend.finish_queue_lifetime)
+        self.assertTrue(worker.ok, worker.error)
+        self.assertEqual(events, [('enable_pending', 1, 2, True), ('off_pending', 1, 2, False)])
+        self.assertEqual(self.store.read()['cooler']['off_readback'], 0)
+        self.assertFalse(startup.cooler.thermal.cooler_run_owned)
+
+    def test_disabled_cooler_does_not_touch_imported_bit(self):
+        _, events = self.use_cooler(enabled=False)
+        self.prepare()
+        with self.arm_xy_edges():
+            worker = self.command(self.backend.start_queue_lifetime)
+        self.assertTrue(worker.ok, worker.error)
+        worker = self.command(self.backend.finish_queue_lifetime)
+        self.assertTrue(worker.ok, worker.error)
+        self.assertEqual(events, [])
+        self.assertNotIn('cooler', self.store.read())
+
+    def test_run_without_af_leaves_enabled_cooler_idle(self):
+        _, events = self.use_cooler()
+        self.prepare(plan={'commands': [{'command_type': 'Meas', 'measurement_labels': ['NRM', 'IRM10']}]})
+        with self.arm_xy_edges():
+            worker = self.command(self.backend.start_queue_lifetime)
+        self.assertTrue(worker.ok, worker.error)
+        worker = self.command(self.backend.finish_queue_lifetime)
+        self.assertTrue(worker.ok, worker.error)
+        self.assertEqual(events, [])
+        self.assertEqual(self.store.read()['cooler']['phase'], 'idle')
+
+    def test_failed_cooler_on_readback_attempts_verified_off(self):
+        daq, events = self.use_cooler()
+        self.prepare()
+        with self.arm_xy_edges(), patch.object(daq, 'digital_input', return_value=0):
+            worker = self.command(self.backend.start_queue_lifetime)
+        self.assertFalse(worker.ok)
+        self.assertIn('unverified', worker.error)
+        self.assertEqual(events, [('enable_pending', 1, 2, True), ('off_pending', 1, 2, False)])
+        self.assertEqual(self.store.pending()['cooler']['off_readback'], 0)
+
+    def test_cancelled_worker_stops_cooler_and_keeps_queue_pending(self):
+        _, events = self.use_cooler()
+        startup = self.prepare()
+        with self.arm_xy_edges():
+            worker = self.command(self.backend.start_queue_lifetime)
+        self.assertTrue(worker.ok, worker.error)
+        worker = QueueCommandWorker(self.backend, lambda: self.fail('cancelled action ran'))
+        worker.stop()
+        worker.run()
+        self.assertIn('cancelled', worker.error)
+        self.assertEqual(events[-1], ('off_pending', 1, 2, False))
+        self.assertEqual(self.store.pending()['cooler']['off_readback'], 0)
+        with startup.session.claim(), self.assertRaisesRegex(HardwareSafetyError, 'must verify ON'):
+            startup.cooler.require_on()
 
     def test_missing_confirmation_or_named_operator_never_begins_or_actuates(self):
         before = self.store.read(), len(self.commands), len(self.vacuum_serial.writes)

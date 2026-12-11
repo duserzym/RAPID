@@ -36,12 +36,15 @@ class QueueRunCooler:
         return list(config.cooler_output)
 
     def __init__(self, backend, session):
+        self.backend = backend
         self.session = session
         state = session.store._queue(session.token)
         self.wiring = state['profile']['resources'].get('af_cooler')
         if self.wiring != self.station_binding(backend):
             raise HardwareSafetyError('Restore the original queue cooler settings.')
         self.thermal = getattr(backend._af_demag, '_thermal', None)
+        self.uses_af = (self.wiring is not None and not session.is_recovery
+                        and self._uses_af(state['plan']['commands']))
 
     def _phase(self):
         self.session.child_store._owned()
@@ -51,7 +54,7 @@ class QueueRunCooler:
         return state.get('cooler', {}).get('phase')
 
     def start(self):
-        if self.wiring is None:
+        if not self.uses_af:
             return
         if self._phase() != 'idle':
             raise HardwareSafetyError('The original run cooler cannot be enabled again.')
@@ -64,9 +67,20 @@ class QueueRunCooler:
             self.stop()
             raise
 
+    @staticmethod
+    def _uses_af(plan):
+        from .hardware_contracts import _parse_demag_label
+        from .rockmag_legacy import ANISOTROPY_AF_FAMILIES
+
+        af_families = {'AF', 'AFZ', 'AFMAX', 'ARM'} | ANISOTROPY_AF_FAMILIES
+        return any(label.strip().upper().startswith('RRM') or _parse_demag_label(label)[0] in af_families
+                   for command in plan.get('commands', ()) if command['command_type'] == 'Meas'
+                   for label in command['measurement_labels'])
+
     def require_on(self):
         if self.wiring is not None and (
-                self._phase() != 'on' or not self.thermal.cooler_active):
+                self._phase() != 'on' or not self.thermal.cooler_active
+                or self.thermal is not getattr(self.backend._af_demag, '_thermal', None)):
             raise HardwareSafetyError('The original AF run cooler must verify ON before treatment.')
 
     def stop(self):

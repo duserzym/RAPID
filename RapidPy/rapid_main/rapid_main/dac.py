@@ -40,7 +40,10 @@ class MccVacuumOutputs:
         board, port, bit = self.bindings[output]
         if board not in self._boards:
             self._boards[board] = self._daq_factory(board)
-        readback = write_verified_bit(self._boards[board], port, bit, enabled)
+        daq = self._boards[board]
+        if daq.board != board:
+            raise RuntimeError(f"MCC vacuum requires the original board {board}.")
+        readback = write_verified_bit(daq, port, bit, enabled)
         return {"transport": "mcc", "output": output, "board": board, "port": port, "bit": bit,
                 "requested": int(enabled), "readback": readback}
 

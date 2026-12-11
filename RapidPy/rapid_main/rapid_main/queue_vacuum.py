@@ -8,7 +8,9 @@ import uuid
 
 from rapidpy_common.hardware_safety import HardwareSafetyError
 from rapidpy_common.queue_safety import QueueWorkflowSession
-from rapidpy_common.vacuum_diagnostic_safety import vacuum_binding, vacuum_output_evidence
+from rapidpy_common.vacuum_diagnostic_safety import (
+    vacuum_binding, vacuum_output_evidence, vacuum_serial_off_acknowledged,
+)
 
 
 class MccQueueVacuumTransport:
@@ -65,7 +67,11 @@ class MccQueueVacuumTransport:
                 getattr(serial, serial_method)(enabled)
             except Exception as exc:
                 errors.append(f'serial {output}: {exc}')
-            self._acknowledgements.extend(serial.acknowledgements)
+            replies = serial.acknowledgements
+            self._acknowledgements.extend(replies)
+            if not errors and not enabled and (len(replies) != 1
+                    or not vacuum_serial_off_acknowledged(output, replies[0])):
+                errors.append(f'serial {output}: OFF was not positively acknowledged.')
         if output in self.mcc_bindings:
             try:
                 self._acknowledgements.append(self._outputs.write(output, enabled))
@@ -205,7 +211,8 @@ class QueueVacuumBinding:
         serial = controller._serial_controller if isinstance(controller, MccQueueVacuumTransport) else None
         if (vacuum_binding(controller) != binding
                 or (isinstance(controller, MccQueueVacuumTransport)
-                    and (bool(binding['port']) != (serial is not None)
+                    and (controller._outputs is not self.adapter._mcc_outputs
+                         or bool(binding['port']) != (serial is not None)
                          or serial is not None and vacuum_binding(serial) != {
                              'port': binding['port'], 'baud': binding['baud']}))):
             raise HardwareSafetyError('The actual vacuum transport differs from the original queue binding.')

@@ -173,6 +173,7 @@ class SusceptibilitySerialClient:
             transport = self._require_connected()
             payload = f"{command}\r\n".encode("ascii")
             try:
+                transport.rts = False
                 for method_name in ("reset_output_buffer", "reset_input_buffer"):
                     method = getattr(transport, method_name, None)
                     if callable(method):
