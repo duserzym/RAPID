@@ -54,5 +54,5 @@ exe = EXE(
     disable_windowed_traceback=False,
     argv_emulation=False,
     uac_admin=True,
-    icon=None,
+    icon=str(REPO_ROOT / "RapidPy" / "gaussmeter_control" / "assets" / "gaussmeter_icon.ico"),
 )

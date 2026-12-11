@@ -44,19 +44,19 @@ class MainWindow(QtWidgets.QMainWindow):
         c.addWidget(subtitle)
 
         buttons = [
-            ("COM Port Mapper", "com_port_mapper/main.py"),
-            ("Gaussmeter Control", "gaussmeter_control/main.py"),
-            ("VRM Logger", "vrm_logger/main.py"),
-            ("AF Tuner", "af_tuner/main.py"),
-            ("AF Clip Test", "af_clip_test/main.py"),
-            ("Changer XY", "changer_xy_control/main.py"),
-            ("Up/Down", "updown_control/main.py"),
-            ("DC Motor Control", "dc_motor_control/main.py"),
+            ("COM Port Mapper", "com_port_mapper", "RapidPyCOMMapper.exe"),
+            ("Gaussmeter Control", "gaussmeter_control", "RapidPy_Gaussmeter.exe"),
+            ("VRM Logger", "vrm_logger", "RapidPyVRM.exe"),
+            ("AF Tuner", "af_tuner", "RapidPyAFTuner.exe"),
+            ("AF Clip Test", "af_clip_test", "RapidPyAFClipTest.exe"),
+            ("Changer XY", "changer_xy_control", "RapidPyChangerXY.exe"),
+            ("Up/Down", "updown_control", "RapidPyUpDown.exe"),
+            ("DC Motor Control", "dc_motor_control", "RapidPyDCMotors.exe"),
         ]
-        for label, relpath in buttons:
+        for label, app, exe in buttons:
             btn = QtWidgets.QPushButton(label)
             btn.setObjectName("accent")
-            btn.clicked.connect(lambda _checked=False, p=relpath: self._launch(p))
+            btn.clicked.connect(lambda _checked=False, app=app, exe=exe: self._launch(app, exe))
             c.addWidget(btn)
 
         self.console = QtWidgets.QPlainTextEdit()
@@ -67,15 +67,23 @@ class MainWindow(QtWidgets.QMainWindow):
         layout.addWidget(card)
         apply_card_shadow(card)
 
-    def _launch(self, relative_path: str) -> None:
-        target = self.root / relative_path
-        if not target.exists():
+    def _launch(self, app: str, exe: str) -> None:
+        if getattr(sys, "frozen", False):
+            shell_dir = Path(sys.executable).parent
+            target = shell_dir.parent / app / exe
+            if not target.is_file():
+                target = shell_dir / exe
+            command = [str(target)]
+        else:
+            target = self.root / app / "main.py"
+            command = [sys.executable, str(target)]
+
+        if not target.is_file():
             self.console.appendPlainText(f"Missing app entrypoint: {target}")
             return
 
-        python = Path(sys.executable)
-        subprocess.Popen([str(python), str(target)], cwd=str(target.parent))
-        self.console.appendPlainText(f"Launched: {relative_path}")
+        subprocess.Popen(command, cwd=str(target.parent))
+        self.console.appendPlainText(f"Launched: {target}")
 
 
 def main() -> int:
