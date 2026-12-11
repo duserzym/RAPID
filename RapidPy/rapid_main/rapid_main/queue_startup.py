@@ -64,7 +64,7 @@ class QueueNativeStartup:
         return instance
 
     @staticmethod
-    def station_bindings(backend, vacuum, *, stop_owner=None, restart_vacuum_token=None):
+    def station_bindings(backend, vacuum, *, stop_owner=None, restart_vacuum_token=None, saved_profile=None):
         """Build and verify idle station bindings without opening transports."""
         from rapidpy_common.motor_routing import RoutedMotorSerialClient
         from .diagnostic_services import VacuumBackendAdapter
@@ -114,10 +114,12 @@ class QueueNativeStartup:
             scientific_ports.add(instruments.port_key(backend._config.susceptibility.port))
         if vacuum_port in motor_ports or scientific_ports.intersection(motor_ports | {vacuum_port}):
             raise HardwareSafetyError('Native motors, vacuum and scientific instruments require distinct serial circuits.')
+        saved_stages = saved_profile['stage_profiles'] if saved_profile is not None else {}
         profile = dict(helper='rapid_main_queue', resources=dict(vacuum=vacuum._binding(), instruments=instruments.profile),
             stage_profiles=dict(motion=table.profile, vacuum=vacuum.queue_station_binding(),
                 field_outputs=fields.profile, acquisition=backend._acquisition_safety_profile(),
-                **{family: backend._safety_profile() for family in ('af', 'arm', 'pulse', 'rrm')}))
+                **{family: backend._safety_profile(saved_profile=saved_stages.get(family))
+                   for family in ('af', 'arm', 'pulse', 'rrm')}))
         return table, fields, instruments, profile
 
     def __init__(self, backend, vacuum, table, fields, session, attestation):

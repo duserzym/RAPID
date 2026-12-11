@@ -197,7 +197,8 @@ class QueueRestartRecovery:
             stage = state['stage']
             stop_owner = (state['token'], stage['token']) if stopping and stage is not None else None
             table, fields, _, profile = QueueNativeStartup.station_bindings(self._backend, self._vacuum,
-                stop_owner=stop_owner, restart_vacuum_token=state['token'] if self.kind == 'shutdown' else None)
+                stop_owner=stop_owner, restart_vacuum_token=state['token'] if self.kind == 'shutdown' else None,
+                saved_profile=state['profile'])
             # Transport ownership IDs belong to their original process. Every
             # actual setting and participating circuit must still match.
             expected = json.loads(_canonical(state['profile']))

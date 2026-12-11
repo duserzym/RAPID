@@ -6,6 +6,7 @@ All physical interfaces are injected; this module never opens hardware.
 """
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import math
@@ -235,7 +236,8 @@ def write_af_treatment_record(path: str | Path, record: AfTreatmentRecord) -> Pa
 
 class AfTreatmentService:
     def __init__(self, adapter, vertical, turning, *, should_cancel: Callable[[], bool] | None = None,
-                 sleep: Callable[[float], None] = time.sleep, clock=None, bias_adapter=None, bias_mT=None):
+                 sleep: Callable[[float], None] = time.sleep, clock=None, bias_adapter=None, bias_mT=None,
+                 cooler_enabled=False):
         self.adapter, self.vertical, self.turning = adapter, vertical, turning
         self.should_cancel = should_cancel or (lambda: False)
         set_halt_check = getattr(adapter, "set_halt_check", None)
@@ -244,6 +246,7 @@ class AfTreatmentService:
         self.sleep = sleep
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.bias_adapter, self.bias_mT = bias_adapter, bias_mT
+        self.cooler_enabled = cooler_enabled
         if bias_adapter is not None:
             bias_adapter.should_cancel = self.should_cancel
             bias_adapter.sleep = self.sleep
@@ -251,6 +254,8 @@ class AfTreatmentService:
     def execute(self, plan: AfTreatmentPlan, *, sample_id: str, run_id: str) -> AfTreatmentRecord:
         phases, safe_errors = [], []
         completed, error, motion_started = 0, "", False
+        cooler = ExitStack()
+        cooler_started = False
         def phase(name, operation, *, motion=False):
             try:
                 result = operation()
@@ -264,12 +269,20 @@ class AfTreatmentService:
         def cancelled():
             if self.should_cancel():
                 raise InterruptedError("AF treatment cancelled.")
+        def cleanup(name, action, *, motion=False):
+            try:
+                phase(name, action, motion=motion)
+            except Exception as exc:
+                safe_errors.append(f"{name}: {exc}")
         try:
             if not sample_id.strip() or not run_id.strip():
                 raise ValueError("AF treatment requires sample and run identities.")
             if not self.adapter.is_connected():
                 raise RuntimeError("AF adapter is disconnected.")
             cancelled()
+            if self.cooler_enabled and any(item.ramp.field_mT > 0 for item in plan.passes):
+                phase("cooler_on", lambda: cooler.enter_context(self.adapter.cooling()))
+                cooler_started = True
             motion_started = True
             if self.bias_adapter is not None:
                 phase("bias_set", lambda: self.bias_adapter.set_bias_mT(self.bias_mT))
@@ -295,18 +308,15 @@ class AfTreatmentService:
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
         finally:
-            if motion_started:
-                # Always attempt both cleanup operations; a relay error must not
-                # conceal a failed home or skip the attempt to clear the coil.
-                bias_cleanup = (("bias_clear", self.bias_adapter.clear_bias, False),) if self.bias_adapter is not None else ()
-                for name, action, motion in (*bias_cleanup,
-                    ("field_reset", self.adapter.reset_field, False),
-                    ("home_after", self.vertical.home_to_top, True),
-                ):
-                    try:
-                        phase(name, action, motion=motion)
-                    except Exception as exc:
-                        safe_errors.append(f"{name}: {exc}")
+            try:
+                if motion_started:
+                    if self.bias_adapter is not None:
+                        cleanup("bias_clear", self.bias_adapter.clear_bias)
+                    cleanup("field_reset", self.adapter.reset_field)
+                    cleanup("home_after", self.vertical.home_to_top, motion=True)
+            finally:
+                if cooler_started:
+                    cleanup("cooler_off", cooler.close)
         record = AfTreatmentRecord("af-" + uuid.uuid4().hex, sample_id, run_id, plan, completed,
                                    tuple(phases), error, tuple(safe_errors),
                                    motion_started and not safe_errors, bool(getattr(self.adapter, "simulated", False)), bias_mT=self.bias_mT)
