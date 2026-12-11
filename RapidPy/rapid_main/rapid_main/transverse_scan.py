@@ -22,6 +22,7 @@ from .transverse import TransverseSample, TransverseScanPlan, best_transverse_sa
 
 
 HELPER = "rapid_main_transverse_probe"
+TRANSVERSE_ACTIONS = frozenset({"transverse_probe_scan", "transverse_probe_apply", "af_field_calibration"})
 ANGLE_TOLERANCE_DEG = .35
 _FIELD_UNIT_TO_MT = {"T": 1000., "mT": 1., "kG": 100., "G": .1}
 
@@ -163,7 +164,8 @@ class NativeTransverseScan:
     def pending_recovery(self):
         pending = self.store.pending()
         return bool(pending and pending["family"] == "station_diagnostic"
-                    and pending["profile"].get("helper") == HELPER)
+                    and pending["profile"].get("helper") == HELPER
+                    and pending["plan"].get("action") in TRANSVERSE_ACTIONS)
 
     def _field_off(self, observations):
         self.af.recover_field()
@@ -231,18 +233,26 @@ class NativeTransverseScan:
     def _readings_path(self, token):
         return self.store.path.parent / "hardware_diagnostics" / f"transverse-{token}.jsonl"
 
-    def _transaction(self, operation, *, run=None, previous_scan=None, recovery=False):
+    def _transaction(self, operation, *, run=None, previous_scan=None, recovery=False,
+                     actions=TRANSVERSE_ACTIONS, before_finish=None, profile_extension=None):
         with self.store.operation_lease():
             profile, ready = self._profile(), None
             if recovery:
-                pending = self.store.pending(profile)
-                if not pending or pending["family"] != "station_diagnostic":
+                pending = self.store.pending()
+                if (not pending or pending["family"] != "station_diagnostic"
+                        or pending["plan"].get("action") not in actions):
                     raise HardwareSafetyError("There is no matching transverse scan to recover.")
                 token, operation = pending["token"], pending["plan"]
+                if profile_extension is not None:
+                    profile.update(profile_extension(operation))
+                self.store.pending(profile)
             else:
                 if previous_scan is not None:
                     self._require_original_scan(previous_scan, profile)
-                token = self.store.begin("station_diagnostic", operation, profile)
+                if profile_extension is not None:
+                    profile.update(profile_extension(operation))
+                token = self.store.begin("station_diagnostic", operation, profile,
+                                         run_id=operation.get("run_id", ""))
             observations, failures = [], []
             error = ""
             opened_here = not self.motors.is_connected()
@@ -287,6 +297,8 @@ class NativeTransverseScan:
                 )
                 try:
                     folder = publish_diagnostic_record(self.store, record, family="station")
+                    if before_finish is not None:
+                        before_finish(record)
                     self.store.finish(token, profile, record)
                 except Exception as exc:
                     raise HardwareSafetyError(f"Transverse scan recovery evidence is unverified. {exc}") from exc
@@ -394,7 +406,7 @@ class NativeTransverseScan:
             points = []
             polarity = None
             monitor_max = getattr(self.config.af_demag, f"{coil}_monitor_max_v")
-            field_max = getattr(self.config.af_demag, f"{coil}_max_mT")
+            field_max = self.config.af_demag.hardware_field_cap(coil)
             for index, drive in enumerate(drives, 1):
                 _check_cancel(cancelled)
                 if self._stationary(observations) != position:

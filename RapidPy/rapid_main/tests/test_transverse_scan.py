@@ -1,14 +1,22 @@
 """Transverse scan sequencing, failure recovery, and operator controls."""
+from contextlib import nullcontext
 from dataclasses import replace
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 import unittest
 from unittest.mock import Mock, patch
 
 from PySide6 import QtCore, QtTest, QtWidgets
 
 from rapid_main.config import AppConfig
+from rapid_main.af_treatment import plan_calibrated_af_ramp
+from rapid_main.autocal import (
+    AfPoint, CalibrationService, Mode, MountConfirmation, RunState, StationSnapshot, Sweep,
+)
+from rapid_main.autocal.simulation import VirtualClock
+from rapid_main.autocal.station import NativeStation
 from rapid_main.diagnostic_services import AfDemagBackendAdapter, DCMotorBackendAdapter
 from rapid_main.dialogs.af_field_calibration import AfFieldCalibrationDialog
 from rapid_main.panels.transverse_scan import TransverseScanDialog
@@ -20,6 +28,7 @@ from rapidpy_common.hardware import HardwareError, MotorControllerConfig, MoveRe
 from rapidpy_common.hardware_safety import HardwareSafetyError, HardwareSafetyStore
 
 from test_af_treatment import configured_af
+from test_autocal_af import curve_request
 
 
 class NativeTransverseScanTests(unittest.TestCase):
@@ -87,6 +96,74 @@ class NativeTransverseScanTests(unittest.TestCase):
         self.station = NativeTransverseScan(self.config, self.motors, self.af,
                                             meter_factory=lambda **_: self.meter, wait=lambda *_: None)
         self.options = dict(cancelled=lambda: self.cancel, progress=lambda _: None)
+
+    def test_autocal_mode_two_capture_and_separate_recovery_route(self):
+        native = NativeStation(self.station, calibrated_capture_qualified=True)
+        controller = self.af._controller
+        expected = AdwinRampResult(100, 100, 20, 35, 1.25, 1.25, .1, .001, 10.)
+        ramp = plan_calibrated_af_ramp("Verify AF curve", 125, "axial", self.config.af_demag)
+        point = AfPoint(1, Sweep.VERIFY, ramp.ramp_peak_v, 125, ramp.monitor_peak_v, ramp)
+        operation = {"action": "autocal_af_verify", "coil": "AXIAL", "field_limit_mT": 200,
+                     "run_id": "fixture-run", "plan_sha256": "fixture-hash"}
+
+        def fake_ramp(request, *, capture_monitor_peak, should_cancel):
+            self.assertEqual(request.ramp_mode, 2)
+            self.assertTrue(capture_monitor_peak)
+            self.assertFalse(should_cancel())
+            self.af_failure = True
+            return expected
+
+        controller.run_ramp.side_effect = fake_ramp
+        previous_halt = lambda: True
+        self.af.set_halt_check(previous_halt)
+
+        def acquire(session):
+            self.assertEqual(session.stationary_pose(), (self.height, 0))
+            self.assertIs(session.ramp(point, cancelled=lambda: False), expected)
+            self.assertIs(self.af._halt_check, previous_halt)
+
+        with self.assertRaises(HardwareSafetyError):
+            native.run(operation, acquire, before_finish=lambda _: None)
+        self.assertFalse(self.station.pending_recovery())
+        self.assertEqual(native.pending()["plan"]["action"], "autocal_af_verify")
+        with self.assertRaises(HardwareSafetyError):
+            self.station.recover(**self.options)
+        self.af_failure = False
+        self.config.af_demag.axial_hardware_field_cap_mT = 190
+        self.events.clear()
+        self.motors._client.read_registers.reset_mock()
+        verified = Mock()
+        with self.assertRaisesRegex(HardwareSafetyError, "Restore the hardware field cap"):
+            native.recover(before_finish=verified)
+        self.assertEqual(self.events, [("field_off", self.actual)])
+        self.motors._client.read_registers.assert_called()
+        verified.assert_not_called()
+        self.assertIsNotNone(native.pending())
+        self.config.af_demag.axial_hardware_field_cap_mT = 200
+        native.recover(before_finish=lambda record: self.assertTrue(record.safe_state_confirmed))
+        self.assertIsNone(native.pending())
+        self.assertEqual(controller.run_ramp.call_count, 1)
+
+    def test_autocal_measurement_error_is_recorded_with_successful_native_cleanup(self):
+        native = NativeStation(self.station)
+        meter = Mock()
+        meter.connect.side_effect = RuntimeError("fixture meter connection failure")
+        service = CalibrationService(
+            lambda: StationSnapshot(self.config, Mode.LIVE, self.config.general.operator),
+            station_factory=lambda _: native, meter_factory=lambda *_: meter,
+            lease=lambda *_: nullcontext(), pending=native.pending, clock=VirtualClock(),
+            config_path=self.store.path.with_name("config.json"),
+        )
+        plan = service.preview(curve_request())
+        mount = MountConfirmation(service.mount_challenge(plan), plan.operator, plan.plan_sha256,
+                                  "", "fixture", True, True, True)
+        report = service.run(plan, mount, cancel=Event(), emit=lambda _: None)
+        self.assertEqual(report.state, RunState.FAILED, report.error)
+        self.assertTrue(report.safe_state_confirmed)
+        self.assertEqual(report.error, "fixture meter connection failure")
+        self.assertIsNone(native.pending())
+        self.assertIn(report.error, self.store.read()["record"]["error"])
+        self.af._controller.run_ramp.assert_not_called()
 
     def test_field_calibration_uses_both_coils_without_rotating_the_probe(self):
         for coil in ("axial", "transverse"):

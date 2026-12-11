@@ -49,14 +49,18 @@ try:
         AdwinBoardConfig,
         AdwinCoilLimits,
         AdwinError,
+        AdwinRampObserver,
         AdwinRampRequest,
+        AdwinRampResult,
     )
 except Exception:  # pragma: no cover - optional ADwin transport dependency
     AdwinAFController = None
     AdwinBoardConfig = None
     AdwinCoilLimits = None
     AdwinError = RuntimeError
+    AdwinRampObserver = None
     AdwinRampRequest = None
+    AdwinRampResult = None
 
 try:
     from updown_control.app import (
@@ -926,6 +930,7 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         *,
         controller: object | None = None,
         thermal=None,
+        ramp_observer: AdwinRampObserver | None = None,
     ) -> None:
         super().__init__(simulated=False)
         self._cfg = cfg or AfDemagConfig()
@@ -937,6 +942,7 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         self._status = "AF ADwin backend not connected"
         self._ramp_xml = []
         self._halt_check = None
+        self._ramp_observer = ramp_observer
         from .af_thermal import AfThermalProtection
         self._thermal = thermal if thermal is not None else AfThermalProtection(
             self._cfg, notify=self._communication_logger.info)
@@ -982,15 +988,21 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         return self.apply_calibrated_af(command.calibrated_ramp)
 
     def apply_calibrated_af(self, ramp) -> str:
+        self.apply_calibrated_af_result(ramp)
+        return self._status
+
+    def apply_calibrated_af_result(self, ramp, *, capture_monitor_peak: bool = False) -> AdwinRampResult:
         if self._controller is None or AdwinRampRequest is None:
             raise HardwareError("AF ADwin backend is not connected.")
         from .af_treatment import plan_calibrated_af_ramp
         verified = plan_calibrated_af_ramp(ramp.label, ramp.field_mT, ramp.coil, self._cfg)
         if verified != ramp:
             raise HardwareError("AF calibration changed after treatment planning; rebuild the plan.")
-        return self._apply_verified_ramp(ramp, cancelled=self._halt_check)
+        return self._apply_verified_ramp(
+            ramp, cancelled=self._halt_check, capture_monitor_peak=capture_monitor_peak,
+        )
 
-    def _apply_verified_ramp(self, ramp, *, cancelled):
+    def _apply_verified_ramp(self, ramp, *, cancelled, capture_monitor_peak: bool = False) -> AdwinRampResult:
         request = AdwinRampRequest(
             slope_up=ramp.slope_up_vps,
             slope_down=ramp.slope_down_vps,
@@ -1008,8 +1020,11 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         self._communication_logger.sent(payload, detail=f"AF treatment {ramp.label}; coil={ramp.coil}; calibration={ramp.calibration_source}")
         try:
             options = {"should_cancel": cancelled} if cancelled is not None else {}
-            self._last_result = self._run_protected_ramp(request, field=f"{ramp.field_mT:g} mT", **options)
-            result_payload = _adwin_ramp_result_payload(self._last_result)
+            if capture_monitor_peak:
+                options["capture_monitor_peak"] = True
+            result = self._run_protected_ramp(request, field=f"{ramp.field_mT:g} mT", **options)
+            self._last_result = result
+            result_payload = _adwin_ramp_result_payload(result)
         except Exception as exc:
             self._status = f"AF treatment failed: {exc}"
             self._communication_logger.error(
@@ -1024,7 +1039,7 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
             f"AF completed: {ramp.field_mT:.3g} mT on {ramp.coil}, "
             f"{ramp.frequency_hz:.3g} Hz."
         )
-        return self._status
+        return result
 
     def set_halt_check(self, check) -> None:
         self._halt_check = check
@@ -1044,6 +1059,8 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         cancelled = options.get("should_cancel")
         if cancelled is not None and cancelled():
             raise InterruptedError("AF ramp cancelled before cooling.")
+        if self._ramp_observer is not None:
+            options["observer"] = self._ramp_observer
         with self.cooling():
             self._thermal.wait_before_ramp(cancelled)
             result = self._controller.run_ramp(request, **options)
@@ -1060,12 +1077,16 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
     def ramp_xml_entries(self):
         return tuple(self._ramp_xml)
 
-    def run_field_calibration_point(self, coil, drive_v, *, cancelled):
+    def run_field_calibration_point(
+        self, coil, drive_v, *, cancelled, expected_request: AdwinRampRequest | None = None,
+    ) -> AdwinRampResult:
         if self._controller is None:
             raise HardwareError("AF ADwin backend is not connected.")
         from .af_treatment import plan_af_calibration_ramp
 
         request = plan_af_calibration_ramp(coil, drive_v, self._cfg)
+        if expected_request is not None and request != expected_request:
+            raise HardwareError("AF settings changed after fixed-drive planning; rebuild the plan.")
         self._communication_logger.sent(_adwin_ramp_request_payload(request), detail=f"AF calibration · {coil}")
         try:
             result = self._run_protected_ramp(request, should_cancel=cancelled, capture_monitor_peak=True)
@@ -2587,8 +2608,10 @@ class VacuumBackendAdapter(_BaseBackend, VacuumBackend):
             raise HardwareSafetyError('Use Release / all vacuum outputs OFF for manual MCC vacuum control.')
         pending = self._safety_store.pending()
         if pending is not None:
-            expected = {'helper': 'rapid_main_vacuum', 'resources': {'vacuum': self._binding()}}
-            if pending['family'] != 'station_diagnostic' or pending['profile'] != expected:
+            profile = pending['profile']
+            helper = 'rapid_main_vacuum'
+            if (pending['family'] != 'station_diagnostic' or profile.get('helper') != helper
+                    or profile != {'helper': helper, 'resources': {'vacuum': self._binding()}}):
                 raise HardwareSafetyError('Recover the unfinished operation in its original panel with its original wiring.')
         return pending
 
