@@ -552,7 +552,7 @@
         placeholderIcon: "⚡",
         facts: [
           ["Module", "RapidPy/adwin_comms"],
-          ["Backend", "ADwin Gold II"],
+          ["Backend", "ADwin (station: ADwin-light-16)"],
           ["Purpose", "Bench comms and waveform testing"]
         ],
         description: [
@@ -563,12 +563,15 @@
         launch: "conda activate paleomag\npython RapidPy/adwin_comms/main.py",
         notes: [
           "Best used while validating board state and cable routing before higher-level AF workflows.",
+          "DAC → ADC self-loopback on the ADwin-light-16: unplug the station cable from the 37-pin D-sub, then jumper pin 1 (DAC1) to pin 5 (ADC01+) and pin 20 (AGND DAC) to pin 23 (ADC01−). Never connect pins 18, 19 or 36 (supply outputs). Keep DAC 1 and ADC 1, then run the self-test and the sine loopback. Hover Run Self-Test in the app for the diagram. <a href=\"../images/adwin-light16-loopback-wiring.png\"><img src=\"../images/adwin-light16-loopback-wiring.png\" alt=\"ADwin-light-16 37-pin D-sub loopback jumpers: pin 1 to pin 5, pin 20 to pin 23\" style=\"display:block;max-width:100%;margin-top:8px;border-radius:8px\" /></a>",
           "The user manual covers waveforms, plots, and export behavior."
         ],
         links: [
           ["App source folder", "RapidPy/adwin_comms", "https://github.com/duserzym/RAPID/tree/main/RapidPy/adwin_comms"],
           ["Dependencies", "RapidPy/adwin_comms/requirements.txt", "https://github.com/duserzym/RAPID/blob/main/RapidPy/adwin_comms/requirements.txt"],
           ["User manual", "docs/adwin-comms-user-manual.md", "https://github.com/duserzym/RAPID/blob/main/docs/adwin-comms-user-manual.md"],
+          ["Loopback wiring (section 9.0)", "docs/adwin-comms-user-manual.md", "https://github.com/duserzym/RAPID/blob/main/docs/adwin-comms-user-manual.md#90-dac--adc-loopback-wiring-adwin-light-16"],
+          ["ADwin manuals and pinouts", "docs/vendor/adwin", "https://github.com/duserzym/RAPID/tree/main/docs/vendor/adwin"],
           ["Firing history and fault isolation", "docs/design/af-firing-history.md", "https://github.com/duserzym/RAPID/blob/main/docs/design/af-firing-history.md"]
         ]
       },
