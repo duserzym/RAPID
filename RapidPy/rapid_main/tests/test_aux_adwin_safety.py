@@ -252,7 +252,7 @@ class AuxiliaryUiTests(DiagnosticFixture, unittest.TestCase):
 
     def test_manual_outputs_lock_station_settings_and_reset_releases(self):
         window = self.make_comms()
-        window._spin_dac_v.setValue(2)
+        window._spin_dac_v.setValue(0.5)
         window._write_dac()
         self.wait_for_comms(lambda: window._output_worker is None)
         self.assertTrue(window._outputs_owned())

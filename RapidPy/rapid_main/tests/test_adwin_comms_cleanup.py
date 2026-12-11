@@ -70,7 +70,7 @@ class AdwinCommsCleanupTests(DiagnosticFixture, unittest.TestCase):
         self.assertIn("Board ready · Outputs verified off", window._lbl_boot_status.text())
         self.assertTrue(window._btn_board_retry.isHidden())
 
-    def write_dac(self, window, volts=2, channel=1):
+    def write_dac(self, window, volts=0.5, channel=1):
         window._spin_dac_direct.setValue(channel)
         window._spin_dac_v.setValue(volts)
         window._write_dac()
@@ -232,7 +232,7 @@ class AdwinCommsCleanupTests(DiagnosticFixture, unittest.TestCase):
     def test_manual_commands_share_ownership_until_all_outputs_are_off(self):
         window = self.make_window(startup=False)
         self.write_dac(window)
-        self.write_dac(window, 3, channel=2)
+        self.write_dac(window, 0.75, channel=2)
         first_token = self.store.pending()["token"]
         self.ctrl.get_digout.side_effect = [1, 3, 2, 0]
         for bit, checked, word in ((0, True, 1), (1, True, 3), (0, False, 2), (1, False, 0)):
@@ -269,7 +269,7 @@ class AdwinCommsCleanupTests(DiagnosticFixture, unittest.TestCase):
             proceed.wait(3)
 
         self.ctrl.set_dac.side_effect = write
-        window._spin_dac_v.setValue(2)
+        window._spin_dac_v.setValue(0.5)
         window._write_dac()
         try:
             self.wait_for(entered.is_set)
