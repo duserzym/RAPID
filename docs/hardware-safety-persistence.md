@@ -40,15 +40,15 @@ before the operation is verified. Recovery never reapplies AF, ARM bias or spin.
 Controller status and output acknowledgements are hardware evidence; physical
 field-zero and scientific acceptance still require station validation.
 
-The journal is now shared with AF Tuner; see [AF diagnostic safety](af-diagnostic-safety.md).
-Remaining full-system work includes extending ownership/persistence to the other
-hardware helper processes and embedded direct diagnostics, non-treatment motion/acquisition interruption,
-calibration acceptance tooling, probe workflows, rebuilding the portable pilot
-from current source, and physical/scientific acceptance. A missing first-run
-latch is not evidence that an externally operated instrument is physically safe.
-Corrupt state is never automatically deleted or silently replaced by recovery.
+### Shared startup and closeout
 
-Validation: 724 isolated main-app tests pass (92.420 seconds), including 28
-safety-store, restart, treatment-ordering, ownership and recovery regressions.
-Six-panel/six-helper source UI smoke passes. These checks use injected physical
-interfaces and do not actuate the installed station.
+The shared lifecycle checks the journal at startup and makes one recovery attempt for an unfinished record the app owns, within that app's supported recovery paths. **Recover now** retries with the original hardware and settings. An output command can release an earlier hold and verify its cleanup before going ahead. Closing stops workers and checks the app's outstanding outputs. If the check fails, **Retry** repeats closeout, **Cancel** leaves the window open, and **Close anyway (outputs NOT verified)** leaves any unresolved record pending. Have the station operator verify the outputs before reusing the instrument.
+
+New standalone diagnostic plans use the `owner_app` key in the plan (`plan.owner_app`) and can specify a `recovery_panel`. The banner names the app or panel that owns the unfinished record. Older records are routed using recognizable family, helper and action fields. For an ambiguous legacy relay test, check whether AF Tuner or AF Clip Test started it. RAPID owns queue stages, including motion and acquisition, and routes them to **Recover Interrupted Queue**. RAPID only attempts automatic startup verification for Clean Coils and DC Motors with the matching backend connected in Hardware mode. Queue and treatment recovery use their operator controls. [Owner routing](../RapidPy/rapidpy_common/startup_closeout.py#L50), [RAPID recovery controls](../RapidPy/rapid_main/rapid_main/safety_recovery.py#L8).
+
+A missing first-run record leaves the physical state of an externally operated instrument unknown. An unreadable safety file stays in place and blocks guarded work. See [AF diagnostic safety](af-diagnostic-safety.md) and the [startup and closeout audit](design/app-startup-closeout-audit.md#implementation-status-2026-12-11) for app-specific scope. Full-system calibration, probe workflows and physical and scientific acceptance remain open.
+
+Earlier treatment-journal validation recorded 724 passing isolated main-app
+tests, including 28 safety-store, restart, treatment-ordering, ownership and
+recovery regressions. Source UI smoke checks passed for six panels and six
+helpers. These checks used injected interfaces.

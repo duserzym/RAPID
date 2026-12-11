@@ -11,7 +11,7 @@ This manual covers the complete workflow for installing the FW Bell USB gaussmet
 3. [Installation — From the Setup Installer](#3-installation--from-the-setup-installer)
 4. [Installation — Manual / Developer Path](#4-installation--manual--developer-path)
 5. [FW Bell Driver Installer](#5-fw-bell-driver-installer)
-6. [Launching the App](#6-launching-the-app)
+6. [Launching the App](#6-launching-the-app) · [Startup and closing](#startup-and-closing)
 7. [Application Overview](#7-application-overview)
 8. [Left Panel — Connection & Controls](#8-left-panel--connection--controls)
 9. [Right Panel — Live Reading & Sampling Session](#9-right-panel--live-reading--sampling-session)
@@ -173,6 +173,12 @@ Writing to `Program Files` requires elevation. The installer requests a UAC prom
 - **From source:** `conda activate paleomag && python RapidPy\gaussmeter_control\main.py`
 
 The app does not require the gaussmeter to be plugged in before launch.
+
+### Startup and closing
+
+Use the startup connection status to check meter and driver availability. Gaussmeter Control keeps no unfinished-operation record and has no **Recover now** step.
+
+Closing stops live polling and sampling, then releases the meter connection. If release fails, **Retry** tries the disconnect again and **Cancel** keeps the window open. If you select **Close anyway (outputs NOT verified)**, have the station operator confirm that the meter connection has been released before opening it in another app.
 
 ---
 

@@ -8,7 +8,7 @@ This manual covers the complete workflow for operating the **RapidPy VRM Decay L
 
 1. [What Is VRM Logging](#1-what-is-vrm-logging)
 2. [System Requirements](#2-system-requirements)
-3. [Launching the App](#3-launching-the-app)
+3. [Launching the App](#3-launching-the-app) · [Startup and closing](#startup-and-closing)
 4. [Application Overview](#4-application-overview)
 5. [Left Panel — Controls](#5-left-panel--controls)
    - [Serial Port](#serial-port)
@@ -75,7 +75,13 @@ python main.py
 **From a built executable (if available):**  
 Double-click `RapidPy_VRM_Logger.exe` in the application folder.
 
-The app opens with the last-used settings restored. The INI calibration is auto-applied on first launch if `VB6\Paleomag_v3.INI` is found in the repository tree.
+The app opens with the last-used settings restored. The INI calibration is auto-applied on first launch if `VB6\Paleomag_v3.INI` is available. The Windows build keeps a copy of bundled calibration files under `%LOCALAPPDATA%\RAPID\vrm\calibration`.
+
+### Startup and closing
+
+The logger keeps no unfinished-operation record and has no **Recover now** step. When you close it, it stops a baseline read or acquisition and waits for that work to finish before releasing the SQUID serial port. It finalizes the session files during shutdown.
+
+If the port fails to close, **Retry** tries again and **Cancel** keeps the window open. If you choose **Close anyway (outputs NOT verified)**, have the station operator confirm that the SQUID port is available before connecting from another app.
 
 ---
 
