@@ -36,7 +36,7 @@ from rapidpy_common.glass import (  # noqa: E402
     set_status_chip,
     style_glass_plot,
 )
-from rapidpy_common.dense_plot import DensePlot, waveform_curve  # noqa: E402
+from rapidpy_common.dense_plot import DensePlot, WAVEFORM_HINT, waveform_curve  # noqa: E402
 from rapidpy_common.ui import (  # noqa: E402
     apply_window_bounds_guard,
     load_app_icon,
@@ -1443,6 +1443,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.wave_plot.setAccessibleName("Highest-voltage waveform preview plot: DAC and ADC voltage vs time")
         self.wave_plot.setMinimumHeight(120)
         wave_wrap.addWidget(self.wave_plot)
+        wave_hint = QtWidgets.QLabel(WAVEFORM_HINT)
+        wave_hint.setObjectName("hintText")
+        wave_wrap.addWidget(wave_hint)
 
         self.plot_splitter.addWidget(clip_container)
         self.plot_splitter.addWidget(wave_container)
@@ -1490,9 +1493,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.wave_dac_curve = waveform_curve(self.wave_plot, name="DAC", pen=pg.mkPen(GLASS.maroon))
         self.wave_adc_curve = waveform_curve(self.wave_plot, name="ADC", pen=pg.mkPen(GLASS.teal))
         self._dense_wave = DensePlot(self.wave_plot)
-        self._dense_wave.loaded.connect(lambda: self._dense_wave.fit(padding=0.02))
+        self._dense_wave.loaded.connect(self._dense_wave.fit)
         self._dense_wave.failed.connect(lambda message: self._append(f"[ERROR] Waveform plot: {message}"))
-        self.wave_plot.scene().sigMouseClicked.connect(self._on_wave_mouse_clicked)
 
         self.save_plot_btn.clicked.connect(self._save_plot_image)
         self.save_csv_btn.clicked.connect(self._save_plot_csv)
@@ -1996,10 +1998,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self._dense_wave.load_capture(capture.time_s, (
             (self.wave_dac_curve, capture.dac_v), (self.wave_adc_curve, capture.adc_v),
         ), time_scale=1000)
-
-    def _on_wave_mouse_clicked(self, event) -> None:
-        if event.double() and self._dense_wave.view.sceneBoundingRect().contains(event.scenePos()):
-            self._dense_wave.fit(padding=0.02)
 
     def _save_active_limits(self) -> None:
         coil = self._active_coil_name()

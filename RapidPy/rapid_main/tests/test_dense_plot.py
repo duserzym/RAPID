@@ -30,6 +30,191 @@ class DensePlotTests(unittest.TestCase):
         widget.deleteLater()
         QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
 
+    def waveform(self):
+        plot = pg.PlotWidget()
+        self.addCleanup(self.dispose, plot)
+        plot.resize(640, 320)
+        plot.setLabel("bottom", "Time", units="s")
+        plot.setLabel("left", "Voltage", units="V")
+        renderer = DensePlot(plot)
+        times = np.linspace(0, 10, 10_001)
+        data = DenseSeries(times, np.sin(times * 40) * (1 + times / 10))
+        renderer.set_series([(waveform_curve(plot), data)])
+        plot.show()
+        renderer.fit()
+        self.app.processEvents()
+        return plot, renderer, data
+
+    def point(self, plot, axis=None, x=0.5, y=0.5):
+        item = plot.getViewBox() if axis is None else plot.getAxis(axis)
+        rect = item.sceneBoundingRect()
+        return plot.mapFromScene(rect.left() + x * rect.width(), rect.top() + y * rect.height())
+
+    def wheel(self, plot, pos, delta=120, modifiers=QtCore.Qt.KeyboardModifier.NoModifier):
+        viewport = plot.viewport()
+        event = QtGui.QWheelEvent(
+            QtCore.QPointF(pos), QtCore.QPointF(viewport.mapToGlobal(pos)),
+            QtCore.QPoint(), QtCore.QPoint(0, delta), QtCore.Qt.MouseButton.NoButton,
+            modifiers, QtCore.Qt.ScrollPhase.NoScrollPhase, False,
+        )
+        QtWidgets.QApplication.sendEvent(viewport, event)
+
+    def drag(self, plot, start, end, button=QtCore.Qt.MouseButton.LeftButton,
+             modifiers=QtCore.Qt.KeyboardModifier.NoModifier):
+        viewport = plot.viewport()
+        QtTest.QTest.mousePress(viewport, button, modifiers, pos=start)
+        QtTest.QTest.mouseMove(viewport, end)
+        QtTest.QTest.mouseRelease(viewport, button, modifiers, pos=end)
+
+    def test_wheel_axes_anchor_and_manual_y_without_resampling(self):
+        plot, renderer, data = self.waveform()
+        view = renderer.view
+        initial_x, initial_y = view.viewRange()
+        ctrl = QtCore.Qt.KeyboardModifier.ControlModifier
+        bottom = self.point(plot, "bottom", x=0.3, y=0.9)
+        anchor = view.mapSceneToView(plot.mapToScene(bottom))
+        self.wheel(plot, bottom, modifiers=ctrl)
+        x, y = view.viewRange()
+        np.testing.assert_allclose(x, anchor.x() + (np.array(initial_x) - anchor.x()) / 1.2)
+        self.assertEqual(y, initial_y)
+        self.app.processEvents()
+        x, y = view.viewRange()
+
+        with patch.object(data, "visible", wraps=data.visible) as visible:
+            left = self.point(plot, "left", x=0.1, y=0.4)
+            anchor = view.mapSceneToView(plot.mapToScene(left))
+            self.wheel(plot, left)
+            self.app.processEvents()
+            self.assertFalse(renderer.auto_y)
+            self.assertEqual(view.viewRange()[0], x)
+            np.testing.assert_allclose(view.viewRange()[1], anchor.y() + (np.array(y) - anchor.y()) / 1.2)
+            visible.assert_not_called()
+
+            renderer.fit()
+            self.app.processEvents()
+            x, y = view.viewRange()
+            visible.reset_mock()
+            center = self.point(plot, x=0.55, y=0.3)
+            anchor = view.mapSceneToView(plot.mapToScene(center))
+            self.wheel(plot, center, modifiers=ctrl)
+            self.app.processEvents()
+            self.assertFalse(renderer.auto_y)
+            self.assertEqual(view.viewRange()[0], x)
+            np.testing.assert_allclose(view.viewRange()[1], anchor.y() + (np.array(y) - anchor.y()) / 1.2)
+            visible.assert_not_called()
+        manual_y = view.viewRange()[1]
+        self.wheel(plot, self.point(plot))
+        self.app.processEvents()
+        self.assertEqual(view.viewRange()[1], manual_y)
+
+    def test_axis_plot_and_keyboard_pan(self):
+        plot, renderer, _ = self.waveform()
+        view = renderer.view
+        keys = QtCore.Qt.Key
+        self.wheel(plot, self.point(plot))
+        self.app.processEvents()
+        x, y = view.viewRange()
+        move = QtCore.QPoint(25, 15)
+        plot_start = self.point(plot)
+        self.drag(plot, plot_start, plot_start + move, QtCore.Qt.MouseButton.MiddleButton)
+        self.app.processEvents()
+        self.assertTrue(renderer.auto_y)
+        self.assertLess(view.viewRange()[0][0], x[0])
+        x, y = view.viewRange()
+
+        left = self.point(plot, "left", x=0.1)
+        self.drag(plot, left, left + move)
+        self.assertFalse(renderer.auto_y)
+        self.assertEqual(view.viewRange()[0], x)
+        self.assertGreater(view.viewRange()[1][0], y[0])
+        x, y = view.viewRange()
+
+        bottom = self.point(plot, "bottom", y=0.8)
+        self.drag(plot, bottom, bottom - move)
+        self.assertGreater(view.viewRange()[0][0], x[0])
+        self.assertEqual(view.viewRange()[1], y)
+        x, y = view.viewRange()
+
+        plot_start = self.point(plot)
+        self.drag(plot, plot_start, plot_start + move)
+        self.assertLess(view.viewRange()[0][0], x[0])
+        self.assertGreater(view.viewRange()[1][0], y[0])
+        x, y = view.viewRange()
+
+        self.assertTrue(plot.hasFocus())
+        QtTest.QTest.keyClick(plot, keys.Key_Right)
+        np.testing.assert_allclose(view.viewRange()[0], np.array(x) + 0.1 * (x[1] - x[0]))
+        QtTest.QTest.keyClick(plot, keys.Key_Left)
+        np.testing.assert_allclose(view.viewRange()[0], x)
+        QtTest.QTest.keyClick(plot, keys.Key_Up)
+        np.testing.assert_allclose(view.viewRange()[1], np.array(y) + 0.1 * (y[1] - y[0]))
+        QtTest.QTest.keyClick(plot, keys.Key_Down)
+        np.testing.assert_allclose(view.viewRange()[1], y)
+        QtTest.QTest.keyClick(plot, keys.Key_Plus)
+        self.assertLess(np.ptp(view.viewRange()[0]), np.ptp(x))
+        QtTest.QTest.keyClick(plot, keys.Key_Minus)
+        np.testing.assert_allclose(view.viewRange()[0], x)
+        QtTest.QTest.keyClick(plot, keys.Key_F)
+        np.testing.assert_allclose(view.viewRange()[0], renderer.x_bounds())
+        self.assertTrue(renderer.auto_y)
+
+    def test_box_zoom_tiny_cancel_and_reset(self):
+        plot, renderer, _ = self.waveform()
+        view = renderer.view
+        viewport = plot.viewport()
+        right = QtCore.Qt.MouseButton.RightButton
+        left = QtCore.Qt.MouseButton.LeftButton
+        shift = QtCore.Qt.KeyboardModifier.ShiftModifier
+        no_modifiers = QtCore.Qt.KeyboardModifier.NoModifier
+        self.assertFalse(view.menuEnabled())
+        self.assertFalse(plot.getPlotItem().menuEnabled())
+        full = view.viewRange()
+        start = self.point(plot, x=0.25, y=0.2)
+        end = self.point(plot, x=0.78, y=0.7)
+        self.drag(plot, start, start + QtCore.QPoint(3, 20), right)
+        self.assertEqual(view.viewRange(), full)
+        self.assertTrue(renderer.auto_y)
+
+        QtTest.QTest.mousePress(viewport, right, pos=start)
+        QtTest.QTest.mouseMove(viewport, end)
+        self.assertTrue(view.rbScaleBox.isVisible())
+        QtTest.QTest.keyClick(plot, QtCore.Qt.Key.Key_Escape)
+        self.assertFalse(view.rbScaleBox.isVisible())
+        QtTest.QTest.mouseRelease(viewport, right, pos=end)
+        self.assertEqual(view.viewRange(), full)
+
+        for button, modifiers in ((right, no_modifiers), (left, shift)):
+            with self.subTest(button=button):
+                start = self.point(plot, x=0.75, y=0.68)
+                end = self.point(plot, x=0.23, y=0.21)
+                a, b = (view.mapSceneToView(plot.mapToScene(p)) for p in (start, end))
+                self.drag(plot, start, end, button, modifiers)
+                self.app.processEvents()
+                np.testing.assert_allclose(view.viewRange(), [[b.x(), a.x()], [a.y(), b.y()]])
+                self.assertFalse(renderer.auto_y)
+                self.assertFalse(view.rbScaleBox.isVisible())
+                if button == right:
+                    QtTest.QTest.mouseDClick(viewport, left, pos=self.point(plot))
+                else:
+                    QtTest.QTest.keyClick(plot, QtCore.Qt.Key.Key_Home)
+                np.testing.assert_allclose(view.viewRange(), full)
+                self.assertTrue(renderer.auto_y)
+
+    def test_zoom_limits(self):
+        plot, renderer, _ = self.waveform()
+        view = renderer.view
+        self.wheel(plot, self.point(plot), delta=-3600)
+        self.assertAlmostEqual(np.ptp(view.viewRange()[0]), 10.5)
+        self.wheel(plot, self.point(plot), delta=9600)
+        self.assertAlmostEqual(np.ptp(view.viewRange()[0]), 0.004)
+        ctrl = QtCore.Qt.KeyboardModifier.ControlModifier
+        self.wheel(plot, self.point(plot), delta=9600, modifiers=ctrl)
+        self.assertAlmostEqual(np.ptp(view.viewRange()[1]), 0.001)
+        limited = view.viewRange()
+        self.wheel(plot, self.point(plot, x=0.2, y=0.2))
+        self.wheel(plot, self.point(plot, x=0.2, y=0.2), modifiers=ctrl)
+        np.testing.assert_allclose(view.viewRange(), limited, rtol=0, atol=1e-12)
+
     def test_peak_envelope_and_partial_blocks(self):
         times = np.arange(100_003, dtype=float)
         values = np.sin(times * 0.33)
@@ -97,7 +282,6 @@ class DensePlotTests(unittest.TestCase):
                 self.assertIs(window._capture, capture)
                 self.assertEqual(window._dense_plot.x_bounds(), (times[0], times[-1]))
                 view = window._dense_plot.view
-                self.assertEqual(view.state["mouseEnabled"], [True, False])
                 window._overview_region.setRegion((0.3, 0.7))
                 self.app.processEvents()
                 np.testing.assert_allclose(view.viewRange()[0], (0.3, 0.7))
@@ -112,27 +296,16 @@ class DensePlotTests(unittest.TestCase):
                 np.testing.assert_allclose(window._overview_region.getRegion(), (times[0], times[-1]))
 
                 plot = window._plot
-                viewport = plot.viewport()
-                rect = view.sceneBoundingRect()
-                start = plot.mapFromScene(rect.center() - QtCore.QPointF(rect.width() / 4, 0))
-                end = plot.mapFromScene(rect.center() + QtCore.QPointF(rect.width() / 4, 0))
-                button = QtCore.Qt.MouseButton.RightButton
-                QtTest.QTest.mousePress(viewport, button, pos=start)
-                QtTest.QTest.mouseMove(viewport, start + QtCore.QPoint(12, 0))
-                QtTest.QTest.mouseMove(viewport, end)
-                QtTest.QTest.mouseRelease(viewport, button, pos=end)
-                self.app.processEvents()
+                self.drag(plot, self.point(plot, x=0.25, y=0.25), self.point(plot, x=0.75, y=0.75),
+                          QtCore.Qt.MouseButton.RightButton)
                 np.testing.assert_allclose(view.viewRange()[0], (0.55, 1.65), atol=0.02)
-
-                local = plot.mapFromScene(rect.center())
-                wheel = QtGui.QWheelEvent(
-                    QtCore.QPointF(local), QtCore.QPointF(viewport.mapToGlobal(local)),
-                    QtCore.QPoint(), QtCore.QPoint(0, 120), QtCore.Qt.MouseButton.NoButton,
-                    QtCore.Qt.KeyboardModifier.NoModifier, QtCore.Qt.ScrollPhase.NoScrollPhase, False,
-                )
-                QtWidgets.QApplication.sendEvent(viewport, wheel)
-                lo, hi = view.viewRange()[0]
-                self.assertLess(hi - lo, 1.08)
+                self.assertFalse(window._dense_plot.auto_y)
+                self.wheel(plot, self.point(plot))
+                np.testing.assert_allclose(window._overview_region.getRegion(), view.viewRange()[0])
+                window._btn_fit_plot.click()
+                self.assertTrue(window._dense_plot.auto_y)
+                self.wheel(plot, self.point(plot), delta=-120)
+                np.testing.assert_allclose(window._overview_region.getRegion(), view.viewRange()[0])
 
                 window._clear_plot()
                 self.assertIsNone(window._capture)

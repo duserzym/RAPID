@@ -404,10 +404,12 @@ Status line examples:
 
 Maroon shows the DAC drive and teal shows the ADC monitor. The voltage range follows the samples visible on the time axis. At wide zoom, the plot preserves the minimum and maximum of each displayed sample block.
 
-- Scroll to zoom in time, left-drag to pan, and right-drag to select a time span.
+- Scroll over the plot or time axis to zoom in time around the cursor. Hold **Ctrl** while scrolling over the plot, or scroll over the voltage axis, to zoom in voltage.
+- Left- or middle-drag to pan. Drag an axis to pan only that axis. Right-drag or **Shift**+left-drag to box-zoom both axes. Voltage zoom, voltage pan, and box zoom hold the voltage range until you reset.
+- With the plot focused, use **+**/**−** to zoom time, the left/right arrows to pan time, the up/down arrows to pan voltage, and **Esc** to cancel a box.
 - Drag the highlighted overview region or its handles to change the time span. Click the overview to center the current span.
 - Hover over the main waveform to read the nearest sample's time in milliseconds and both voltages.
-- Click **Fit** or double-click the main plot to show the full capture. Click **5 Periods** to zoom around the last hovered sample or the drive peak.
+- Click **Fit**, double-click the main plot, or press **Home** or **F** to show the full capture and restore automatic voltage scaling. Click **5 Periods** to zoom around the last hovered sample or the drive peak.
 - Click **Clear Plot** to clear the capture and reset the axes.
 - Click **Save Plot** for an image of the current view or **Save CSV** for all captured `time_s`, `dac_v`, and `adc_v` samples.
 

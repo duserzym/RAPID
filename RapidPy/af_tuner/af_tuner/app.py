@@ -34,7 +34,7 @@ from rapidpy_common.glass import (  # noqa: E402
     apply_glassmorphism_theme,
     style_glass_plot,
 )
-from rapidpy_common.dense_plot import DensePlot, waveform_curve  # noqa: E402
+from rapidpy_common.dense_plot import DensePlot, WAVEFORM_HINT, waveform_curve  # noqa: E402
 from rapidpy_common.ui import (  # noqa: E402
     apply_window_bounds_guard,
     load_app_icon,
@@ -1537,7 +1537,7 @@ class MainWindow(QtWidgets.QMainWindow):
         title = QtWidgets.QLabel("Live Waveforms & Auto-Tune Sweep")
         title.setObjectName("cardTitle")
         help_lbl = QtWidgets.QLabel(
-            "Left-drag zooms · Right-drag pans · Double-click resets the chart under the cursor"
+            "Sweep chart: Left-drag zooms · Right-drag pans · Double-click resets"
         )
         help_lbl.setObjectName("hintText")
         help_lbl.setWordWrap(True)
@@ -1578,6 +1578,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sweep_plot.setMinimumHeight(180)
 
         wave_box = self._wrap_plot_surface("Board-Timed Firing Capture — DAC Output vs. ADC Monitor", self.wave_plot)
+        wave_hint = QtWidgets.QLabel(WAVEFORM_HINT)
+        wave_hint.setObjectName("hintText")
+        wave_box.layout().addWidget(wave_hint)
         sweep_box = self._wrap_plot_surface("Auto-Tune Frequency Sweep Response", self.sweep_plot)
         self.plot_splitter.addWidget(wave_box)
         self.plot_splitter.addWidget(sweep_box)
@@ -1590,7 +1593,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.wave_plot.addLegend(offset=(12, 10), brush=legend_brush, pen=legend_pen)
         self.wave_dac_curve = waveform_curve(self.wave_plot, name="DAC out", pen=pg.mkPen("#0f766e"))
         self.wave_adc_curve = waveform_curve(self.wave_plot, name="ADC in", pen=pg.mkPen("#b45309"))
-        self._dense_wave = DensePlot(self.wave_plot)
+        self._dense_wave = DensePlot(self.wave_plot, reset=self._reset_wave_plot_view)
         self._dense_wave.loaded.connect(self._reset_wave_plot_view)
         self._dense_wave.failed.connect(lambda message: self._append(f"[ERROR] Waveform plot: {message}"))
 
@@ -1613,7 +1616,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sweep_ramp_curve.setClipToView(True)
         self.sweep_ramp_curve.setDownsampling(auto=True, method="peak")
 
-        self.wave_plot.scene().sigMouseClicked.connect(lambda event: self._on_plot_mouse_clicked(self.wave_plot, event))
         self.sweep_plot.scene().sigMouseClicked.connect(lambda event: self._on_plot_mouse_clicked(self.sweep_plot, event))
 
         self.save_plot_btn.clicked.connect(self._save_plot_image)
@@ -2392,6 +2394,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._reset_sweep_plot_view()
 
     def _reset_wave_plot_view(self) -> None:
+        if self._dense_wave.series:
+            self._dense_wave.fit()
+            return
         duration_ms = max(float(self.clip_duration_ms.value()), 50.0)
         amplitude = max(self.clip_amp.value(), self.new_monitor.value(), self.new_ramp.value(), 0.5)
         y_pad = max(0.25, amplitude * 1.25)
@@ -2409,9 +2414,6 @@ class MainWindow(QtWidgets.QMainWindow):
         if not event.double():
             return
         if plot.getViewBox().sceneBoundingRect().contains(event.scenePos()):
-            if plot is self.wave_plot and self._dense_wave.series:
-                self._dense_wave.fit(padding=0.02)
-                return
             plot.enableAutoRange(axis=pg.ViewBox.XYAxes, enable=True)
             plot.getViewBox().autoRange()
             plot.enableAutoRange(axis=pg.ViewBox.XYAxes, enable=False)

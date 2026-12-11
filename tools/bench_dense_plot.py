@@ -24,7 +24,7 @@ sys.path[:0] = [str(ROOT / "RapidPy" / "adwin_comms"), str(ROOT / "RapidPy")]
 
 import hardware_guard
 import numpy as np
-from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
 if TYPE_CHECKING:
     from rapidpy_common.adwin_af import AdwinDenseCaptureResult
@@ -74,32 +74,27 @@ def render_capture(application, window, seconds, output):
     print(f"Saved {filename}", flush=True)
 
 
-def benchmark(application, window) -> np.ndarray:
-    view = window._dense_plot.view
+def wheel(plot, pos, delta, modifiers):
+    viewport = plot.viewport()
+    event = QtGui.QWheelEvent(
+        QtCore.QPointF(pos), QtCore.QPointF(viewport.mapToGlobal(pos)),
+        QtCore.QPoint(), QtCore.QPoint(0, delta), QtCore.Qt.MouseButton.NoButton,
+        modifiers, QtCore.Qt.ScrollPhase.NoScrollPhase, False,
+    )
+    QtWidgets.QApplication.sendEvent(viewport, event)
+
+
+def benchmark(application, window) -> dict[str, list[float]]:
+    renderer = window._dense_plot
+    view = renderer.view
     plot = window._plot
-    full_start, full_end = window._dense_plot.x_bounds()
+    viewport = plot.viewport()
+    full_start, full_end = renderer.x_bounds()
     full_span = full_end - full_start
-    frames = []
-    # Sweep from the whole capture down to two sample intervals and back.
-    widths = np.geomspace(full_span, 2 * window._capture.timestep_s, 100)
-    for step, span in enumerate(np.r_[widths, widths[::-1]]):
-        left = full_start + (full_span - span) * (0.15 + 0.7 * (step % 17) / 16)
-        start = time.perf_counter_ns()
-        if step % 4 == 0:
-            window._overview_region.setRegion((left, left + span))
-        else:
-            view.setXRange(left, left + span, padding=0)
-            if step % 4 == 1:
-                view.translateBy(x=span * 0.08)
-            if step % 4 == 2:
-                local = plot.mapFromScene(view.sceneBoundingRect().center())
-                wheel = QtGui.QWheelEvent(
-                    QtCore.QPointF(local), QtCore.QPointF(plot.viewport().mapToGlobal(local)),
-                    QtCore.QPoint(), QtCore.QPoint(0, 120 if step % 8 == 2 else -120),
-                    QtCore.Qt.MouseButton.NoButton, QtCore.Qt.KeyboardModifier.NoModifier,
-                    QtCore.Qt.ScrollPhase.NoScrollPhase, False,
-                )
-                QtWidgets.QApplication.sendEvent(plot.viewport(), wheel)
+    frames = {name: [] for name in ("overview", "pan", "x wheel", "y wheel", "box drag", "box release")}
+    left_button, right_button = QtCore.Qt.MouseButton.LeftButton, QtCore.Qt.MouseButton.RightButton
+
+    def record(name, start, step):
         rect = view.sceneBoundingRect()
         hover = QtCore.QPointF(rect.left() + rect.width() * (0.2 + 0.6 * (step % 11) / 10),
                                rect.center().y())
@@ -107,8 +102,53 @@ def benchmark(application, window) -> np.ndarray:
         # Time the readout on every frame without inserting the proxy's idle wait.
         window._mouse_proxy.flush()
         paint_frame(application)
-        frames.append((time.perf_counter_ns() - start) / 1e6)
-    return np.asarray(frames)
+        frames[name].append((time.perf_counter_ns() - start) / 1e6)
+
+    # Sweep from the full capture to four sample intervals and back. Exercise
+    # time navigation both with automatic voltage scaling and with manual y.
+    widths = np.geomspace(full_span, 4 * window._capture.timestep_s, 100)
+    for step, span in enumerate(np.r_[widths, widths[::-1]]):
+        left = full_start + (full_span - span) * (0.15 + 0.7 * (step % 17) / 16)
+        action = step % 5
+        renderer.auto_y = step % 10 < 5
+        if action == 0:
+            start = time.perf_counter_ns()
+            window._overview_region.setRegion((left, left + span))
+            record("overview", start, step)
+            continue
+
+        # Set up the time window before timing the input. In particular the
+        # voltage wheel must render an unchanged set of waveform vertices.
+        view.setXRange(left, left + span, padding=0)
+        paint_frame(application)
+        rect = view.sceneBoundingRect()
+        center = plot.mapFromScene(rect.center())
+        if action == 1:
+            target = center + QtCore.QPoint(round(rect.width() * 0.08), 14)
+            start = time.perf_counter_ns()
+            QtTest.QTest.mousePress(viewport, left_button, pos=center)
+            QtTest.QTest.mouseMove(viewport, target)
+            QtTest.QTest.mouseRelease(viewport, left_button, pos=target)
+            record("pan", start, step)
+        elif action in (2, 3):
+            modifiers = (QtCore.Qt.KeyboardModifier.NoModifier if action == 2
+                         else QtCore.Qt.KeyboardModifier.ControlModifier)
+            delta = 120 if step % 10 < 5 else -120
+            start = time.perf_counter_ns()
+            wheel(plot, center, delta, modifiers)
+            record("x wheel" if action == 2 else "y wheel", start, step)
+        else:
+            view.setYRange(-2.6, 2.6, padding=0)
+            paint_frame(application)
+            size = QtCore.QPoint(round(rect.width() / 4), round(rect.height() / 4))
+            start = time.perf_counter_ns()
+            QtTest.QTest.mousePress(viewport, right_button, pos=center - size)
+            QtTest.QTest.mouseMove(viewport, center + size)
+            record("box drag", start, step)
+            start = time.perf_counter_ns()
+            QtTest.QTest.mouseRelease(viewport, right_button, pos=center + size)
+            record("box release", start, step)
+    return frames
 
 
 def load_offscreen_fonts(application):
@@ -143,10 +183,16 @@ def main() -> int:
         application.processEvents()
         render_capture(application, window, 2, args.output)
         render_capture(application, window, 60, args.output)
-        frames = benchmark(application, window)
+        timings = benchmark(application, window)
+        frames = np.concatenate(list(timings.values()))
         p50, p95 = np.percentile(frames, [50, 95])
         print(f"{len(frames)} frames at {window.width()}x{window.height()}: "
               f"p50 {p50:.2f} ms, p95 {p95:.2f} ms, max {frames.max():.2f} ms", flush=True)
+        worst_p95 = p95
+        for name, samples in timings.items():
+            p50, p95 = np.percentile(samples, [50, 95])
+            worst_p95 = max(worst_p95, p95)
+            print(f"{name}: p50 {p50:.2f} ms, p95 {p95:.2f} ms", flush=True)
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="Failed to disconnect", category=RuntimeWarning)
             window.close()
@@ -154,7 +200,7 @@ def main() -> int:
             QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
     if guard.attempts:
         print(f"Hardware guard blocked {len(guard.attempts)} attempts.", file=sys.stderr)
-    return int(p95 >= 33 or bool(guard.attempts))
+    return int(worst_p95 >= 33 or bool(guard.attempts))
 
 
 if __name__ == "__main__":

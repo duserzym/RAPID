@@ -558,7 +558,7 @@
         description: [
           "Intended as a pre-flight hardware validation app before running AF demagnetisation routines.",
           "Supports high-density captures and exportable plots for troubleshooting DAC/ADC timing and digital lines.",
-          "The source update adds time-only scroll zoom and pan, right-drag selection, a full-capture overview, and a cursor readout of the nearest DAC and ADC sample. Use Fit to restore the whole capture or 5 Periods to check the waveform in detail. The display was tested offscreen with synthetic captures.",
+          "The waveform controls in the source tree support cursor-centered time and voltage zoom, axis-specific pan and zoom, two-axis box zoom, and keyboard navigation. Use Fit, Home, or double-click to restore the full capture and automatic voltage scaling. The capture overview, 5 Periods, and sample readout work with the updated controls. Verified offscreen with synthetic captures.",
           "Firing history tags coils-off sine captures as ADwin loopback for comparison with amplifier and coil readback. The history integration has been tested with fakes."
         ],
         launch: "conda activate paleomag\npython RapidPy/adwin_comms/main.py",
@@ -681,8 +681,8 @@
         description: [
           "Tracks the VB6 AF tuner workflow while modernising communications, visualization, and operator guidance.",
           "Currently focused on hardware parity, coil routing clarity, and safer tuning feedback.",
-          "The source update uses peak-preserving rendering for board-timed firing captures, History waveforms, and the AF Clip Test waveform preview. The waveform renderer was tested offscreen.",
-          "The firing history backend captures monitor ADC and commanded DAC waveforms after RAPID treatments and auto-tune points. For a coil and frequency without an accepted drive calibration, acknowledge the commissioning warning to fire within the configured ADwin DAC limits and record readback. Ratio drift warns after the ramp. Calibrated operation can abort on a readback mismatch. Commissioning and the guard have been tested with fakes. Bench qualification and the tuner History view are pending."
+          "The source tree uses the shared peak-preserving waveform controls for board-timed firing captures, History waveforms, and the AF Clip Test preview. Scroll to zoom time, hold Ctrl while scrolling to zoom the vertical axis, and right-drag to box-zoom both axes. Home or double-click restores the full waveform. The shared controls were tested offscreen with synthetic captures.",
+          "The firing history backend captures monitor ADC and commanded DAC waveforms after RAPID treatments and auto-tune points. For a coil and frequency without an accepted drive calibration, acknowledge the commissioning warning to fire within the configured ADwin DAC limits and record readback. Ratio drift warns after the ramp. Calibrated operation can abort on a readback mismatch. Commissioning and the guard have been tested with fakes. Bench qualification is pending."
         ],
         launch: "conda activate paleomag\npython RapidPy/af_tuner/main.py",
         notes: [
@@ -693,6 +693,7 @@
         ],
         links: [
           ["App source folder", "RapidPy/af_tuner", "https://github.com/duserzym/RAPID/tree/main/RapidPy/af_tuner"],
+          ["Shared waveform controls", "RapidPy/rapidpy_common/dense_plot.py", "https://github.com/duserzym/RAPID/blob/main/RapidPy/rapidpy_common/dense_plot.py"],
           ["Firing history design and reader", "docs/design/af-firing-history.md", "https://github.com/duserzym/RAPID/blob/main/docs/design/af-firing-history.md"],
           ["README", "RapidPy/af_tuner/README.md", "https://github.com/duserzym/RAPID/blob/main/RapidPy/af_tuner/README.md"]
         ]

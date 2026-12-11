@@ -33,7 +33,7 @@ def _bootstrap_common_imports() -> None:
 
 _bootstrap_common_imports()
 from rapidpy_common.af_history import AfHistory, FiringTrace  # noqa: E402
-from rapidpy_common.dense_plot import DensePlot, DenseSeries, nearest_sample, waveform_curve  # noqa: E402
+from rapidpy_common.dense_plot import DensePlot, DenseSeries, WAVEFORM_HINT, nearest_sample, waveform_curve  # noqa: E402
 
 
 # UMN shared warm-glass palette tokens (aligned with rapid_main/glass_theme.py & restyled AF Tuner)
@@ -1307,7 +1307,7 @@ class AfHistoryView(QtWidgets.QWidget):
         pf_layout.setContentsMargins(4, 4, 4, 4)
 
         self.wave_plot = self._create_plot_widget("Time", "Field", "ms", "mT")
-        self._dense_wave = DensePlot(self.wave_plot)
+        self._dense_wave = DensePlot(self.wave_plot, reset=self._reset_wave_zoom)
         self.wave_plot.setMinimumHeight(240)
         plot_item = self.wave_plot.getPlotItem()
         plot_item.showAxis("right")
@@ -1325,6 +1325,7 @@ class AfHistoryView(QtWidgets.QWidget):
         right_axis.linkToView(self._drive_vb)
         self._drive_vb.setXLink(plot_item.vb)
         plot_item.vb.sigResized.connect(self._sync_drive_viewbox)
+        plot_item.vb.sigYRangeChanged.connect(self._sync_drive_voltage_range)
 
         self._wave_legend = self.wave_plot.addLegend(
             offset=(8, 4), colCount=3, horSpacing=16, verSpacing=1, labelTextSize="8pt"
@@ -1344,9 +1345,10 @@ class AfHistoryView(QtWidgets.QWidget):
             self.wave_plot.scene().sigMouseMoved, rateLimit=60,
             delay=1 / 60, slot=self._on_wave_mouse_moved, threadSafe=False,
         )
-        self.wave_plot.scene().sigMouseClicked.connect(self._on_wave_mouse_clicked)
-
         pf_layout.addWidget(self.wave_plot)
+        wave_hint = QtWidgets.QLabel(WAVEFORM_HINT)
+        wave_hint.setObjectName("hintText")
+        pf_layout.addWidget(wave_hint)
         layout.addWidget(plot_frame, stretch=1)
         return card
 
@@ -1470,6 +1472,12 @@ class AfHistoryView(QtWidgets.QWidget):
         vb = self.wave_plot.getPlotItem().vb
         self._drive_vb.setGeometry(vb.sceneBoundingRect())
         self._drive_vb.linkedViewChanged(vb, self._drive_vb.XAxis)
+
+    def _sync_drive_voltage_range(self, _view, limits) -> None:
+        max_abs_y, max_drive_v, _ = self._last_wave_bounds
+        if max_abs_y > 0 and max_drive_v > 0:
+            scale = max_drive_v / max_abs_y
+            self._drive_vb.setYRange(limits[0] * scale, limits[1] * scale, padding=0)
 
     # ------------------------------------------------------------------
     # Background worker coordination
@@ -2133,7 +2141,7 @@ class AfHistoryView(QtWidgets.QWidget):
 
     def _reset_wave_zoom(self) -> None:
         if self._dense_wave.series:
-            self._dense_wave.fit(padding=0.06)
+            self._dense_wave.fit()
         else:
             self.wave_plot.autoRange(padding=0.06)
         max_abs_y, max_drive_v, overlay_count = self._last_wave_bounds
@@ -2171,10 +2179,6 @@ class AfHistoryView(QtWidgets.QWidget):
         text = "  ·  ".join(parts)
         self.crosshair_readout.setText(text)
         return text
-
-    def _on_wave_mouse_clicked(self, event: Any) -> None:
-        if event.double():
-            self._reset_wave_zoom()
 
     # ------------------------------------------------------------------
     # Second Plot: Transfer Ratio & Peak Tracking over Time per Coil
