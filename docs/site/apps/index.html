@@ -603,24 +603,25 @@
       },
       "susceptibility-meter": {
         title: "Bartington Susceptibility Meter",
-        status: "Bench · hardware verification pending",
+        status: "Bench · software verified, station meter reply pending",
         statusClass: "wip",
         summary: "Commission an MS2 meter with an MS2B sensor over RS-232. Take zero, sample, and drift-corrected readings, plot them live, and record them to CSV.",
         icon: "https://raw.githubusercontent.com/duserzym/RAPID/main/RapidPy/susceptibility_meter/assets/susceptibility_meter.png",
         facts: [
           ["Module", "RapidPy/susceptibility_meter"],
           ["Hardware", "Powered Bartington MS2, MS2B sensor, and RS-232 cable"],
-          ["Station default", "COM7 · 1200,N,8,2"]
+          ["Berkeley bench setup", "P4 · COM6 · 1200,N,8,2 (rear selector B)"]
         ],
         description: [
           "Inspect the raw serial command and reply bytes, and view calibrated moment susceptibility in SI and CGS. CSV logging supports single readings and continuous or timed runs.",
-          "Open Diagnostics to listen for a front-panel reading and watch modem inputs, confirm a pins 2–3 loopback to identify the selected COM port, or send one M/Z probe and inspect the timestamped bytes. Each action runs on the selected port."
+          "Select the Windows COM port and click Test MS2 to request one reading per documented serial mode until the meter replies. The app saves the mode that gets a reply.",
+          "Open Diagnostics to listen for a front-panel reading and watch modem inputs, check the selected port with a confirmed pins 2–3 loopback, or send a single measure or zero command and inspect the timestamped bytes."
         ],
         launch: "python RapidPy/susceptibility_meter/main.py",
         notes: [
           "Build and install with RapidPy/susceptibility_meter/build_windows.bat, then open RapidPy Susceptibility Meter from the RapidPy Start menu folder.",
           "Match the app's meter units and range to the physical switches. Use the station's VB6 INI to import serial and calibration settings if needed.",
-          "For Diagnostics, confirm the meter's rear selector and use the appropriate Bartington RS-232 lead. Serial diagnostics have been tested with fakes and software loopback. Physical commissioning is pending."
+          "Use the Bartington RS-232 lead and check the meter's rear selector. Fake serial and software loopback checks passed. The station's P4-to-COM6 mapping was checked at the cable, and the station meter's first serial reply and calibration acceptance are pending."
         ],
         links: [
           ["App source folder", "RapidPy/susceptibility_meter", "https://github.com/duserzym/RAPID/tree/main/RapidPy/susceptibility_meter"],
@@ -646,11 +647,11 @@
         ],
         description: [
           "Enumerates visible COM ports, probes supported RAPID device protocols, and records machine-specific assignments.",
-          "Useful before changing hardware, adapters, or workstation setup."
+          "For a powered Bartington MS2 over RS-232, select its port and use Test MS2 on selected port to request a reading and confirm the serial settings. The MS2 test is a bench diagnostic."
         ],
         launch: "conda activate paleomag\npython RapidPy/com_port_mapper/main.py",
         notes: [
-          "Machine-role hints mirror the legacy VB6 defaults where possible.",
+          "Open RapidPy COM Port Mapper from the RapidPy Start menu folder. The MS2 test requires the meter's Measure/Zero toggle to be centered.",
           "No separate manual exists yet; the README is the current operating guide."
         ],
         links: [

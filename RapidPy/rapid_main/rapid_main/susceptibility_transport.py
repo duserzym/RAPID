@@ -14,22 +14,12 @@ import threading
 import time
 from typing import Callable
 
-import serial
-
 from rapid_main.communication_log import CommunicationEvent, CommunicationLogger
+from rapidpy_common.bartington import MS2_COMMAND_END, ms2_command, prepare_ms2_serial
 
 
 class SusceptibilityTransportError(RuntimeError):
     """Raised when bridge configuration, transport, or response data is invalid."""
-
-
-def prepare_susceptibility_serial(port: str, *, dtr: bool, rts: bool, **settings) -> serial.Serial:
-    """Configure modem outputs before opening the serial handle."""
-    transport = serial.Serial(port=None, **settings)
-    transport.dtr = dtr
-    transport.rts = rts
-    transport.port = port
-    return transport
 
 
 @dataclass(frozen=True)
@@ -43,10 +33,13 @@ class SusceptibilityTransportConfig:
     response_timeout_s: float = 35.0
     scale_factor: float = 1.0
     vb6_timing: bool = False
+    command_terminator: bytes = b"\r\n"
 
     def validate(self) -> None:
         if not str(self.port).strip():
             raise SusceptibilityTransportError("Susceptibility bridge serial port is not configured.")
+        if self.command_terminator not in {MS2_COMMAND_END, b"\r\n"}:
+            raise SusceptibilityTransportError("Susceptibility command terminator must be CR or CRLF.")
         if int(self.baud) <= 0:
             raise SusceptibilityTransportError("Susceptibility bridge baud rate must be positive.")
         if str(self.parity).upper() not in {"N", "E", "O", "M", "S"}:
@@ -148,7 +141,7 @@ class SusceptibilitySerialClient:
             )
 
     def _open_serial(self, *, port: str, **settings: object) -> object:
-        transport = prepare_susceptibility_serial(port, dtr=True, rts=False, **settings)
+        transport = prepare_ms2_serial(port, dtr=True, rts=False, **settings)
         self._serial = transport
         transport.open()
         return transport
@@ -242,7 +235,7 @@ class SusceptibilitySerialClient:
     ) -> str:
         with self._lock:
             transport = self._require_connected()
-            payload = f"{command}\r\n".encode("ascii")
+            payload = ms2_command(command, self.config.command_terminator)
             try:
                 transport.rts = False
                 for method_name in ("reset_output_buffer", "reset_input_buffer"):

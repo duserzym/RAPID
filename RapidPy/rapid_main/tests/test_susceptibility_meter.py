@@ -16,6 +16,7 @@ from PySide6 import QtCore, QtTest, QtWidgets
 import serial
 
 from rapid_main.susceptibility_transport import SusceptibilitySerialClient, SusceptibilityTransportError
+from rapidpy_common.bartington import MS2ProbeResult, probe_ms2
 from susceptibility_meter.app import MeterWindow
 from susceptibility_meter.diagnostics import LOOPBACK_PAYLOAD, MeterDiagnostics
 from susceptibility_meter.meter import (
@@ -86,7 +87,7 @@ class TestMeterTransport(unittest.TestCase):
         config = MeterSettings(framing=framing, scale_factor=scale_factor).transport_config()
         client = SusceptibilitySerialClient(config, clock=clock, sleep=clock.sleep, raw_trace=trace)
         factory = Mock(side_effect=lambda **settings: FakeSerial(responses, **settings))
-        with patch("rapid_main.susceptibility_transport.serial.Serial", factory):
+        with patch("rapidpy_common.bartington.serial.Serial", factory):
             factory.assert_not_called()
             client.connect()
         return client, client._serial, clock, trace
@@ -97,18 +98,18 @@ class TestMeterTransport(unittest.TestCase):
             port=None, baudrate=1200, parity="N", bytesize=8, stopbits=2,
             timeout=0, write_timeout=0.1, xonxoff=False, rtscts=False, dsrdtr=False,
         ))
-        self.assertEqual(serial.calls, [("open", "COM7", False, True)])
+        self.assertEqual(serial.calls, [("open", "COM6", False, True)])
         serial.rts = True
         self.assertEqual(client.measure_with_reply(), (-12.5, "-0125\r"))
         self.assertAlmostEqual(client.measurement_lag_s, 0.6)
         self.assertEqual(clock.sleeps, [0.1] * 6 + [0.5] + [0.1] * 6)
-        exchange = [("purge TX", False), "purge RX", b"M\r\n"] + [("read", 1)] * 6
+        exchange = [("purge TX", False), "purge RX", b"M\r"] + [("read", 1)] * 6
         self.assertEqual(serial.calls[1:], exchange * 2)
         self.assertAlmostEqual(client.measure(), 0.2)
         self.assertEqual(serial.calls[1:], exchange * 3)
         self.assertEqual([event.args for event in trace.call_args_list], [
-            ("TX", b"M\r\n"), ("RX", b"+0001\r"), ("TX", b"M\r\n"),
-            ("RX", b"-0125\r"), ("TX", b"M\r\n"), ("RX", b"+0002\r"),
+            ("TX", b"M\r"), ("RX", b"+0001\r"), ("TX", b"M\r"),
+            ("RX", b"-0125\r"), ("TX", b"M\r"), ("RX", b"+0002\r"),
         ])
 
     def test_edited_framing_and_explicit_calibration(self):
@@ -118,14 +119,14 @@ class TestMeterTransport(unittest.TestCase):
         self.assertAlmostEqual(client.calibrate_lag(), 0.6)
         self.assertEqual(client.measure(), 12.0)
         self.assertNotIn(0.5, clock.sleeps)
-        self.assertEqual(serial.calls.count(b"M\r\n"), 2)
+        self.assertEqual(serial.calls.count(b"M\r"), 2)
 
     def test_silent_zero_waits_and_sends_only_z(self):
         client, serial, clock, trace = self.make_client([b"", b"OK\r"])
         self.assertEqual(client.zero(settle_timeout_s=2.0), "")
         self.assertGreaterEqual(clock.seconds, 2.0)
-        self.assertEqual(serial.calls[1:4], [("purge TX", False), "purge RX", b"Z\r\n"])
-        trace.assert_called_once_with("TX", b"Z\r\n")
+        self.assertEqual(serial.calls[1:4], [("purge TX", False), "purge RX", b"Z\r"])
+        trace.assert_called_once_with("TX", b"Z\r")
         self.assertEqual(client.zero(settle_timeout_s=2.0), "OK\r")
 
     def test_invalid_readings_fail_without_a_second_command(self):
@@ -143,7 +144,7 @@ class TestMeterTransport(unittest.TestCase):
                 with self.assertRaisesRegex(SusceptibilityTransportError, error):
                     client.measure()
                 self.assertIsNone(client.measurement_lag_s)
-                self.assertEqual(serial.calls.count(b"M\r\n"), 1)
+                self.assertEqual(serial.calls.count(b"M\r"), 1)
                 if raw:
                     trace.assert_called_with("RX", raw)
                 if not raw.endswith(b"\r"):
@@ -153,6 +154,29 @@ class TestMeterTransport(unittest.TestCase):
         client, _, _, _ = self.make_client([b"garbage\r"])
         with self.assertRaisesRegex(SusceptibilityTransportError, "Unexpected susceptibility zero reply"):
             client.zero(settle_timeout_s=2.0)
+
+    def test_probe_requires_a_signed_reading_and_returns_matching_framing(self):
+        trace = Mock()
+        line = Mock()
+        modes = []
+        opened = []
+
+        def write(payload):
+            modes.append((line.baudrate, line.bytesize))
+            return len(payload)
+
+        line.open.side_effect = lambda: opened.append((line.port, line.dtr, line.rts))
+        line.write.side_effect = write
+        line.read_until.side_effect = [b"M\r", b"1234\r", b"-0192\r"]
+        with patch("rapidpy_common.bartington.serial.Serial", return_value=line) as factory:
+            result = probe_ms2("COM7", preferred="9600,N,8,2", raw_trace=trace)
+        self.assertEqual(result, MS2ProbeResult("1200,N,7,2", b"-0192\r"))
+        self.assertIsNone(factory.call_args.kwargs["port"])
+        self.assertEqual(opened, [("COM7", True, False)])
+        self.assertEqual(modes, [(9600, 8), (1200, 8), (1200, 7)])
+        self.assertEqual([call.args for call in line.write.call_args_list], [(b"M\r",)] * 3)
+        line.close.assert_called_once_with()
+        trace.assert_called_with("RX", b"-0192\r")
 
 
 class TestMeterDiagnostics(unittest.TestCase):
@@ -174,7 +198,7 @@ class TestMeterDiagnostics(unittest.TestCase):
         diagnostic = MeterDiagnostics(config, dtr=True, rts=False, raw_trace=trace)
         device = ListeningSerial([], port=None)
         factory = Mock(return_value=device)
-        with patch("rapid_main.susceptibility_transport.serial.Serial", factory):
+        with patch("rapidpy_common.bartington.serial.Serial", factory):
             factory.assert_not_called()
             diagnostic.listen(stop, modem)
         self.assertIsNone(factory.call_args.kwargs["port"])
@@ -188,14 +212,14 @@ class TestMeterDiagnostics(unittest.TestCase):
         config = MeterSettings().transport_config()
         trace = Mock()
         loop = serial.serial_for_url("loop://", do_not_open=True, timeout=0, write_timeout=0.1)
-        with patch("rapid_main.susceptibility_transport.serial.Serial", return_value=loop):
+        with patch("rapidpy_common.bartington.serial.Serial", return_value=loop):
             diagnostic = MeterDiagnostics(replace(config, port="loop://"), dtr=True, rts=False, raw_trace=trace)
             self.assertTrue(diagnostic.loopback())
         self.assertFalse(loop.is_open)
         self.assertEqual([call.args for call in trace.call_args_list], [("TX", LOOPBACK_PAYLOAD), ("RX", LOOPBACK_PAYLOAD)])
 
         device = FakeSerial([LOOPBACK_PAYLOAD[:-1]], port=None)
-        with patch("rapid_main.susceptibility_transport.serial.Serial", return_value=device):
+        with patch("rapidpy_common.bartington.serial.Serial", return_value=device):
             diagnostic = MeterDiagnostics(config, dtr=True, rts=False, raw_trace=Mock())
             self.assertFalse(diagnostic.loopback())
         self.assertEqual(device.calls.count(LOOPBACK_PAYLOAD), 1)
@@ -208,7 +232,7 @@ class TestMeterDiagnostics(unittest.TestCase):
                 trace = Mock()
                 config = MeterSettings(port="COM6", framing=f"1200,N,7,{stops}").transport_config()
                 device = FakeSerial([reply], port=None)
-                with patch("rapid_main.susceptibility_transport.serial.Serial", return_value=device) as factory:
+                with patch("rapidpy_common.bartington.serial.Serial", return_value=device) as factory:
                     diagnostic = MeterDiagnostics(config, dtr=dtr, rts=rts, raw_trace=trace)
                     self.assertEqual(diagnostic.probe(command, terminator, timeout_s=0.05), reply)
                 self.assertEqual(factory.call_args.kwargs["stopbits"], stops)
@@ -223,9 +247,9 @@ class TestMeterDiagnostics(unittest.TestCase):
 
 
 class TestMeterData(unittest.TestCase):
-    def test_station_ini_defaults_match(self):
+    def test_legacy_ini_preserves_its_port_and_calibration(self):
         repo = Path(__file__).resolve().parents[3]
-        self.assertEqual(MeterSettings.from_ini(repo / "VB6/settings/Paleomag_v3.INI"), MeterSettings())
+        self.assertEqual(MeterSettings.from_ini(repo / "VB6/settings/Paleomag_v3.INI"), MeterSettings(port="COM7"))
 
     def test_silent_zero_allows_vendor_cycle_time_on_both_ranges(self):
         self.assertEqual(zero_settle_timeout("CGS", "1.0"), 2.2)
@@ -289,20 +313,23 @@ class TestMeterWindow(unittest.TestCase):
 
     def test_construct_has_no_serial_open_and_remembers_port(self):
         factory = Mock(side_effect=AssertionError("serial client constructed during startup"))
-        port = SimpleNamespace(device="COM18", description="USB adapter")
-        window = MeterWindow(self.preferences, enumerate_ports=lambda: [port], client_factory=factory)
+        ports = [
+            SimpleNamespace(device="COM7", description="PCI serial port"),
+            SimpleNamespace(device="COM18", description="USB adapter"),
+        ]
+        window = MeterWindow(self.preferences, enumerate_ports=lambda: ports, client_factory=factory)
         self.addCleanup(window.close)
-        self.assertEqual(window.port.currentData(), "COM7")
-        self.assertIn("card position 4 (P4 / P5)", window.port.currentText())
-        self.assertIn("card position 3 (P3 / P4)", window.port.itemText(window.port.findData("COM6")))
+        self.assertEqual(window.port.currentData(), "COM6")
+        self.assertIn("Currently unavailable", window.port.currentText())
+        self.assertIn("PCI serial port", window.port.itemText(window.port.findData("COM7")))
         self.assertIn("USB adapter", window.port.itemText(window.port.findData("COM18")))
         self.assertFalse(window.measure_button.isEnabled())
-        index = window.port.findData("COM6")
+        index = window.port.findData("COM7")
         window.port.setCurrentIndex(index)
         window.port.activated.emit(index)
         reopened = MeterWindow(self.preferences, enumerate_ports=lambda: [], client_factory=factory)
         self.addCleanup(reopened.close)
-        self.assertEqual(reopened.port.currentData(), "COM6")
+        self.assertEqual(reopened.port.currentData(), "COM7")
         factory.assert_not_called()
 
     def test_diagnostics_use_selected_port_and_require_loopback_confirmation(self):
@@ -311,7 +338,7 @@ class TestMeterWindow(unittest.TestCase):
         loop = FakeSerial([LOOPBACK_PAYLOAD], port=None)
         probe = FakeSerial([b""], port=None)
         factory = Mock(side_effect=[listener, loop, probe])
-        with patch("rapid_main.susceptibility_transport.serial.Serial", factory):
+        with patch("rapidpy_common.bartington.serial.Serial", factory):
             window = MeterWindow(self.preferences, enumerate_ports=lambda: [])
             self.addCleanup(window.close)
             window.port.setCurrentIndex(window.port.findData("COM6"))
@@ -391,7 +418,7 @@ class TestMeterWindow(unittest.TestCase):
             rows = list(csv.DictReader(stream))
         self.assertEqual([row["raw_reply"] for row in rows], ["+0120\r", "+0121\r"])
         self.assertEqual([call for call in serial.calls if isinstance(call, bytes)],
-                         [b"Z\r\n"] + [b"M\r\n"] * 5)
+                         [b"Z\r"] + [b"M\r"] * 5)
         window.connect_button.click()
         self.wait_until(lambda: window.connect_button.text() == "Connect")
         self.assertFalse(serial.is_open)
@@ -425,6 +452,17 @@ class TestMeterWindow(unittest.TestCase):
         self.wait_until(lambda: window.log_button.text() == "Start logging")
         with path.open(newline="", encoding="utf-8") as stream:
             self.assertEqual([row["raw_reply"] for row in csv.DictReader(stream)], ["+0120\r"])
-        self.assertEqual(writes, [b"M\r\n"] * 2)
+        self.assertEqual(writes, [b"M\r"] * 2)
         window.connect_button.click()
         self.wait_until(lambda: window.connect_button.text() == "Connect")
+
+    def test_communication_check_saves_confirmed_settings(self):
+        window = MeterWindow(self.preferences, enumerate_ports=lambda: [])
+        self.addCleanup(window.close)
+        window.port.setCurrentIndex(window.port.findData("COM6"))
+        with patch("susceptibility_meter.app.probe_ms2", return_value=MS2ProbeResult("1200,N,7,2", b"+0012\r")):
+            window.test_button.click()
+            self.wait_until(lambda: "MS2 replied on COM6" in window.status.text())
+        self.assertEqual(window.framing.text(), "1200,N,7,2")
+        self.assertEqual(self.preferences.value("port"), "COM6")
+        self.assertEqual(self.preferences.value("framing"), "1200,N,7,2")

@@ -6,9 +6,8 @@ from time import monotonic, sleep
 
 from serial import Serial
 
-from rapid_main.susceptibility_transport import (
-    SusceptibilityTransportConfig, SusceptibilityTransportError, prepare_susceptibility_serial,
-)
+from rapid_main.susceptibility_transport import SusceptibilityTransportConfig
+from rapidpy_common.bartington import ms2_command, prepare_ms2_serial, write_ms2_bytes
 
 
 LOOPBACK_PAYLOAD = b"RAPID MS2 loopback\r\n"
@@ -29,7 +28,7 @@ class MeterDiagnostics:
     @contextmanager
     def _connection(self) -> Iterator[Serial]:
         config = self.config
-        transport = prepare_susceptibility_serial(
+        transport = prepare_ms2_serial(
             config.port, dtr=self.dtr, rts=self.rts,
             baudrate=config.baud, bytesize=config.bytesize, parity=config.parity.upper(),
             stopbits=config.stopbits, timeout=0, write_timeout=config.read_timeout_s,
@@ -63,18 +62,12 @@ class MeterDiagnostics:
 
     def probe(self, command: str, terminator: bytes, *, timeout_s: float) -> bytes:
         """Send exactly one M or Z and capture the raw reply window."""
-        if command not in {"M", "Z"} or terminator not in (b"\r", b"\r\n"):
-            raise ValueError("Choose M or Z with a CR or CRLF terminator.")
-        return self._exchange(command.encode("ascii") + terminator, timeout_s=timeout_s)
+        return self._exchange(ms2_command(command, terminator), timeout_s=timeout_s)
 
     def _exchange(self, payload: bytes, *, timeout_s: float) -> bytes:
         response = bytearray()
         with self._connection() as transport:
-            written = transport.write(payload)
-            if written:
-                self._trace("TX", payload[:written])
-            if written != len(payload):
-                raise SusceptibilityTransportError(f"Short diagnostic write ({written}/{len(payload)} bytes).")
+            write_ms2_bytes(transport, payload, self._trace)
             deadline = monotonic() + timeout_s
             while monotonic() < deadline:
                 data = self._receive(transport)

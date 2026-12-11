@@ -21,13 +21,18 @@ for the P4 mapping, cable pinout and probe settings.
 
 ## Connect and measure
 
-1. Select the cable's COM port. P4 can be COM6 or COM7 depending on cable
-   numbering. The station INI defaults to COM7 and `1200,N,8,2`. **Import VB6
-   INI** reads the port, framing and calibration factors from another profile.
+1. Select the cable's COM port. On the Berkeley station, the P4 breakout lead
+   maps to COM6. The bench app defaults to COM6 at `1200,N,8,2` (rear selector
+   B). **Import VB6 INI** reads the stored port, framing, and calibration
+   factors from the chosen profile. Verify an imported port against the
+   current wiring.
 2. Match the app's **Meter front-panel units** and **Range** to the physical
    switches. The legacy moment calibration uses **CGS ×1.0**. Use the meter's
    centered Measure/Zero toggle for serial control.
-3. Click **Connect**, then click **Zero / air** with the sensor empty. The meter
+3. Click **Test MS2** to request a reading on the selected port. The test
+   tries the three documented serial modes, takes up to about 51 seconds, and
+   saves the framing if the meter replies. Then click **Connect** and
+   **Zero / air** with the sensor empty. The meter
    normally stays silent on the serial line. Confirm that its display reaches
    zero before inserting the sample. Click **Measure**. The first measurement
    includes a separate lag-calibration reading.

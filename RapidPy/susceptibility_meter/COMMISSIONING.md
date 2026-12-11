@@ -2,8 +2,9 @@
 
 The RS-232 connection is on the MS2 meter. The MS2B sensor connects to the
 meter's front-panel socket with the supplied 50 Ω TNC cable. RAPID's diagnostics
-are bench features. The station's physical P4 mapping and meter response still
-need verification. [OM0408/51 pp. 8, 15–16](https://www.bartingtondownloads.com/wp-content/uploads/OM0408.pdf#page=15)
+are bench features verified with fake serial and software loopback. Berkeley's
+P4 connector was traced to COM6. The station meter's serial response and
+calibration still need verification. [OM0408/51 pp. 8, 15–16](https://www.bartingtondownloads.com/wp-content/uploads/OM0408.pdf#page=15)
 
 ## Serial interface facts
 
@@ -67,11 +68,10 @@ to the meter. [OM0408/51 pp. 14–17](https://www.bartingtondownloads.com/wp-con
    `python RapidPy/susceptibility_meter/main.py` from the source checkout with
    PySide6 and pyserial installed. Leave **Connect** disconnected during
    diagnostics. Close other software that owns the meter's port.
-2. Trace the physical connector labeled **P4**. The eight-port card's Windows
-   ports run COM3–COM10, positions 0–7. P4 suggests COM6 if the labels start at
-   1, or COM7 if they start at 0. Verify the candidate in Device Manager or
-   from the card's mapping. Leave other instruments and their ports alone.
-3. To verify the mapping, disconnect the meter lead from P4. Fit a loopback
+2. Select **COM6** for Berkeley's **P4** connector. If the station wiring has
+   changed, trace the lead and verify the port against Device Manager or the
+   card's mapping. Leave other instruments and their ports alone.
+3. To recheck the mapping, disconnect the meter lead from P4. Fit a loopback
    plug or a paper clip bridging **only pins 2 and 3** on that octopus connector.
    Select the candidate COM port, click **Loopback test**, and confirm the
    short on the identified port. An exact echo verifies the PC path to the
@@ -96,7 +96,9 @@ to the meter. [OM0408/51 pp. 14–17](https://www.bartingtondownloads.com/wp-con
    and clicking once per attempt. Keep a record of the successful settings.
    For **Z (zero in air)**, empty the sensor and verify the display after the
    cycle. Silence is expected. Follow with a separate **M** probe if needed.
-7. Record the verified P4 COM number, selector position, front-panel settings
-   and raw traces with the station handoff. For normal acquisition, restore the
-   confirmed framing before clicking **Connect**. Normal acquisition uses the
-   VB6 CRLF terminator and VB6 control-line levels.
+7. Click **Test MS2** to request one reading with CR per documented serial mode
+   until the meter replies. It tries the entered mode first if it is one of
+   those modes, then saves the mode that gets a signed reading. Record the P4
+   COM number, selector position, front-panel settings and raw traces with the
+   station handoff. The standalone app uses CR, DTR high and RTS low for
+   normal acquisition after you click **Connect**.

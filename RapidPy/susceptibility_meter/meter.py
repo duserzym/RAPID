@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 
 from rapid_main.susceptibility_transport import SusceptibilityTransportConfig
+from rapidpy_common.bartington import MS2_COMMAND_END
 
 
 # VB6 Help/index.html lists moment susceptibility in emu/Oe.
@@ -29,7 +30,7 @@ def zero_settle_timeout(meter_units: str, meter_range: str) -> float:
 
 @dataclass(frozen=True)
 class MeterSettings:
-    port: str = "COM7"
+    port: str = "COM6"
     framing: str = "1200,N,8,2"
     scale_factor: float = 1.0
     moment_factor_cgs: float = 0.0000097914
@@ -41,7 +42,7 @@ class MeterSettings:
             baud, parity, bits, stops = self.framing.upper().split(",")
             config = SusceptibilityTransportConfig(
                 self.port, int(baud), parity.strip(), int(bits), float(stops),
-                scale_factor=self.scale_factor, vb6_timing=True,
+                scale_factor=self.scale_factor, vb6_timing=True, command_terminator=MS2_COMMAND_END,
             )
         except ValueError as exc:
             raise ValueError("Enter serial settings as baud,parity,data bits,stop bits.") from exc
@@ -72,18 +73,10 @@ class MeterSettings:
 
 
 def port_options(detected_ports, configured: str) -> list[tuple[str, str]]:
-    descriptions = {port.device.upper(): port.description for port in detected_ports}
-    ports = {*descriptions, configured, *(f"COM{number}" for number in range(3, 11))}
-    result = []
-    for port in sorted(filter(_COM_PORT.fullmatch, ports), key=lambda name: int(name[3:])):
-        number = int(port[3:])
-        if 3 <= number <= 10:
-            position = number - 3
-            detail = f"card position {position} (P{position} / P{position + 1})"
-        else:
-            detail = descriptions.get(port) or "card position unavailable"
-        result.append((port, f"{port} · {detail}"))
-    return result
+    descriptions = {port.device.upper(): port.description or "Serial port" for port in detected_ports}
+    descriptions.setdefault(configured, "Currently unavailable")
+    ports = sorted(filter(_COM_PORT.fullmatch, descriptions), key=lambda name: int(name[3:]))
+    return [(port, f"{port} · {descriptions[port]}") for port in ports]
 
 
 @dataclass(frozen=True)
