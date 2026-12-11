@@ -38,12 +38,13 @@ class QueueTerminalSafeStateRecord(QueueSafeStateRecord):
 
 
 class QueueTerminalCleanup:
-    def __init__(self, coordinator, instruments):
+    def __init__(self, coordinator, instruments, *, cooler=None):
         from .queue_transfer_coordinator import QueueTransferCoordinator
         if not isinstance(coordinator, QueueTransferCoordinator):
             raise HardwareSafetyError('Terminal cleanup requires the original native transfer coordinator.')
         self.coordinator = coordinator
         self.instruments = instruments
+        self.cooler = cooler
         self.session, self.table = coordinator.session, coordinator.table
         self._motor = self.table.motor
         self.vacuum, self.fields = coordinator.vacuum, coordinator.fields
@@ -116,6 +117,8 @@ class QueueTerminalCleanup:
             if state and state['status'] == 'verified':
                 return self._settle_verified_finish(state)
         if self._close_token is None:
+            if self.cooler is not None:
+                self.cooler.stop()
             self._validate_open()
             fields = self.fields.verify_off(self.session)
             pose = self._clearance(fields)
@@ -153,7 +156,7 @@ class QueueTerminalCleanup:
         if stage['status'] == 'verified':
             self.instruments.require_settled()
             if (self.last_record is None or stage['record'] != json.loads(json.dumps(self.last_record.to_dict()))
-                    or self._vacuum_controller._serial is not None or self.table.motor._connections
+                    or not self._vacuum_settled() or self.table.motor._connections
                     or any(client._serial is not None for client in self._motor_handles.values())):
                 raise HardwareSafetyError('Original verified transport settlement changed before root publication.')
             return self._publish_root_finish()
@@ -167,8 +170,8 @@ class QueueTerminalCleanup:
             except Exception as exc:
                 errors.append(name + ': ' + str(exc))
                 observations.append(dict(transport=name, closed=False, error=str(exc)))
-        if self._vacuum_controller._serial is not None:
-            errors.append('The original vacuum handle has not settled.')
+        if not self._vacuum_settled():
+            errors.append('The original vacuum transport has not settled.')
         if self.table.motor._connections:
             errors.append('Original motor handles remain unsettled.')
         if any(client._serial is not None for client in self._motor_handles.values()):
@@ -196,6 +199,9 @@ class QueueTerminalCleanup:
         self.session.store.finish_queue(self.session.token, self.profile, root_record)
         return self._settle_verified_finish(self.session.store.read())
 
+    def _vacuum_settled(self):
+        return not self._vacuum_controller.is_connected and self._vacuum_controller._serial is None
+
     def _settle_verified_finish(self, state):
         self.session.child_store._owned()
         self.instruments.require_settled()
@@ -203,7 +209,7 @@ class QueueTerminalCleanup:
                 or state['profile'] != self.profile or self.last_root_record is None
                 or state['record'] != self.last_root_record.to_dict()
                 or self.vacuum._pump_only_controller is not self._vacuum_controller
-                or self._vacuum_controller._serial is not None or self.table.motor._connections
+                or not self._vacuum_settled() or self.table.motor._connections
                 or self.table.motor is not self._motor
                 or any(client._serial is not None for client in self._motor_handles.values())
                 or self._vacuum_controller._valve_connected is not False

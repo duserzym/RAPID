@@ -800,7 +800,9 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         self._safety_store = session.child_store
         from .queue_terminal import QueueTerminalCleanup
         self._queue_instruments.bind(session)
-        self._queue_terminal_cleanup = QueueTerminalCleanup(coordinator, self._queue_instruments)
+        startup = getattr(self, '_queue_startup', None)
+        self._queue_terminal_cleanup = QueueTerminalCleanup(
+            coordinator, self._queue_instruments, cooler=startup.cooler if startup is not None else None)
         from .queue_operator import QueueOperatorStages
         self._queue_operator_stages = QueueOperatorStages(self, coordinator)
 
@@ -817,6 +819,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         return directions[file_id]
 
     def finish_queue_lifetime(self):
+        self.stop_queue_cooling()
         coordinator = getattr(self, '_queue_coordinator', None)
         terminal = getattr(self, '_queue_terminal_cleanup', None)
         if coordinator is None or terminal is None or terminal.coordinator is not coordinator:
@@ -834,6 +837,9 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         return record
 
     def _detach_queue_lifetime(self, session):
+        startup = getattr(self, '_queue_startup', None)
+        if startup is not None:
+            startup.cooler.release()
         self._safety_store = session.store
         self._queue_coordinator = None
         self._queue_terminal_cleanup = None
@@ -846,6 +852,11 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         self._retain_transport_recoveries()
         self._bracketed = None
         self._bracketed_geometry_signature = None
+
+    def stop_queue_cooling(self):
+        startup = getattr(self, '_queue_startup', None)
+        if startup is not None:
+            startup.cooler.stop()
 
     def retry_queue_terminal_settlement(self):
         """Retry only the original journaled closes/publication, never return motion."""
@@ -1525,6 +1536,9 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         plan = self._plan_af_treatment(af_label)
         if peak_af_mT is not None:
             plan = AfTreatmentPlan(label, plan.target_position, plan.passes)
+        startup = getattr(self, '_queue_startup', None)
+        if startup is not None and any(item.ramp.field_mT > 0 for item in plan.passes):
+            startup.cooler.require_on()
         self._ensure_connected()
         service = AfTreatmentService(
             self._af_demag,
@@ -1541,7 +1555,8 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
                 if self._halt_check is not None and self._halt_check():
                     raise InterruptedError("AF treatment cancelled before cooling.")
                 cooling = getattr(self._af_demag, "cooling", None)
-                scope = cooling() if callable(cooling) and any(item.ramp.field_mT > 0 for item in plan.passes) else nullcontext()
+                scope = (cooling() if startup is None and callable(cooling)
+                         and any(item.ramp.field_mT > 0 for item in plan.passes) else nullcontext())
                 with scope:
                     record = service.execute(plan, sample_id=self._sample_name or "sample", run_id=self._run_id)
             except AfTreatmentError as exc:
@@ -1577,6 +1592,9 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         from .af_treatment import AfTreatmentError
         from .squid_transport import MotorTurningController, MotorVerticalController
         plan = plan_rrm_treatment(label, self._config, sample_height=self._sample_height())
+        startup = getattr(self, '_queue_startup', None)
+        if startup is not None:
+            startup.cooler.require_on()
         self._ensure_connected()
         options = {"should_cancel": self._halt_check, "bias_adapter": getattr(self, "_arm_bias", None) if plan.bias_mT is not None else None}
         if self._acquisition_clock is not None:

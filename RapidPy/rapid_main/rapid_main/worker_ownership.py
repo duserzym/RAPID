@@ -8,3 +8,8 @@ def worker_claim(backend):
     declared = getattr_static(backend, 'queue_worker_claim', None)
     claim = getattr(backend, 'queue_worker_claim', None) if declared is not None else None
     return claim() if callable(claim) else nullcontext()
+
+
+def stop_queue_cooling(backend):
+    if getattr_static(backend, 'stop_queue_cooling', None) is not None:
+        backend.stop_queue_cooling()

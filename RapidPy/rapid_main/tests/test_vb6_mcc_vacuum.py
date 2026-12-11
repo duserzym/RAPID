@@ -3,7 +3,7 @@ import unittest
 
 from rapid_main.config import AppConfig
 from rapid_main.dac import MccVacuumOutputs
-from rapid_main.diagnostic_services import HardwareUnavailableError, VacuumBackendAdapter
+from rapid_main.diagnostic_services import VacuumBackendAdapter
 from rapid_main.legacy_ini import import_vb6_ini
 
 
@@ -15,10 +15,15 @@ class MccVacuumTest(unittest.TestCase):
         self.assertTrue(config.vacuum.enabled)
         self.assertEqual(config.vacuum.port, "")
         self.assertEqual(config.vacuum.mcc_outputs, {"pump": [0, 1, 5], "valve": [0, 1, 6]})
+        config.vacuum.warn_threshold = 0  # Explicit command/readback-only acceptance.
         for port in ("", "COM5"):
             config.vacuum.port = port
-            with self.assertRaisesRegex(HardwareUnavailableError, "MCC-aware"):
-                VacuumBackendAdapter(config.vacuum)
+            adapter = VacuumBackendAdapter(config.vacuum,
+                daq_factory=lambda board: self.fail("Unexpected DAQ construction"))
+            self.assertEqual(adapter.queue_station_binding()["port"], port)
+            self.assertEqual(adapter.queue_station_binding()["mcc_outputs"], config.vacuum.mcc_outputs)
+            self.assertFalse(adapter.is_connected())
+            self.assertFalse(adapter.output_state_known)
 
     def test_mcc_active_high_and_readback(self):
         events = []

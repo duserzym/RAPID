@@ -318,6 +318,47 @@ class QueueRestartTests(QueueStartupFixture, unittest.TestCase):
         self.assertTrue(all(not stream.is_open for _, stream in opened))
         self.store.verify_history(state)
 
+    def test_mcc_shutdown_retries_both_off_bits_after_bad_readback(self):
+        daq, writes, reads = self.use_mcc_vacuum()
+        original = self.interrupted_stage('acquisition')
+        writes.clear()
+        reads.clear()
+        recovery = self.recover(original, shutdown=self.confirm_shutdown(original))
+        _, opened, transports = self.shutdown_transports()
+        read = daq.digital_input
+
+        def bad_valve(port, bit):
+            actual = read(port, bit)
+            return 1 if bit == 6 else actual
+
+        with transports, patch.object(daq, 'digital_input', side_effect=bad_valve):
+            with self.assertRaisesRegex(HardwareSafetyError, 'MCC valve'):
+                recovery.run()
+        recovery.release()
+        pending = self.store.pending()
+        self.assertEqual(pending['stage']['token'], original['stage']['token'])
+        recovery = self.recover(pending, shutdown=self.confirm_shutdown(pending))
+        _, retry_opened, transports = self.shutdown_transports()
+        with transports:
+            recovery.run()
+        self.assertEqual(writes, [(1, 6, False), (1, 5, False)] * 2)
+        self.assertEqual(reads, [(1, 6), (1, 5)] * 2)
+        self.assertNotIn('COM11', {port for port, _ in opened + retry_opened})
+        state = self.store.read()
+        evidence = state['stage']['record']['vacuum_release']['command_evidence']
+        self.assertEqual([(item['output'], item['readback']) for item in evidence], [('valve', 0), ('pump', 0)])
+        self.assertEqual(state['stage']['status'], 'aborted')
+        self.store.verify_history(state)
+
+    def test_mcc_terminal_publication_restarts_from_original_readbacks_without_io(self):
+        _, writes, reads = self.use_mcc_vacuum()
+        startup, state = self.ready_to_publish()
+        self.forget_session(startup)
+        before = len(writes), len(reads)
+        self.recover(state).run()
+        self.assertEqual((len(writes), len(reads)), before)
+        self.assertIsNone(self.store.pending())
+
     def test_confirmation_is_strict_and_bound_to_current_evidence(self):
         original = self.interrupted_stage('motion')
         with self.assertRaisesRegex(HardwareSafetyError, 'independent specimen support'):

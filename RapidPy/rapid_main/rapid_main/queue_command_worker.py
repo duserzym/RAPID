@@ -1,7 +1,7 @@
 """Keep native queue commands and terminal recovery off the GUI thread."""
 import threading
 from PySide6 import QtCore
-from .worker_ownership import worker_claim
+from .worker_ownership import stop_queue_cooling, worker_claim
 
 
 class QueueCommandWorker(QtCore.QObject):
@@ -46,6 +46,7 @@ class QueueCommandWorker(QtCore.QObject):
             self.ok = True
         except Exception as exc:
             self.error = str(exc) or type(exc).__name__
+            self._stop_cooling()
             if initialized and self.recover_on_error:
                 try:
                     self.backend.return_to_safe_state()
@@ -58,3 +59,10 @@ class QueueCommandWorker(QtCore.QObject):
             except Exception as exc:
                 self.ok = False
                 self.error += '; cancellation hook could not be cleared: ' + str(exc)
+                self._stop_cooling()
+
+    def _stop_cooling(self):
+        try:
+            stop_queue_cooling(self.backend)
+        except Exception as exc:
+            self.error += '; queue cooler OFF remains unverified: ' + str(exc)

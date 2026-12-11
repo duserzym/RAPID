@@ -18,6 +18,80 @@ import uuid
 from typing import Callable
 
 from rapid_main.config import AfDemagConfig
+from rapidpy_common.hardware_safety import HardwareSafetyError
+
+
+class QueueRunCooler:
+    """Keep one original MCC cooler binding across native queue stages."""
+
+    @staticmethod
+    def station_binding(backend):
+        config = backend._config.af_demag
+        if not config.cooler_enabled:
+            return None
+        from .af_thermal import AfThermalProtection
+        thermal = getattr(backend._af_demag, '_thermal', None)
+        if not isinstance(thermal, AfThermalProtection) or thermal.cooler_binding() != tuple(config.cooler_output):
+            raise HardwareSafetyError('Restore the original native AF cooler controller and MCC binding.')
+        return list(config.cooler_output)
+
+    def __init__(self, backend, session):
+        self.session = session
+        state = session.store._queue(session.token)
+        self.wiring = state['profile']['resources'].get('af_cooler')
+        if self.wiring != self.station_binding(backend):
+            raise HardwareSafetyError('Restore the original queue cooler settings.')
+        self.thermal = getattr(backend._af_demag, '_thermal', None)
+
+    def _phase(self):
+        self.session.child_store._owned()
+        state = self.session.store._queue(self.session.token)
+        if state['profile']['resources'].get('af_cooler') != self.wiring:
+            raise HardwareSafetyError('Restore the original run cooler binding.')
+        return state.get('cooler', {}).get('phase')
+
+    def start(self):
+        if self.wiring is None:
+            return
+        if self._phase() != 'idle':
+            raise HardwareSafetyError('The original run cooler cannot be enabled again.')
+        journal = self.session.child_store
+        journal.record_cooler(self.wiring, 'enable_pending')
+        try:
+            readback = self.thermal.start_run_cooling(self.session.token, tuple(self.wiring))
+            journal.record_cooler(self.wiring, 'on', readback=readback)
+        except BaseException:
+            self.stop()
+            raise
+
+    def require_on(self):
+        if self.wiring is not None and (
+                self._phase() != 'on' or not self.thermal.cooler_active):
+            raise HardwareSafetyError('The original AF run cooler must verify ON before treatment.')
+
+    def stop(self):
+        if self.wiring is None:
+            return
+        self.session.child_store._owned()
+        state = self.session.store.read()
+        if (state and state['token'] == self.session.token and state['status'] == 'verified'
+                and state['profile']['resources'].get('af_cooler') == self.wiring
+                and state['cooler']['phase'] in {'idle', 'off'}):
+            return
+        if self._phase() in {'idle', 'off'}:
+            return
+        journal = self.session.child_store
+        try:
+            journal.record_cooler(self.wiring, 'off_pending')
+        finally:
+            # A journaled enable already exists. Attempt OFF even if the new
+            # intent cannot be saved, and keep the original latch for recovery.
+            readback = self.thermal.stop_run_cooling(self.session.token, tuple(self.wiring))
+        journal.record_cooler(self.wiring, 'off', readback=readback)
+
+    def release(self):
+        if self.wiring is not None:
+            self.thermal.release_run_cooling(self.session.token)
 
 
 def _positive(name: str, value: float) -> float:

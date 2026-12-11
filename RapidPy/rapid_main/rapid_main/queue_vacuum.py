@@ -7,8 +7,94 @@ import math
 import uuid
 
 from rapidpy_common.hardware_safety import HardwareSafetyError
-from rapidpy_common.queue_safety import QueueWorkflowSession, restart_vacuum_off_acknowledged
-from rapidpy_common.vacuum_diagnostic_safety import vacuum_binding
+from rapidpy_common.queue_safety import QueueWorkflowSession
+from rapidpy_common.vacuum_diagnostic_safety import vacuum_binding, vacuum_output_evidence
+
+
+class MccQueueVacuumTransport:
+    """Drive the VB6 digital lines after the optional serial command."""
+
+    def __init__(self, outputs, serial_controller):
+        self._outputs = outputs
+        self._serial_controller = serial_controller
+        self._port, self._baud = '', 9600
+        self._connected = False
+        self._motor_powered = self._valve_connected = False
+        self._acknowledgements = []
+
+    @property
+    def mcc_bindings(self):
+        return self._outputs.bindings
+
+    @property
+    def _serial(self):
+        return self._serial_controller._serial if self._serial_controller is not None else None
+
+    @property
+    def is_connected(self):
+        return self._connected and (self._serial_controller is None or self._serial_controller.is_connected)
+
+    @property
+    def is_enabled(self):
+        return self._motor_powered and self._valve_connected
+
+    @property
+    def acknowledgements(self):
+        return tuple(self._acknowledgements)
+
+    def reset_acknowledgements(self):
+        self._acknowledgements.clear()
+
+    def connect(self, port, baudrate):
+        self._port, self._baud = port, baudrate
+        if self._serial_controller is not None:
+            self._serial_controller.connect(port, baudrate=baudrate)
+        self._connected = True
+
+    def disconnect(self):
+        if self._serial_controller is not None:
+            self._serial_controller.disconnect()
+        self._connected = False
+
+    def _write(self, output, enabled, serial_method):
+        errors = []
+        serial = self._serial_controller
+        if serial is not None:
+            serial.reset_acknowledgements()
+            try:
+                getattr(serial, serial_method)(enabled)
+            except Exception as exc:
+                errors.append(f'serial {output}: {exc}')
+            self._acknowledgements.extend(serial.acknowledgements)
+        if output in self.mcc_bindings:
+            try:
+                self._acknowledgements.append(self._outputs.write(output, enabled))
+            except Exception as exc:
+                errors.append(f'MCC {output}: {exc}')
+        if errors:
+            raise HardwareSafetyError('; '.join(errors))
+
+    def set_motor_power(self, enabled):
+        self._write('pump', enabled, 'set_motor_power')
+        self._motor_powered = enabled
+
+    def set_valve_connect(self, enabled):
+        self._write('valve', enabled, 'set_valve_connect')
+        self._valve_connected = enabled
+
+    def set_enabled(self, enabled):
+        if enabled:
+            self.set_motor_power(True)
+            self.set_valve_connect(True)
+        else:
+            errors = []
+            for action in (self.set_valve_connect, self.set_motor_power):
+                try:
+                    action(False)
+                except Exception as exc:
+                    errors.append(str(exc))
+            if errors:
+                raise HardwareSafetyError('; '.join(errors))
 
 
 @dataclass(frozen=True)
@@ -31,9 +117,11 @@ class QueueVacuumRecord:
         snapshot['schema'] = ('rapidpy.queue_vacuum_hold.v1' if self.operation == 'enable'
             else 'rapidpy.queue_vacuum_phase.v1' if self.operation == 'pump_ready'
             else 'rapidpy.queue_vacuum_release.v1')
-        # Retain exact commands/replies in addition to the hold schema's text.
+        # Retain exact serial replies and MCC readbacks alongside the hold text.
         snapshot['command_evidence'] = list(snapshot['raw_acknowledgements'])
-        snapshot['raw_acknowledgements'] = [f"{item['command']}: {item['reply']}"
+        snapshot['raw_acknowledgements'] = [
+            f"MCC {item['output']}: {item['readback']}" if item.get('transport') == 'mcc'
+            else f"{item['command']}: {item['reply']}"
             for item in self.raw_acknowledgements]
         return snapshot
 
@@ -44,7 +132,12 @@ def queue_vacuum_binding(adapter):
         raise HardwareSafetyError('Queue vacuum acceptance threshold must be finite and nonnegative.')
     if threshold > 0 and adapter.pressure_telemetry_available is not True:
         raise HardwareSafetyError('Queue vacuum requires pressure telemetry at a positive threshold. Explicit command-only operation uses threshold zero.')
-    return dict(adapter._binding(), warn_threshold=threshold,
+    binding = adapter._binding()
+    mcc = adapter._mcc_outputs
+    if binding.get('mcc_outputs', {}) != (
+            {name: list(channel) for name, channel in mcc.bindings.items()} if mcc is not None else {}):
+        raise HardwareSafetyError('Restore the original configured MCC vacuum bindings before I/O.')
+    return dict(binding, warn_threshold=threshold,
         pressure_telemetry=adapter.pressure_telemetry_available is True)
 
 
@@ -69,7 +162,7 @@ class QueueVacuumBinding:
         if (root['profile'].get('helper') != 'rapid_main_queue'
                 or root['profile']['stage_profiles'].get('vacuum') != expected
                 or root['profile'].get('resources', {}).get('vacuum') != self.adapter._binding()):
-            raise HardwareSafetyError('Restore the original queue vacuum port, baud and acceptance binding before I/O.')
+            raise HardwareSafetyError('Restore the original queue vacuum port, baud, MCC wiring and acceptance binding before I/O.')
         self.profile = copy.deepcopy(expected)
         return root
 
@@ -108,7 +201,13 @@ class QueueVacuumBinding:
         self._connected_once = True
 
     def _validate_controller(self, controller):
-        if vacuum_binding(controller) != {key: self.profile[key] for key in ('port', 'baud')}:
+        binding = self.adapter._binding()
+        serial = controller._serial_controller if isinstance(controller, MccQueueVacuumTransport) else None
+        if (vacuum_binding(controller) != binding
+                or (isinstance(controller, MccQueueVacuumTransport)
+                    and (bool(binding['port']) != (serial is not None)
+                         or serial is not None and vacuum_binding(serial) != {
+                             'port': binding['port'], 'baud': binding['baud']}))):
             raise HardwareSafetyError('The actual vacuum transport differs from the original queue binding.')
 
     def set_outputs(self, *, pump_enabled, valve_connected, motors_stopped_verified=False,
@@ -200,7 +299,8 @@ class QueueVacuumBinding:
         self._validate_controller(controller)
         self.shutdown_release = None
         result = self._apply_outputs(controller, False)
-        if result.safe_state_confirmed and not restart_vacuum_off_acknowledged(result.raw_acknowledgements):
+        if result.safe_state_confirmed and not vacuum_output_evidence(
+                self.profile, 'release', result.raw_acknowledgements, positive_off=True):
             error = 'Valve or pump reply did not positively acknowledge OFF.'
             self.error = error
             return replace(result, safe_state_confirmed=False, output_state_acknowledged=False, error=error)
@@ -222,11 +322,11 @@ class QueueVacuumBinding:
                 controller.set_motor_power(True)
             else:
                 controller.set_enabled(enabled)
-            expected_commands = ['10V00', '10MFF'] if pump_ready else ['10MFF', '10VFF'] if enabled else ['10V00', '10M00']
+            action = 'pump_ready' if pump_ready else 'enable' if enabled else 'release'
             acknowledgements = controller.acknowledgements
-            if ([item.get('command') for item in acknowledgements] != expected_commands
-                    or any(not isinstance(item.get('reply'), str) or not item['reply'].strip() for item in acknowledgements)):
-                raise HardwareSafetyError('Queue vacuum lacks both exact native command acknowledgements.')
+            if not vacuum_output_evidence(self.profile, action, acknowledgements,
+                                          positive_off=bool(self.profile.get('mcc_outputs'))):
+                raise HardwareSafetyError('Queue vacuum lacks verified evidence for both outputs on the configured transports.')
             if enabled:
                 if controller.is_enabled is not True:
                     raise HardwareSafetyError('Queue vacuum hold state is unverified.')
@@ -261,6 +361,8 @@ class QueueVacuumBinding:
                 or stage['record'].get('safe_state_confirmed') is not True):
             raise HardwareSafetyError('Persist a verified original queue vacuum release before disconnecting its transport.')
         controller.disconnect()
+        if controller.is_connected or controller._serial is not None:
+            raise HardwareSafetyError('The original vacuum transport remains connected.')
         self.adapter.output_state_known = False
 
 

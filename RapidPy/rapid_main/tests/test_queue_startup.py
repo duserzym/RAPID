@@ -3,6 +3,7 @@ import copy
 import unittest
 from unittest.mock import patch
 
+from rapid_main.diagnostic_services import VacuumBackendAdapter
 from rapid_main.pulse_circuit import PulseCircuit
 from rapid_main.queue_command_worker import QueueCommandWorker
 from rapidpy_common.hardware_safety import HardwareSafetyError
@@ -25,6 +26,28 @@ class QueueStartupFixture(backend_fixture.QueueBackendCoordinatorFixture):
         self.backend._pulse_irm.make_circuit = lambda: PulseCircuit(self.backend._config.pulse_irm,
             self.daq, self.af, sleep=self.clock.sleep, monotonic=self.clock.monotonic)
         self.backend._queue_startup = None
+
+    def use_mcc_vacuum(self, *, port=''):
+        cfg = self.backend._config.vacuum
+        cfg.port = port
+        cfg.mcc_outputs = {'pump': [0, 1, 5], 'valve': [0, 1, 6]}
+        writes, reads, levels = [], [], {}
+
+        class Daq:
+            board = 0
+
+            def digital_output(self, port, bit, high):
+                writes.append((port, bit, high))
+                levels[port, bit] = int(high)
+
+            def digital_input(self, port, bit):
+                reads.append((port, bit))
+                return levels[port, bit]
+
+        daq = Daq()
+        self.vacuum = VacuumBackendAdapter(cfg, daq_factory=lambda board: daq)
+        self.vacuum._safety_store = self.store
+        return daq, writes, reads
 
     def use_chain_station(self):
         from rapid_main.hardware_contracts import QueueHardwareBackend
@@ -123,6 +146,54 @@ class QueueStartupTests(QueueStartupFixture, unittest.TestCase):
         self.assertIsNone(startup.session.store.pending())
         self.assertIsNone(self.backend._queue_startup)
         self.assertIsNotNone(startup.session._lease)
+
+    def test_mcc_only_startup_and_terminal_without_vacuum_serial(self):
+        _, writes, reads = self.use_mcc_vacuum()
+        startup = self.prepare()
+        self.assertEqual(writes, [])
+        with self.arm_xy_edges(), patch('rapid_main.diagnostic_services.VacuumController',
+                                       side_effect=AssertionError('vacuum serial opened')):
+            worker = self.command(self.backend.start_queue_lifetime)
+            self.assertTrue(worker.ok, worker.error)
+            self.assertTrue(self.vacuum.is_pump_on())
+            self.assertFalse(self.vacuum.is_valve_connected())
+            worker = self.command(self.backend.finish_queue_lifetime)
+            self.assertTrue(worker.ok, worker.error)
+        self.assertEqual(writes, [(1, 6, False), (1, 5, True), (1, 6, False), (1, 5, False)])
+        self.assertEqual(reads, [(port, bit) for port, bit, _ in writes])
+        self.assertFalse(self.vacuum.is_connected())
+        self.assertIsNone(self.store.pending())
+        self.assertGreater(self.store.verify_history(self.store.read()), 0)
+
+    def test_dual_vacuum_writes_serial_before_each_mcc_bit(self):
+        daq, _, _ = self.use_mcc_vacuum(port='COM11')
+        startup = self.prepare()
+        events = []
+        serial_write, daq_write = self.vacuum_serial.write, daq.digital_output
+
+        def observe_serial(payload):
+            if payload != b'\r':
+                events.append(payload.decode())
+            return serial_write(payload)
+
+        def observe_bit(port, bit, high):
+            stage = self.store.pending()['stage']
+            self.assertEqual((stage['family'], stage['status']), ('vacuum', 'pending'))
+            events.append((bit, high))
+            daq_write(port, bit, high)
+
+        with (self.arm_xy_edges(), patch.object(self.vacuum_serial, 'write', observe_serial),
+              patch.object(daq, 'digital_output', observe_bit)):
+            worker = self.command(self.backend.start_queue_lifetime)
+            self.assertTrue(worker.ok, worker.error)
+            worker = self.command(self.backend.finish_queue_lifetime)
+            self.assertTrue(worker.ok, worker.error)
+        self.assertEqual(events, ['C', '10V00', (6, False), 'E', '10MFF', (5, True),
+                                  'C', '10V00', (6, False), 'D', '10M00', (5, False)])
+        release = self.store.read()['stage']['plan']['vacuum_release']
+        self.assertEqual([entry.get('transport', 'serial') for entry in release['command_evidence']],
+                         ['serial', 'mcc', 'serial', 'mcc'])
+        self.assertIsNone(startup.session.store.pending())
 
     def test_missing_confirmation_or_named_operator_never_begins_or_actuates(self):
         before = self.store.read(), len(self.commands), len(self.vacuum_serial.writes)
