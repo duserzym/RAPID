@@ -237,6 +237,8 @@ class Ramp:
     mode: int = 0
     hold_periods: int = 0
     down_periods: int = 0
+    monitor_ceiling_v: float | None = None
+    monitor_readback_v: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,6 +261,8 @@ class FieldReading:
     timeout_s: float | None = None
     coil: str | None = None
     bias_axis: str | None = None
+    relays_off_verified: bool | None = None
+    dac_zero_verified: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -293,6 +297,11 @@ class SquidReading:
     range_values: Vec3 | None = None
     lift_raw: int | None = None
     angle_deg: float | None = None
+    axis: str | None = None
+    raw_xyz: Vec3 | None = None
+    axis_count: float | None = None
+    axis_dvm_v: float | None = None
+    axis_range: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

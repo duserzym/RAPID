@@ -33,7 +33,7 @@ Design notes that matter for parity and safety
 from __future__ import annotations
 
 from .twin.model import Channel, SquidEventKind, SquidReading
-from .twin.producers import emit, scope, squid_event
+from .twin.producers import emit, scope, squid_event, pin_epoch
 
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
@@ -373,6 +373,7 @@ class BracketedAcquisitionService:
     def motion_capture(self) -> Any | None:
         return self._motion_capture
 
+    @pin_epoch
     def acquire(
         self,
         *,
@@ -534,6 +535,7 @@ class BracketedAcquisitionService:
             completed_iso=completed_iso,
         )
 
+    @pin_epoch
     def recover_flux_count_discontinuity(
         self,
         validation: ZeroPairValidation | None = None,
@@ -560,7 +562,8 @@ class BracketedAcquisitionService:
             except Exception as exc:
                 squid_event(self, SquidEventKind.RECOVERY_FAILED, operation_id=operation_id, detail=str(exc))
                 raise
-            squid_event(self, SquidEventKind.RECOVERY_PASSED, operation_id=operation_id, detail=record.detail)
+            squid_event(self, SquidEventKind.RESET, operation_id=operation_id,
+                        detail="Recovery reset and re-latch completed")
             return record
 
     def _recover_flux(self, validation, attempt, cfg, log, started_iso):

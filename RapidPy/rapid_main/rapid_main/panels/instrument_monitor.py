@@ -4,10 +4,15 @@ from datetime import datetime, timezone
 import math
 from pathlib import Path
 import time
+from typing import Callable
 from uuid import uuid4
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from rapid_main.instrument_monitor import legacy_companion_motion
+from rapid_main.panels.twin_page import InstrumentTwinPage, TwinCompactCard
+from rapid_main.panels.twin_presenter import TwinPresenter
+from rapid_main.twin.store import TwinReader
 from rapidpy_common.sample_tray import (
     TRAY_CENTER_DROP_HOLE, TRAY_GRID_COLS, TRAY_GRID_ROWS, tray_logical_position,
 )
@@ -16,9 +21,13 @@ from rapidpy_common.sample_tray import (
 class SourceCup(QtWidgets.QWidget):
     """A fixed top view of the specimen's original cup, independent of stage travel."""
 
-    def __init__(self, parent):
+    def __init__(self, parent, *, standalone: bool = False):
         super().__init__(parent)
-        self.setGeometry(207, 24, 79, 81)
+        self._standalone = standalone
+        if standalone:
+            self.setFixedSize(79, 81)
+        else:
+            self.setGeometry(207, 24, 79, 81)
         self.setAccessibleName("Source cup")
         self._centers = {}
         for hole in range(1, TRAY_GRID_COLS * TRAY_GRID_ROWS + 1):
@@ -325,56 +334,156 @@ class InstrumentSchematic(QtWidgets.QWidget):
 
 
 class InstrumentMonitorPanel(QtWidgets.QFrame):
-    def __init__(self, monitor, config, workflow, source_cup, parent=None):
+    def __init__(
+        self,
+        monitor,
+        config,
+        workflow,
+        source_cup,
+        parent=None,
+        *,
+        twin_reader: TwinReader | None = None,
+        now: Callable[[], float] = time.monotonic,
+    ):
         super().__init__(parent)
         self._monitor, self._config, self._workflow = monitor, config, workflow
         self._source_cup = source_cup
+        self._twin_reader = twin_reader
+        self._now = now
         self._last = None
         self._log = None
         self._last_log = None
-        layout = QtWidgets.QHBoxLayout(self)
-        layout.setContentsMargins(8, 4, 8, 4)
-        self._diagram = InstrumentSchematic(self)
-        layout.addWidget(self._diagram)
-        readout = QtWidgets.QVBoxLayout()
-        readout.setSpacing(2)
-        title = QtWidgets.QHBoxLayout()
-        title.addWidget(QtWidgets.QLabel("SQUID"), 1)
-        self.idle_watch = QtWidgets.QCheckBox("Watch idle")
+        self._twin_page: InstrumentTwinPage | None = None
+        self._presenter = TwinPresenter(twin_reader, now=now, parent=self)
+
+        outer = QtWidgets.QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        # Shared baseline & idle-SQUID controls.
+        self.idle_watch = QtWidgets.QCheckBox("Watch idle SQUID")
+        self.idle_watch.setAccessibleName("Watch idle SQUID")
+        self.idle_watch.setMinimumHeight(28)
         self.idle_watch.setToolTip("Take occasional, exclusive SQUID readings while no instrument workflow owns the port.")
-        title.addWidget(self.idle_watch)
-        self._record = QtWidgets.QPushButton("Log baseline")
+        self.idle_watch.toggled.connect(self._on_baseline_control_changed)
+
+        self._record = QtWidgets.QPushButton("Record baseline")
+        self._record.setAccessibleName("Record baseline")
+        self._record.setMinimumHeight(28)
         self._record.setToolTip("Record incoming SQUID samples to a CSV without changing the measurement baseline.")
         self._record.clicked.connect(self._toggle_recording)
-        title.addWidget(self._record)
-        readout.addLayout(title)
+
         self._values = QtWidgets.QLabel()
         self._values.setAccessibleName("SQUID X Y Z readings in DVM volts and magnetic moment in emu")
         self._values.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
         self._values.setWordWrap(True)
-        readout.addWidget(self._values)
+
         self._status = QtWidgets.QLabel()
         self._status.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self._status.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         self._status.setWordWrap(True)
         self._status.setStyleSheet("font-size: 10px;")
-        readout.addWidget(self._status)
-        layout.addLayout(readout, 1)
-        self._timer = QtCore.QTimer(self)
-        self._timer.setInterval(100)
-        self._timer.timeout.connect(self.refresh)
-        self._timer.start()
+
+        # Legacy schematic remains reachable until step 6a deletes it; active when twin_reader is absent.
+        self._legacy_container = QtWidgets.QWidget(self)
+        legacy_layout = QtWidgets.QHBoxLayout(self._legacy_container)
+        legacy_layout.setContentsMargins(8, 4, 8, 4)
+        self._diagram = InstrumentSchematic(self._legacy_container)
+        legacy_layout.addWidget(self._diagram)
+        self._legacy_readout = QtWidgets.QVBoxLayout()
+        self._legacy_readout.setSpacing(2)
+        self._legacy_title = QtWidgets.QHBoxLayout()
+        self._legacy_title.addWidget(QtWidgets.QLabel("SQUID"), 1)
+        self._legacy_readout.addLayout(self._legacy_title)
+        legacy_layout.addLayout(self._legacy_readout, 1)
+
+        # Compact twin card with reparented SourceCup child, active when twin_reader is injected.
+        self._twin_card = TwinCompactCard(self._presenter, parent=self)
+        self._twin_card.open_full_requested.connect(self.open_twin_page)
+        self._card_source_cup = SourceCup(self._twin_card, standalone=True)
+        self._twin_card.baseline_host.addWidget(self._card_source_cup)
+
+        if twin_reader is not None:
+            self._twin_card.baseline_host.addWidget(self.idle_watch)
+            self._twin_card.baseline_host.addWidget(self._record)
+            self._twin_card.baseline_host.addWidget(self._status, 1)
+            self._legacy_container.hide()
+            outer.addWidget(self._twin_card)
+        else:
+            self._legacy_title.addWidget(self.idle_watch)
+            self._legacy_title.addWidget(self._record)
+            self._legacy_readout.addWidget(self._values)
+            self._legacy_readout.addWidget(self._status)
+            self._twin_card.hide()
+            outer.addWidget(self._legacy_container)
+
+        self._presenter.baseline_refresh_requested.connect(self._refresh_monitor_and_baseline)
+        self._presenter.register_surface(self)
         self.refresh()
 
+    @property
+    def presenter(self) -> TwinPresenter:
+        return self._presenter
+
+    @property
+    def twin_card(self) -> TwinCompactCard:
+        return self._twin_card
+
+    @property
+    def twin_page(self) -> InstrumentTwinPage | None:
+        return self._twin_page
+
+    @property
+    def source_cup_widget(self) -> SourceCup:
+        return self._card_source_cup if self._twin_reader is not None else self._diagram.source_cup
+
+    def open_twin_page(self) -> InstrumentTwinPage:
+        """Open or raise the single nonmodal InstrumentTwinPage sharing this panel's presenter."""
+        if self._twin_page is None:
+            self._twin_page = InstrumentTwinPage(
+                self._presenter,
+                parent=self.window(),
+                on_toggle_idle_watch=self.idle_watch.setChecked,
+                on_toggle_baseline=self.set_baseline_recording,
+                baseline_state_provider=self._baseline_page_state,
+            )
+            self._twin_page.destroyed.connect(self._on_twin_page_destroyed)
+        self._twin_page.sync_baseline_controls()
+        self._twin_page.show()
+        self._twin_page.raise_()
+        self._twin_page.activateWindow()
+        return self._twin_page
+
+    def close_twin_page(self) -> None:
+        if self._twin_page is not None:
+            self._twin_page.close()
+
+    def _on_twin_page_destroyed(self, _obj=None) -> None:
+        self._twin_page = None
+
+    def _baseline_page_state(self) -> tuple[bool, dict, str]:
+        return self.idle_watch.isChecked(), self.baseline_status(), self._status.text()
+
+    def _on_baseline_control_changed(self, _checked: bool = False) -> None:
+        if self._twin_page is not None:
+            self._twin_page.sync_baseline_controls()
+
     def refresh(self):
+        self._presenter.refresh(force=False)
+        self._refresh_monitor_and_baseline()
+
+    def _refresh_monitor_and_baseline(self):
         if not self.isVisible() and self._last is not None:
             return
         cfg = self._config()
         phase, label = self._workflow()
         reading, positions = self._monitor.snapshot()
-        self._diagram.show_state(phase, label, positions, cfg)
-        self._diagram.source_cup.show_state(self._source_cup(), phase, cfg.motor_station)
-        stale = reading is not None and time.monotonic() - reading[0] > 3
+        if self._twin_reader is None:
+            self._diagram.show_state(phase, label, positions, cfg)
+            self._diagram.source_cup.show_state(self._source_cup(), phase, cfg.motor_station)
+        else:
+            self._card_source_cup.show_state(self._source_cup(), phase, cfg.motor_station)
+        stale = reading is not None and self._now() - reading[0] > 3
         state = (reading, stale)
         if state != self._last:
             self._last = state
@@ -387,16 +496,22 @@ class InstrumentMonitorPanel(QtWidgets.QFrame):
         if self._log is not None:
             if self._log.thread.is_alive():
                 self._status.setText(self._log.error or f"Recording · {self._log.count} samples")
+                if self._twin_page is not None:
+                    self._twin_page.sync_baseline_controls()
                 return
             log, self._log = self._log, None
             self._last_log = log
             self._record.setEnabled(True)
-            self._record.setText("Log baseline")
+            self._record.setText("Record baseline")
             result = log.error or f"Saved {log.count} samples · {log.path.name}"
             self._status.setText(result)
             self._status.setToolTip(str(log.path))
+            if self._twin_page is not None:
+                self._twin_page.sync_baseline_controls()
             return
         if self._status.toolTip():
+            if self._twin_page is not None:
+                self._twin_page.sync_baseline_controls()
             return
         if self._monitor.idle_error and (not reading or stale):
             self._status.setText(self._monitor.idle_error)
@@ -406,6 +521,8 @@ class InstrumentMonitorPanel(QtWidgets.QFrame):
                                  ("Simulated · " if sample.simulated else "") + sample.source)
         else:
             self._status.setText("Waiting for SQUID readings")
+        if self._twin_page is not None:
+            self._twin_page.sync_baseline_controls()
 
     @staticmethod
     def _format(values):
@@ -427,17 +544,7 @@ class InstrumentMonitorPanel(QtWidgets.QFrame):
         return {"state": state, "samples": log.count}
 
     def companion_motion(self, positions):
-        cfg = self._config()
-        station = cfg.motor_station
-        levels = InstrumentSchematic.motion_levels(cfg)
-        height = InstrumentSchematic._height(positions.get("UpDown"), levels)
-        rotation = station.controller.get("turning_motor_full_rotation")
-        turn = positions.get("Turning")
-        return {"lift_fraction": (height - levels[0][1]) / (levels[-1][1] - levels[0][1]) if height is not None else None,
-                "turn_degrees": (turn / -rotation * 360) % 360 if turn is not None and rotation else None,
-                "tray_mode": "chain" if station.use_xy_table is False else "xy",
-                "tray_xy": self._diagram.tray_fraction(positions, self._diagram.tray_bounds(station)),
-                "clearance_slot": station.hole_slot or TRAY_CENTER_DROP_HOLE}
+        return legacy_companion_motion(self._config(), positions)
 
     def baseline_action(self):
         if self._log is None:
@@ -453,10 +560,14 @@ class InstrumentMonitorPanel(QtWidgets.QFrame):
                 return False
             self._log.stop()
             self._record.setEnabled(False)
+            if self._twin_page is not None:
+                self._twin_page.sync_baseline_controls()
             return True
         if self.baseline_action() != "start_baseline":
             if not cfg.data_dir.strip():
                 self._status.setText("Set a data folder in Settings before recording.")
+            if self._twin_page is not None:
+                self._twin_page.sync_baseline_controls()
             return False
         directory = Path(cfg.data_dir) / "SQUID baseline"
         if cfg.nocomm:
@@ -466,7 +577,9 @@ class InstrumentMonitorPanel(QtWidgets.QFrame):
         if not cfg.nocomm:
             self.idle_watch.setChecked(True)
         self._status.setToolTip("")
-        self._record.setText("Stop logging")
+        self._record.setText("Stop baseline")
+        if self._twin_page is not None:
+            self._twin_page.sync_baseline_controls()
         return True
 
     def stop_recording(self):

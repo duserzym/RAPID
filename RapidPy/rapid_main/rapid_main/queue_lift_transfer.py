@@ -6,7 +6,7 @@ import json
 import time
 
 from .twin.model import ChangerReading, ValueKind, WorkflowReading
-from .twin.producers import emit
+from .twin.producers import emit, pin_epoch
 
 from rapidpy_common.hardware import sample_dropoff_position
 from rapidpy_common.hardware_safety import HardwareSafetyError
@@ -117,6 +117,7 @@ class QueueLiftTransfer:
             self.table.sleep(min(.05, remaining))
         self.table._check_cancel()
 
+    @pin_epoch
     def _execute(self, session, state, action, command, before, after, *, field_proof=None):
         operation = dict(action=action, transfer_context=state.to_dict(), field_outputs_proof=field_proof)
         if action == 'verify_specimen_vacuum_pose':
@@ -165,7 +166,7 @@ class QueueLiftTransfer:
         child.finish(token, self.table.profile, record)
         emit(self, f"phase_exit:{action}", lambda stamp: ChangerReading(
             stamp, original_slot=final_state.original_slot, transfer_phase=final_state.phase,
-            specimen_held={"picked": True, "lifted": True, "clear": False}.get(final_state.phase),
+            specimen_held={"picked": False, "lifted": True, "supported": True, "clear": False}.get(final_state.phase),
         ))
         if final_state.phase in ("lifted", "clear"):
             emit(self, "specimen", lambda stamp: WorkflowReading(

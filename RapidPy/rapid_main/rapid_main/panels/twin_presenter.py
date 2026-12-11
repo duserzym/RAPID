@@ -275,6 +275,7 @@ class TwinPresenter(QtCore.QObject):
         self._render_count: int = 0
         self._tick_count: int = 0
         self._irm_flash_origins: dict[tuple[int, str, float], float] = {}
+        self._overlay_states: dict[str, tuple[bool, float]] = {}
         self._active_now_s: float = float(self._now())
 
         self._timer = QtCore.QTimer(self)
@@ -382,12 +383,12 @@ class TwinPresenter(QtCore.QObject):
             self._surfaces.remove(widget)
         self._update_timer_state()
 
-    def has_visible_surface(self) -> bool:
+    def has_visible_surface(self, *, excluding: QtCore.QObject | None = None) -> bool:
         live: list[QtWidgets.QWidget] = []
         any_visible = False
         for surface in self._surfaces:
             try:
-                vis = _is_widget_truly_visible(surface)
+                vis = False if surface is excluding else _is_widget_truly_visible(surface)
                 live.append(surface)
                 any_visible = any_visible or vis
             except RuntimeError:
@@ -398,17 +399,13 @@ class TwinPresenter(QtCore.QObject):
 
     def eventFilter(self, watched: QtCore.QObject, event: QtCore.QEvent) -> bool:  # type: ignore[override]
         etype = event.type()
-        if etype in (
-            QtCore.QEvent.Type.Show,
-            QtCore.QEvent.Type.Hide,
-            QtCore.QEvent.Type.Close,
-            QtCore.QEvent.Type.WindowStateChange,
-        ):
-            if etype is QtCore.QEvent.Type.Show:
-                # Refresh before the first paint on show.
-                self.refresh(force=True)
-            else:
-                self._update_timer_state()
+        if etype is QtCore.QEvent.Type.Show:
+            # Refresh before the first paint on show.
+            self.refresh(force=True)
+        elif etype in (QtCore.QEvent.Type.Hide, QtCore.QEvent.Type.Close):
+            self._update_timer_state(excluding=watched)
+        elif etype is QtCore.QEvent.Type.WindowStateChange:
+            self._update_timer_state()
         return super().eventFilter(watched, event)
 
     def set_fixture_view(self, view: TwinView | None, *, now_s: float | None = None) -> None:
@@ -429,6 +426,7 @@ class TwinPresenter(QtCore.QObject):
         self._view = None
         self._last_visual_sig = None
         self._irm_flash_origins.clear()
+        self._overlay_states.clear()
         if was_unavailable:
             self.unavailable_changed.emit(False, "")
         return True
@@ -530,8 +528,26 @@ class TwinPresenter(QtCore.QObject):
             return True
         return self.irm_flash_alpha(self._view) > 0.0
 
-    def _update_timer_state(self) -> None:
-        if self.unavailable or not self.has_visible_surface():
+    def overlay_alpha(self, key: str, active: bool) -> float:
+        """Smoothstep 150 ms transition for noncritical overlays; instant under reduced motion."""
+        flag = bool(active)
+        if self._reduced_motion:
+            self._overlay_states[key] = (flag, self._active_now_s - OVERLAY_TRANSITION_S)
+            return 1.0 if flag else 0.0
+        prev = self._overlay_states.get(key)
+        if prev is None:
+            self._overlay_states[key] = (flag, self._active_now_s - OVERLAY_TRANSITION_S)
+            return 1.0 if flag else 0.0
+        prev_flag, changed_at = prev
+        if prev_flag != flag:
+            self._overlay_states[key] = (flag, self._active_now_s)
+            changed_at = self._active_now_s
+        u = (self._active_now_s - changed_at) / OVERLAY_TRANSITION_S
+        s = smoothstep(u)
+        return s if flag else 1.0 - s
+
+    def _update_timer_state(self, *, excluding: QtCore.QObject | None = None) -> None:
+        if self.unavailable or not self.has_visible_surface(excluding=excluding):
             if self._timer.isActive():
                 self._timer.stop()
             return

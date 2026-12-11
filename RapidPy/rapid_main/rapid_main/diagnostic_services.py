@@ -12,9 +12,10 @@ from .twin.model import (
     Axis, AxisSample, ChangerReading, Channel, FieldKind, FieldPhase, MotionPhase, MoveIntent,
     SquidReading, SusceptibilityReading, VacuumReading, ValueKind,
 )
-from .twin.producers import MotorFeedObserver, af_event, af_kind, emit, feed_for, field_event, scope
+from .twin.producers import MotorFeedObserver, af_event, af_kind, emit, feed_for, field_event, scope, pin_epoch
 
 import abc
+from contextlib import ExitStack
 import json
 import random
 import time
@@ -1014,6 +1015,7 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         self.apply_calibrated_af_result(ramp)
         return self._status
 
+    @pin_epoch
     def apply_calibrated_af_result(self, ramp, *, capture_monitor_peak=False):
         if self._controller is None or AdwinRampRequest is None:
             raise HardwareError("AF ADwin backend is not connected.")
@@ -1073,6 +1075,7 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
     def set_halt_check(self, check) -> None:
         self._halt_check = check
 
+    @pin_epoch
     def run_field_calibration_point(self, coil, drive_v, *, cancelled):
         if self._controller is None:
             raise HardwareError("AF ADwin backend is not connected.")
@@ -1092,12 +1095,7 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
     def recover_field(self) -> str:
         if self._controller is None:
             raise HardwareError("AF ADwin backend is not connected.")
-        try:
-            self._controller.recover_safe_field()
-        except Exception as exc:
-            self._observe_field_reset(FieldPhase.FAULT, str(exc), ok=False)
-            raise
-        self._observe_field_reset(FieldPhase.OFF, "DAC zero and relays off verified", verified=True, ok=True)
+        self._reset_observed(lambda: self._controller.recover_safe_field(), verify_dac=True)
         self._status = "AF processes stopped, ramp output zeroed and relay clear verified."
         self._communication_logger.info(self._status)
         return self._status
@@ -1110,9 +1108,8 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         )
         self._communication_logger.sent(payload, detail="AF safe field reset")
         try:
-            relay_word = self._controller.set_af_relays("off", one_chan_on=True)
+            relay_word = self._reset_observed(lambda: self._controller.set_af_relays("off", one_chan_on=True))
         except Exception as exc:
-            self._observe_field_reset(FieldPhase.FAULT, str(exc), ok=False)
             self._status = f"AF safe field reset failed: {exc}"
             self._communication_logger.error(
                 f"AF safe field reset failed: {exc}", payload=payload
@@ -1122,16 +1119,30 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
             _adwin_event_payload("set_af_relays_result", relay_word=int(relay_word)),
             detail="AF safe field reset confirmed",
         )
-        self._observe_field_reset(FieldPhase.RESET, "Relays off verified")
         self._status = "AF field reset confirmed."
         return self._status
 
-    def _observe_field_reset(self, phase, detail, *, verified=None, ok=None):
-        for field in (FieldKind.AF_AXIAL, FieldKind.AF_TRANSVERSE):
-            with scope(self, Channel[field.name], "af_reset") as operation_id:
-                event = "fault" if ok is False else "off" if verified else "relay_reset"
-                field_event(self, event, field, phase, operation_id,
-                            detail=detail, ok=ok, output_off_verified=verified)
+    @pin_epoch
+    def _reset_observed(self, reset, *, verify_dac=False):
+        if feed_for(self) is None:
+            return reset()
+        with ExitStack() as stack:
+            operations = tuple((field, stack.enter_context(scope(self, Channel[field.name], "af_reset", child=True)))
+                               for field in (FieldKind.AF_AXIAL, FieldKind.AF_TRANSVERSE))
+            for field, operation_id in operations:
+                field_event(self, "reset_started", field, FieldPhase.RESET, operation_id, kind=ValueKind.REQUESTED)
+            try:
+                result = reset()
+            except Exception as exc:
+                for field, operation_id in operations:
+                    field_event(self, "fault", field, FieldPhase.FAULT, operation_id, ok=False, detail=str(exc))
+                raise
+            for field, operation_id in operations:
+                field_event(self, "off" if verify_dac else "relay_reset", field,
+                            FieldPhase.OFF if verify_dac else FieldPhase.RESET, operation_id,
+                            relays_off_verified=True, dac_zero_verified=True if verify_dac else None,
+                            output_off_verified=True if verify_dac else None, ok=True if verify_dac else None)
+            return result
 
     def status(self) -> str:
         return self._status
@@ -1406,10 +1417,11 @@ class SquidBackendAdapter(_BaseBackend, SquidBackend):
         emit(self, "diagnostic_xyz", lambda stamp: SquidReading(stamp, role="diagnostic", moment_emu=moment))
         return moment
 
+    @pin_epoch
     def read_raw_xyz(self) -> tuple[float, float, float]:
         self._ensure_connected()
         raw = self.raw_client.read_xyz_raw()
-        emit(self, "diagnostic_raw", lambda stamp: SquidReading(stamp, role="diagnostic raw", dvm_v=tuple(raw)))
+        emit(self, "diagnostic_raw", lambda stamp: SquidReading(stamp, role="diagnostic raw", raw_xyz=tuple(raw)))
         return raw
 
     def read_susceptibility(self) -> float:
@@ -1828,6 +1840,7 @@ class DCMotorBackendAdapter(_BaseBackend, DCMotorBackend):
                 'axes': {name: asdict(axis) for name, axis in self._axes.items()},
                 'native_config': asdict(getattr(self._client, 'config', MotorControllerConfig()))}
 
+    @pin_epoch
     def _run_motion(self, action, names, parameters, call, *, asynchronous=False, timeout_s=360):
         from rapidpy_common.motor_diagnostic_safety import motor_axes_diagnostic_operation
         self._require_connected()
@@ -2009,7 +2022,8 @@ class DCMotorBackendAdapter(_BaseBackend, DCMotorBackend):
                 try:
                     self._require_target(result)
                 except Exception:
-                    self._client._observe_twin("proof", axis_cfg, result.final_position, False, "target verification")
+                    if getattr(self._client, "_twin_observer", None) is not None:
+                        self._client._observe_twin("proof", axis_cfg, result.final_position, False, "target verification")
                     raise
             return result.target, result.final_position, result.success
 
@@ -2125,7 +2139,7 @@ class DCMotorBackendAdapter(_BaseBackend, DCMotorBackend):
         offset = self._client.config.sample_hole_alignment_offset
         if geometry.use_xy_table:
             targets_xy = dict(zip(labels, geometry.xy_target(slot)))
-            if self._slot_from_readbacks(targets_xy) != slot:
+            if self._slot_from_readbacks(targets_xy, observed=False) != slot:
                 raise HardwareError('The XY targets must identify the selected calibrated slot.')
         else:
             geometry.chain_reference_counts(slot, offset)
@@ -2139,9 +2153,12 @@ class DCMotorBackendAdapter(_BaseBackend, DCMotorBackend):
             if targets is None:
                 counts = geometry.chain_target(slot, initial['Changer (X)'], offset)
                 targets = {'Changer (X)': counts}
-                if self._slot_from_readbacks(targets) != slot:
+                if self._slot_from_readbacks(targets, observed=False) != slot:
                     raise HardwareError('The chain target must identify the selected calibrated slot.')
             observations.append(dict(phase='command_targets', counts=targets))
+            emit(self, "slot_request", lambda stamp: ChangerReading(
+                stamp, requested_slot=slot, transfer_phase="move_to_slot",
+            ), kind=ValueKind.REQUESTED)
             for name, target in targets.items():
                 result = self._client.move_motor(self._axes[name], target, self._client.config.changer_speed,
                                                 wait_for_stop=False)
@@ -2150,16 +2167,20 @@ class DCMotorBackendAdapter(_BaseBackend, DCMotorBackend):
                 self._client.wait_for_motor_stop(self._axes[name])
             final = self._observe_stopped(names, observations, 'after_move')
             self._require_lift_clearance(final)
-            if (self._slot_from_readbacks(final) != slot
+            if (self._slot_from_readbacks(final, observed=False) != slot
                     or any(abs(final[name] - target) > abs(geometry.one_step) * .02 for name, target in targets.items())):
                 raise HardwareError('Stopped changer readbacks do not match the selected calibrated slot.')
             return float(slot)
 
         try:
-            return self._run_changer_motion('goto_hole', {'slot': slot, 'xy_targets': targets_xy}, move)
+            result = self._run_changer_motion('goto_hole', {'slot': slot, 'xy_targets': targets_xy}, move)
         except Exception:
             self._reference_connection_id = None
             raise
+        emit(self, "slot_verified", lambda stamp: ChangerReading(
+            stamp, requested_slot=slot, observed_slot=slot, transfer_phase="slot_verified", reference_verified=True,
+        ))
+        return result
 
     def read_hole(self, axis: str) -> float:
         self._require_connected()
@@ -2363,7 +2384,11 @@ class DCMotorBackendAdapter(_BaseBackend, DCMotorBackend):
             def sample(target):
                 stopped = move(target, 0)
                 self._settle_squid_scan(plan.settle_s)
-                return stopped, squid.read_raw_xyz()
+                raw = squid.read_raw_xyz()
+                emit(self, "squid_rod_point", lambda stamp: SquidReading(
+                    stamp, role="SQUID rod scan", raw_xyz=tuple(raw), lift_raw=stopped,
+                ))
+                return stopped, raw
 
             return scan_squid_rod(plan, sample, readings, cancelled=cancelled)
 
@@ -2397,7 +2422,11 @@ class DCMotorBackendAdapter(_BaseBackend, DCMotorBackend):
                 actual_angle = convert_pos_to_angle(self._client.read_position(turning_axis), full_rotation)
                 if abs(actual_angle - angle) > 5:
                     raise HardwareError('The turning axis no longer verifies the planned long-scan angle.')
-                return stopped, actual_angle, squid.read_raw_xyz()
+                raw = squid.read_raw_xyz()
+                emit(self, "uchannel_point", lambda stamp: SquidReading(
+                    stamp, role="U-channel scan", raw_xyz=tuple(raw), lift_raw=stopped, angle_deg=actual_angle,
+                ))
+                return stopped, actual_angle, raw
 
             return scan_uchannel(plan, sample, orient, readings, cancelled=cancelled)
 
@@ -2405,6 +2434,7 @@ class DCMotorBackendAdapter(_BaseBackend, DCMotorBackend):
             'uchannel_scan', config.changer.port, operator, cancelled, execute, min(plan.positions), plan.zero_target,
             timeout_s=360 + (30 + plan.settle_s) * plan.reading_budget, turn_angles=plan.angles)
 
+    @pin_epoch
     def _run_mounted_rod(self, plan, readings, evidence, sensor, connect_sensor, sensor_name, action,
                          port, operator, cancelled, execute, lower, upper, *, timeout_s, turn_angles=()):
         from .queue_instruments import QueueInstrumentLifetime

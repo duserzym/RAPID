@@ -190,7 +190,8 @@ class RawSquidTransport:
             data_reply=str(sample.data_reply),
         )
         emit(self, f"axis:{axis}", lambda stamp: SquidReading(
-            stamp, latch_id=reply.latch_id, role=f"raw {axis}",
+            stamp, latch_id=reply.latch_id, role=f"raw {axis}", axis=axis,
+            axis_count=reply.counts, axis_dvm_v=reply.dvm, axis_range=reply.range_value,
         ))
         return reply
 

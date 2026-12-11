@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
-from itertools import count
+from contextvars import ContextVar
+from functools import wraps
 
 from .model import (
     Axis, AxisSample, Channel, FieldKind, FieldReading, MoveIntent, MoveMode,
@@ -10,18 +11,42 @@ from .model import (
 )
 
 
+_pinned = ContextVar("twin_producer_epoch", default=())
+
+
 def feed_for(owner):
     # Some unavailable adapters handle every unknown attribute as a device error.
-    return getattr(owner, "__dict__", {}).get("_twin_feed")
+    feed = getattr(owner, "__dict__", {}).get("_twin_feed")
+    for bound_owner, bound_feed in reversed(_pinned.get()):
+        if bound_owner is owner:
+            return bound_feed
+        if feed is not None and bound_feed is not None and not feed.same_epoch_as(bound_feed):
+            return None
+    return feed
+
+
+def pin_epoch(operation):
+    """Keep an in-flight operation on the binding it started with."""
+    @wraps(operation)
+    def pinned(owner, *args, **kwargs):
+        feed = feed_for(owner)
+        token = _pinned.set((*_pinned.get(), (owner, feed)))
+        try:
+            return operation(owner, *args, **kwargs)
+        finally:
+            _pinned.reset(token)
+    return pinned
 
 
 def emit(owner, event, build, *, kind=ValueKind.OBSERVED, operation_id=None, simulated=None):
     feed = feed_for(owner)
+    if feed is None:
+        return
     if simulated is None:
         simulated = getattr(type(owner), "simulated", None)
         if isinstance(simulated, property):
             simulated = owner.__dict__.get("_simulated")
-    if feed is not None and (simulated is None or (feed.provenance is Provenance.SIMULATED) == simulated):
+    if simulated is None or (feed.provenance is Provenance.SIMULATED) == simulated:
         feed.emit(event, build, kind=kind, operation_id=operation_id)
 
 
@@ -63,7 +88,9 @@ def af_ramp(request, result=None, *, monitor_captured=False):
         down_v_s=request.slope_down,
         hold_s=request.hold_ms / 1000,
         drive_peak_v=request.ramp_peak_voltage,
-        monitor_target_v=request.peak_monitor_voltage,
+        monitor_target_v=request.peak_monitor_voltage if request.ramp_mode == 2 else None,
+        monitor_ceiling_v=request.peak_monitor_voltage if request.ramp_mode == 3 else None,
+        monitor_readback_v=getattr(result, "monitor_peak_v", None),
         monitor_peak_v=getattr(result, "monitor_peak_v", None) if monitor_captured else None,
         drive_actual_peak_v=getattr(result, "ramp_peak_v", None),
         io_rate_hz=request.io_rate_hz,
@@ -79,50 +106,52 @@ class MotorFeedObserver:
     def __init__(self, feed, *, chain=False):
         self.feed = feed
         self.axes = {1: Axis.CHAIN if chain else Axis.X, 2: Axis.TURN, 3: Axis.LIFT, 4: Axis.Y}
-        self.reads = count(1)
         self.active = {}
+        self.positions = {}
 
     def __call__(self, event, axis_config, *values):
-        if not self.feed.available:
+        if not self.feed.available or any(
+                bound_feed is not None and not self.feed.same_epoch_as(bound_feed)
+                for _, bound_feed in _pinned.get()):
             return
         axis = self.axes[axis_config.motor_id]
         if event in ("request", "halt_requested", "stop_requested"):
             self._request(event, axis, values)
             return
         operation_id = self.active.get(axis)
-        event_kind = event
         fields = {}
         if event == "telemetry":
             reading, = values
             position = reading.actual_position
             fields = dict(velocity_raw=reading.velocity_1, position_error_raw=reading.position_error,
                           torque_raw=reading.actual_torque)
-        elif event == "result":
-            result, = values
-            position = result.final_position
-            if result.success:
-                return  # The settle loop has already published its stop proof.
-            fields = dict(phase=MotionPhase.FAULT, detail="Motion did not reach its target")
+        elif event == "proof":
+            position, ok, detail = values
+            fields = dict(phase=MotionPhase.STOPPED if ok else MotionPhase.FAULT, detail=detail)
+        elif event == "limits":
+            switches, detail = values
+            position = self.positions.get(axis)
+            fields = dict(limit_hit=0 in switches, detail=detail)
         else:
             position, = values
             if event in ("stopped", "homed"):
                 fields = dict(phase=MotionPhase.STOPPED, homed=True if event == "homed" else None)
             elif event == "reference_reset":
                 self.active.pop(axis, None)
-        if event in ("position", "telemetry", "reference_reset", "homed"):
-            event_kind = event if event == "reference_reset" else f"{event}:{next(self.reads)}"
+        if position is None:
+            position = self.positions.get(axis)
+        if position is None:
+            return
+        self.positions[axis] = position
+        if event in ("reference_reset", "homed", "limits"):
             operation_id = None
-        self.feed.emit(event_kind, lambda stamp: AxisSample(stamp, axis, position,
-                       operation_id=operation_id, **fields), kind=ValueKind.OBSERVED,
-                       operation_id=operation_id)
-        if event == "stopped":
+        self.feed.emit(event, lambda stamp: AxisSample(
+            stamp, axis, position, operation_id=operation_id, **fields,
+        ), kind=ValueKind.OBSERVED, operation_id=operation_id if event == "stopped" else None)
+        if event == "stopped" or event == "proof" and fields["phase"] is MotionPhase.STOPPED:
             self.active.pop(axis, None)
 
     def _request(self, event, axis, values):
-        if event == "stop_requested" and axis in self.active:
-            # A stop write inside wait_for_motor_stop follows the observed settle.
-            # Its separate terminal proof is emitted by the wait's owner.
-            return
         channel = Channel[axis.name]
         with self.feed.operation_scope(channel, "motor", child=True) as operation_id:
             if operation_id is None:

@@ -139,6 +139,9 @@ def _motion(track, event, event_kind, reference_reset_s):
                 return track
             # A diagnostic readback can update the encoder without completing the operation.
             event = replace(event, phase=MotionPhase.UNKNOWN)
+    if (last is not None and intent is None and last.phase is MotionPhase.STOPPED
+            and event.phase is MotionPhase.UNKNOWN and event.position_raw == last.position_raw):
+        event = replace(event, phase=last.phase, homed=last.homed)
     if last is not None and last.phase is MotionPhase.FAULT and not (
             event.phase is MotionPhase.STOPPED and event.stamp.kind is ValueKind.OBSERVED):
         event = replace(event, phase=MotionPhase.FAULT)
@@ -255,11 +258,28 @@ class _Epoch:
             returned = event.confirmed and event.phase.lower() in ("returned", "complete", "idle")
             if returned:
                 event = replace(event, sample_height_counts=None)
-            elif current.sample_id == event.sample_id and event.sample_height_counts is None and event.confirmed:
+            elif current.sample_id == event.sample_id and event.sample_height_counts is None:
                 event = replace(event, sample_height_counts=current.sample_height_counts)
-        if isinstance(event, ChangerReading) and current is not None and event.stamp.kind is ValueKind.REQUESTED:
-            event = replace(event, observed_slot=current.observed_slot, original_slot=current.original_slot,
-                            specimen_held=current.specimen_held, reference_verified=current.reference_verified)
+        if isinstance(event, ChangerReading) and current is not None:
+            failed_move = event_kind == "result" and event.transfer_phase == "unverified"
+            event = replace(
+                event,
+                observed_slot=(current.observed_slot if event.observed_slot is None and not failed_move
+                               else event.observed_slot),
+                original_slot=current.original_slot if event.original_slot is None else event.original_slot,
+                reference_verified=(current.reference_verified if event.reference_verified is None and not failed_move
+                                    else event.reference_verified),
+                specimen_held=(current.specimen_held if event.specimen_held is None
+                               and event.transfer_phase != "unverified" else event.specimen_held),
+                transfer_phase=event.transfer_phase or current.transfer_phase,
+            )
+        if isinstance(event, VacuumReading) and current is not None and event.connected is True and not event.fault:
+            if event_kind == "pump_status":
+                event = replace(event, valve_connected=current.valve_connected)
+            elif event_kind == "valve_status":
+                event = replace(event, pump_on=current.pump_on)
+            elif event_kind == "snapshot":
+                event = replace(event, valve_connected=current.valve_connected)
         if isinstance(event, VacuumReading) and event.pressure_telemetry_available is False:
             event = replace(event, pressure_mtorr=None)
         if isinstance(event, VacuumReading) and current is not None and current.fault and not event.fault:

@@ -83,6 +83,9 @@ class TwinFeed:
     def available(self) -> bool:
         return self._drops is not None and self._store._state.snapshot.epoch == self.epoch
 
+    def same_epoch_as(self, other: TwinFeed) -> bool:
+        return self._store is other._store and self.epoch == other.epoch
+
     def operation_scope(self, channel: Channel, role: str, *, child: bool = False):
         return operation_scope(channel, role, feed=self, child=child)
 

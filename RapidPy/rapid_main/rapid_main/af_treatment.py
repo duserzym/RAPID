@@ -7,7 +7,7 @@ All physical interfaces are injected; this module never opens hardware.
 from __future__ import annotations
 
 from .twin.model import Channel, ValueKind, WorkflowReading
-from .twin.producers import af_kind, emit, scope
+from .twin.producers import af_kind, emit, scope, pin_epoch
 
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -253,11 +253,11 @@ class AfTreatmentService:
             bias_adapter.should_cancel = self.should_cancel
             bias_adapter.sleep = self.sleep
 
+    @pin_epoch
     def execute(self, plan: AfTreatmentPlan, *, sample_id: str, run_id: str) -> AfTreatmentRecord:
         phases, safe_errors = [], []
         completed, error, motion_started = 0, "", False
-        def phase(name, operation, *, motion=False):
-            channel = Channel[af_kind(plan.passes[0].ramp.coil).name] if plan.passes else Channel.WORKFLOW
+        def phase(name, operation, *, motion=False, channel=Channel.WORKFLOW):
             with scope(self, channel, name, child=True) as operation_id:
                 emit(self, f"phase_enter:{name}", lambda stamp: WorkflowReading(
                     stamp, run_id=run_id, sample_id=sample_id, label=plan.label, phase=name,
@@ -308,7 +308,8 @@ class AfTreatmentService:
                     remaining -= interval
                 cancelled()
                 if treatment_pass.ramp.field_mT > 0:
-                    phase(f"ramp_{index}", lambda p=treatment_pass: self.adapter.apply_calibrated_af(p.ramp))
+                    phase(f"ramp_{index}", lambda p=treatment_pass: self.adapter.apply_calibrated_af(p.ramp),
+                          channel=Channel[af_kind(treatment_pass.ramp.coil).name])
                 completed += 1
             cancelled()
             phase("rotate_reference", lambda: self.turning.rotate_to(360), motion=True)

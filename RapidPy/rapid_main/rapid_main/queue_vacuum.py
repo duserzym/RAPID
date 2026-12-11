@@ -7,7 +7,7 @@ import math
 import uuid
 
 from .twin.model import VacuumReading, ValueKind
-from .twin.producers import emit, feed_for
+from .twin.producers import emit, feed_for, pin_epoch
 
 from rapidpy_common.hardware_safety import HardwareSafetyError
 from rapidpy_common.queue_safety import QueueWorkflowSession, restart_vacuum_off_acknowledged
@@ -61,6 +61,9 @@ class QueueVacuumBinding:
         self._recovery_required = False
         self.shutdown_release = None
         self._validate_owner()
+
+    def set_twin_feed(self, feed):
+        self._twin_feed = feed
 
     def _validate_owner(self):
         if not isinstance(self.session, QueueWorkflowSession):
@@ -147,6 +150,7 @@ class QueueVacuumBinding:
         return self._set_enabled(enabled, motors_stopped_verified=motors_stopped_verified,
             specimen_secured=specimen_secured, field_outputs_off_verified=field_outputs_off_verified)
 
+    @pin_epoch
     def _set_enabled(self, enabled, *, pump_ready=False, motors_stopped_verified=False,
                      specimen_secured=False, field_outputs_off_verified=False, transfer_pose=None):
         self._validate_owner()
@@ -172,13 +176,13 @@ class QueueVacuumBinding:
             token = child.begin('vacuum', {'action': 'pump_ready' if pump_ready else 'enable' if enabled else 'release',
                                          'field_outputs_proof': field_proof,
                                          'transfer_pose': transfer_pose.record.to_dict() if transfer_pose else None}, self.profile)
-        record = self._apply_outputs(controller, enabled, pump_ready=pump_ready)
+        record, pressure = self._apply_outputs(controller, enabled, pump_ready=pump_ready)
         try:
             child.finish(token, self.profile, record)
         except Exception:
             self.error = 'Queue vacuum evidence could not be persisted; the original stage remains pending.'
             raise
-        self._observe_outputs(record)
+        self._observe_outputs(record, pressure)
         if record.error:
             raise HardwareSafetyError('Queue vacuum state remains unverified: ' + record.error)
         self.held = enabled or pump_ready
@@ -186,6 +190,7 @@ class QueueVacuumBinding:
         self.adapter.output_state_known = True
         return record
 
+    @pin_epoch
     def release_for_shutdown(self, evidence):
         """OFF only, using the current shutdown readiness record in the original stage."""
         from .queue_restart import QueueContainmentRecord
@@ -204,21 +209,22 @@ class QueueVacuumBinding:
         controller = self.adapter._require_controller()
         self._validate_controller(controller)
         self.shutdown_release = None
-        result = self._apply_outputs(controller, False)
+        result, pressure = self._apply_outputs(controller, False)
         if result.safe_state_confirmed and not restart_vacuum_off_acknowledged(result.raw_acknowledgements):
             error = 'Valve or pump reply did not positively acknowledge OFF.'
             self.error = error
             result = replace(result, safe_state_confirmed=False, output_state_acknowledged=False, error=error)
         if result.safe_state_confirmed:
             self.shutdown_release = result
-        self._observe_outputs(result)
+        self._observe_outputs(result, pressure)
         return result
 
-    def _observe_outputs(self, record):
+    def _observe_outputs(self, record, pressure):
         emit(self, "result", lambda stamp: VacuumReading(
             stamp, connected=True, pump_on=record.pump_enabled if record.output_state_acknowledged else None,
             valve_connected=record.valve_connected if record.output_state_acknowledged else None,
-            pressure_telemetry_available=False, fault=bool(record.error),
+            pressure_mtorr=pressure if pressure is not None and math.isfinite(pressure) and pressure >= 0 else None,
+            pressure_telemetry_available=self.profile["pressure_telemetry"], fault=bool(record.error),
             detail=record.error or "Command acknowledged",
         ), kind=ValueKind.REQUESTED if record.output_state_acknowledged else ValueKind.OBSERVED)
 
@@ -230,6 +236,7 @@ class QueueVacuumBinding:
             raise HardwareSafetyError('Native queue vacuum requires per-command acknowledgement evidence.')
         reset()
         error = ''
+        pressure = None
         try:
             if pump_ready:
                 controller.set_valve_connect(False)
@@ -259,7 +266,7 @@ class QueueVacuumBinding:
             valve_connected=enabled, output_state_acknowledged=not bool(error))
         if error:
             self.error = error
-        return record
+        return record, pressure
 
     def detach(self):
         self._validate_owner()

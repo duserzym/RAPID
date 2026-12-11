@@ -20,7 +20,7 @@ from rapid_main import software_version
 from rapid_main.communication_log import CommunicationLogger
 from rapid_main.config import AppConfig
 from rapid_main.queue_compiler import validate_average_count
-from .twin.model import Axis, ChangerReading, Source, WorkflowReading
+from .twin.model import Axis, ChangerReading, Source, SquidReading, SusceptibilityReading, ValueKind, WorkflowReading
 from .twin.producers import MotorFeedObserver, emit
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -240,7 +240,9 @@ class NoCommBackend:
         x = 1.23e-6 * math.exp(-self._step_count * 0.15) * math.cos(math.radians(self._step_count * 12.5))
         y = 1.23e-6 * math.exp(-self._step_count * 0.15) * math.sin(math.radians(self._step_count * 12.5))
         z = 0.5e-6 * math.exp(-self._step_count * 0.15)
-        return (x, y, z)
+        vector = (x, y, z)
+        emit(self, "squid", lambda stamp: SquidReading(stamp, role="Measurement", moment_emu=vector))
+        return vector
 
     def set_demag_step(self, label: str) -> None:
         self._step_count += 1
@@ -264,7 +266,11 @@ class NoCommBackend:
         return BracketedMeasurementBlock(zero, positions, zero, is_up=is_up, range_factor=range_factor)
 
     def read_susceptibility(self) -> float:
-        return 1e-3 * math.exp(-self._step_count * 0.1)
+        value = 1e-3 * math.exp(-self._step_count * 0.1)
+        emit(self, "susceptibility", lambda stamp: SusceptibilityReading(
+            stamp, phase="completed", corrected_cgs=value, reported_units="CGS", ok=True,
+        ))
+        return value
 
     def init_up(self, file_id: str) -> None:
         """No-op queue automation adapter for simulator mode."""
@@ -1236,6 +1242,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
             id_factory=lambda: f"susc-{uuid.uuid4().hex}",
         )
         service._twin_feed = self._twin_source(Source.SUSCEPTIBILITY)
+        self._observe_sample_height(sample_height)
         try:
             record = service.acquire(
                 sample_id=sample_id,
@@ -1496,6 +1503,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
                                        MotorTurningController(self._client,self._axes["turning"]),clock=options.get("clock"))
         with self._safety_operation("pulse", plan) as token:
             try:
+                self._observe_sample_height(sample_height)
                 record = service.execute(plan,sample_id=self._sample_name or "sample",run_id=self._run_id,
                                          sample_height=sample_height,orientation_deg=angle)
             except PulseTreatmentError as exc:
@@ -1510,7 +1518,8 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         from .squid_transport import MotorTurningController, MotorVerticalController
 
         af_label = label if peak_af_mT is None else f"AFZ{peak_af_mT:g}"
-        plan = plan_af_treatment(af_label, self._config.af_demag, self._sample_height())
+        sample_height = self._sample_height()
+        plan = plan_af_treatment(af_label, self._config.af_demag, sample_height)
         if peak_af_mT is not None:
             plan = AfTreatmentPlan(label, plan.target_position, plan.passes)
         self._ensure_connected()
@@ -1521,12 +1530,13 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
             should_cancel=self._halt_check,
             bias_adapter=self._arm_bias if peak_af_mT is not None else None,
             bias_mT=bias_mT,
+            twin_feed=self._twin_source(Source.AF),
             **({"sleep": self._acquisition_clock.sleep, "clock": self._acquisition_clock.now}
                if self._acquisition_clock is not None else {}),
         )
-        service._twin_feed = self._twin_source(Source.AF)
         with self._safety_operation("arm" if peak_af_mT is not None else "af", plan, bias_mT=bias_mT) as token:
             try:
+                self._observe_sample_height(sample_height)
                 record = service.execute(plan, sample_id=self._sample_name or "sample", run_id=self._run_id)
             except AfTreatmentError as exc:
                 self._af_treatment_records.append(exc.record)
@@ -1711,6 +1721,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         if geometry is None and self._bracketed is not None:
             return
         sample_height = self._sample_height()
+        self._observe_sample_height(sample_height)
         signature = (sample_height, self._sample_name) if geometry is not None else None
         if self._bracketed is not None and self._bracketed_geometry_signature == signature:
             return
@@ -1783,9 +1794,18 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
             communication_events_provider=transport.communication_events,
         )
         self._bracketed_geometry_signature = signature
+        self._bracketed_sample_height = sample_height
         self._acquisition_error = ""
         if getattr(self, "_twin_feeds", None):
             self._bind_bracketed_twin()
+
+    def _observe_sample_height(self, sample_height):
+        feed = self._twin_source(Source.WORKFLOW)
+        if feed is not None and self._sample_name:
+            feed.emit("specimen_geometry", lambda stamp: WorkflowReading(
+                stamp, run_id=self._run_id, sample_id=self._sample_name, label=self._treatment_label,
+                phase="specimen_geometry", confirmed=True, sample_height_counts=sample_height,
+            ), kind=ValueKind.OBSERVED)
 
     def _twin_source(self, source):
         return getattr(self, "_twin_feeds", {}).get(source)
@@ -1822,10 +1842,12 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
             feed = self._twin_source(Source.CAPTURE)
             capture._twin_feed = feed
             capture._twin_capture_context = None
-            if feed is not None:
+            if feed is not None and feed.available:
                 geometry = feed.geometry
                 lift = next(axis for axis in geometry.axes if axis.axis is Axis.LIFT)
-                height = abs(self._sample_height() * lift.unit_per_count) if lift.unit_per_count is not None else None
+                height_counts = getattr(self, "_bracketed_sample_height", None)
+                height = (abs(height_counts * lift.unit_per_count)
+                          if height_counts is not None and lift.unit_per_count is not None else None)
                 capture._twin_capture_context = dict(
                     lift_axis=lift, specimen_height_cm=height, squid_gain=service.config.axis_calibration,
                     range_factor=service.config.range_factor,

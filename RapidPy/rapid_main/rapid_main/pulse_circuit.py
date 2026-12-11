@@ -7,7 +7,7 @@ import time
 import uuid
 
 from .twin.model import Channel, FieldKind, FieldPhase, ValueKind
-from .twin.producers import field_event, scope
+from .twin.producers import field_event, scope, pin_epoch
 
 from .pulse_irm import plan_pulse_irm
 
@@ -83,6 +83,7 @@ class PulseCircuit:
         self.sleep,self.monotonic = sleep,monotonic
         self.clock = clock or (lambda:datetime.now(timezone.utc))
 
+    @pin_epoch
     def recover_safe_state(self,*,sample_id,run_id,clear_relays=True):
         """Zero/bleed only: never charge or assert the active-low fire switch."""
         with scope(self, Channel.IRM, "pulse_recovery", child=True) as operation_id:
@@ -150,6 +151,7 @@ class PulseCircuit:
             raise PulseCircuitError(record)
         return record
 
+    @pin_epoch
     def execute(self,plan,*,sample_id,run_id,position_for_pulse=None):
         with scope(self, Channel.IRM, "pulse", child=True) as operation_id:
             return self._execute(plan, sample_id, run_id, position_for_pulse, operation_id)

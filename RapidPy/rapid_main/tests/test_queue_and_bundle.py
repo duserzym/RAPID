@@ -375,7 +375,10 @@ class TestHardwareContracts(unittest.TestCase):
         cfg.motion.zero_pos = -25886
         cfg.motion.meas_pos = -30607
 
-        backend = QueueHardwareBackend(cfg)
+        with mock.patch.object(QueueHardwareBackend, "_build_component", return_value=None), \
+                mock.patch("rapid_main.hardware_contracts.MotorSerialClient") as motor:
+            motor.return_value.is_connected = True
+            backend = QueueHardwareBackend(cfg)
         backend._connected = True
 
         class _StubMeasurement:

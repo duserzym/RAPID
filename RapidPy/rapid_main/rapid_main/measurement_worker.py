@@ -31,8 +31,8 @@ Usage::
 """
 from __future__ import annotations
 
-from .twin.model import SquidReading, SusceptibilityReading, ValueKind, WorkflowReading
-from .twin.producers import emit
+from .twin.model import SquidEventKind, SquidReading, SusceptibilityReading, ValueKind, WorkflowReading
+from .twin.producers import emit, squid_event
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from contextlib import ExitStack
@@ -1090,13 +1090,17 @@ class MeasurementWorker(QtCore.QThread):
                     f"(attempt {latest['attempt']}): {latest['detail']}"
                 )
             try:
-                return self._coerce_squid_reading(squid_reading, label)
+                vector = self._coerce_squid_reading(squid_reading, label)
+                if attempt:
+                    squid_event(self, SquidEventKind.RECOVERY_PASSED, detail="Reacquired SQUID block validated")
+                return vector
             except ObservationIntegrityError as exc:
                 # Incoherent transport evidence is never recoverable by
                 # re-zeroing: the block and the reply stream disagree.
                 self._comm_warning(f"incoherent SQUID observation at {label}: {exc}")
                 raise
             except FluxCountDiscontinuityError as exc:
+                squid_event(self, SquidEventKind.DISCONTINUITY, detail=exc.validation.reason)
                 self._comm_warning(f"rejected SQUID block at {label}: {exc}")
                 recover = getattr(self._backend, "recover_flux_count_discontinuity", None)
                 if attempt >= retry_limit or not callable(recover):

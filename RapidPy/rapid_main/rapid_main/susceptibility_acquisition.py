@@ -13,7 +13,7 @@ tests supply the bridge and vertical-motion implementations.
 from __future__ import annotations
 
 from .twin.model import SusceptibilityReading, ValueKind
-from .twin.producers import emit
+from .twin.producers import emit, pin_epoch
 
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -174,6 +174,7 @@ class SusceptibilityAcquisitionService:
     def last_record(self) -> SusceptibilityAcquisitionRecord | None:
         return self._last_record
 
+    @pin_epoch
     def acquire(
         self,
         *,
