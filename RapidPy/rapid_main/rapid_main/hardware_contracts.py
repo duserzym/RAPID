@@ -247,7 +247,7 @@ class NoCommBackend:
         from .af_treatment import plan_af_treatment, plan_calibrated_af_ramp
         from .rockmag_legacy import plan_anisotropy_af, ANISOTROPY_AF_FAMILIES
         from .rrm_treatment import parse_rrm_request
-        from rapidpy_common.af_readback_guard import accepted_guard, simulate_guarded_peak
+        from rapidpy_common.af_readback_guard import AfCommissioningGuard, accepted_guard, simulate_guarded_peak
 
         cfg = self._config.af_demag
         height = self._config.motion.sample_height
@@ -267,7 +267,8 @@ class NoCommBackend:
         for ramp in ramps:
             if ramp.field_mT > 0:
                 guard = accepted_guard(dataclasses.asdict(cfg), ramp.coil, ramp.frequency_hz)
-                simulate_guarded_peak(guard, ramp.ramp_peak_v)
+                if not isinstance(guard, AfCommissioningGuard):
+                    simulate_guarded_peak(guard, ramp.ramp_peak_v)
 
     def restore_sequence_position(self, completed_steps: int) -> None:
         """Continue the synthetic decay from the retained sequence position."""
@@ -1405,7 +1406,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         method(label)
         self._treatment_label = str(label)
 
-    def validate_treatment_plan(self, labels: tuple[str, ...]) -> PreflightResult:
+    def validate_treatment_plan(self, labels: tuple[str, ...], *, confirm_commissioning=None) -> PreflightResult:
         """Reject live treatment families that have no production actuator."""
         from .rockmag_legacy import ANISOTROPY_AF_FAMILIES
 
@@ -1416,12 +1417,13 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         apply_thermal = getattr(self._measurement, "apply_thermal", None)
         for label in labels:
             if label.strip().upper().startswith("RRM"):
-                blockers.extend(self._rrm_blockers(label))
+                blockers.extend(self._rrm_blockers(label, confirm_commissioning=confirm_commissioning))
                 continue
             step_type, field_mT, bias_mT = _parse_demag_label(label)
             if (step_type in {"AF", "AFMAX", "AFZ", "ARM"} | ANISOTROPY_AF_FAMILIES
                     or (step_type == "IRM" and field_mT is not None)):
-                blockers.extend(self._actuator_blockers(label, step_type, field_mT, bias_mT))
+                blockers.extend(self._actuator_blockers(label, step_type, field_mT, bias_mT,
+                                                        confirm_commissioning=confirm_commissioning))
                 continue
             _thermal_type, temperature_c = _parse_thermal_label(label)
             if temperature_c is not None:
@@ -1452,8 +1454,9 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
             return PreflightResult.blocked(*blockers)
         return PreflightResult.pass_ok()
 
-    def _actuator_blockers(self, label: str, kind: str, field: float | None, bias: float | None) -> list[str]:
-        """Read-only request validation; no connection, ramp, or state mutation."""
+    def _actuator_blockers(self, label: str, kind: str, field: float | None, bias: float | None,
+                           *, confirm_commissioning=None) -> list[str]:
+        """Validate without hardware I/O, with optional commissioning acknowledgement."""
         from .diagnostic_services import DiagnosticContractError, plan_af_demag_command, validate_irm_request, validate_arm_request
         from .rockmag_legacy import ANISOTROPY_AF_FAMILIES
 
@@ -1480,7 +1483,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
                     reasons.append(f"actuator readiness unavailable: {exc}")
         try:
             if is_af:
-                self._plan_af_treatment(label)
+                self._plan_af_treatment(label, confirm_commissioning=confirm_commissioning)
             elif kind == "IRM":
                 from .treatment_labels import parse_field_treatment
                 self._plan_pulse_treatment(field, axis=parse_field_treatment(label).axis)
@@ -1491,7 +1494,8 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
                 peak = cfg.arm_peak_af if field is None else field
                 plan_arm_bias(cfg.arm_bias if bias is None else bias, cfg)
                 plan_af_treatment(f"AFZ{peak:g}", self._config.af_demag, self._sample_height())
-                reasons.extend(self._actuator_blockers(f"AFZ{peak:g}", "AFZ", peak, None))
+                reasons.extend(self._actuator_blockers(f"AFZ{peak:g}", "AFZ", peak, None,
+                                                       confirm_commissioning=confirm_commissioning))
         except (TypeError, ValueError, MotorHardwareError, DiagnosticContractError) as exc:
             reasons.append(str(exc))
         return [f"Treatment {label!r} blocked: {reason}" for reason in reasons]
@@ -1535,10 +1539,20 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
             self._pulse_treatment_records.append(record)
             self._finish_safety_operation(token, record)
 
-    def _plan_af_treatment(self, label):
+    def _admit_af_ramp(self, ramp, confirm):
+        from rapidpy_common.af_readback_guard import AfCommissioningGuard, accepted_guard
+        from .diagnostic_services import AfDemagBackendAdapter
+
+        if isinstance(self._af_demag, AfDemagBackendAdapter):
+            self._af_demag.admit_ramp_guard(ramp.coil, ramp.frequency_hz, confirm)
+        else:
+            guard = accepted_guard(dataclasses.asdict(self._config.af_demag), ramp.coil, ramp.frequency_hz)
+            if isinstance(guard, AfCommissioningGuard):
+                guard.require_acknowledgement()
+
+    def _plan_af_treatment(self, label, *, confirm_commissioning=None):
         from .af_treatment import plan_af_treatment
         from .rockmag_legacy import ANISOTROPY_AF_FAMILIES, plan_anisotropy_af
-        from rapidpy_common.af_readback_guard import accepted_guard
 
         cfg = self._config.af_demag
         if cfg.ramp_dac_chan != 1 or not 1 <= cfg.monitor_adc_chan <= 16:
@@ -1546,10 +1560,9 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         family = _parse_demag_label(label)[0]
         planner = plan_anisotropy_af if family in ANISOTROPY_AF_FAMILIES else plan_af_treatment
         plan = planner(label, cfg, self._sample_height())
-        station = dataclasses.asdict(cfg)
         for item in plan.passes:
             if item.ramp.field_mT > 0:
-                accepted_guard(station, item.ramp.coil, item.ramp.frequency_hz)
+                self._admit_af_ramp(item.ramp, confirm_commissioning)
         return plan
 
     def _execute_af_treatment(self, label: str, *, peak_af_mT=None, bias_mT=None) -> None:
@@ -1587,13 +1600,12 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
             self._af_treatment_records.append(record)
             self._finish_safety_operation(token, record)
 
-    def _rrm_blockers(self, label):
+    def _rrm_blockers(self, label, *, confirm_commissioning=None):
         reasons = []
         try:
             from .rrm_treatment import plan_rrm_treatment
-            from rapidpy_common.af_readback_guard import accepted_guard
             plan = plan_rrm_treatment(label, self._config, sample_height=self._sample_height())
-            accepted_guard(dataclasses.asdict(self._config.af_demag), plan.ramp.coil, plan.ramp.frequency_hz)
+            self._admit_af_ramp(plan.ramp, confirm_commissioning)
             if plan.bias_mT is not None:
                 bias = getattr(self, "_arm_bias", None)
                 if bias is None or not callable(getattr(bias, "set_bias_mT", None)) or bias.simulated or not bias.is_connected():

@@ -20,7 +20,7 @@ from dataclasses import dataclass, asdict
 from typing import Mapping, Protocol, runtime_checkable
 
 from rapidpy_common.af_history import coil_calibration, run_observed
-from rapidpy_common.af_readback_guard import accepted_guard, simulate_guarded_peak
+from rapidpy_common.af_readback_guard import AfCommissioningGuard, AfCommissioningSession, accepted_guard, simulate_guarded_peak
 from rapidpy_common.hardware import (
     HardwareError,
     MotorAxisConfig,
@@ -907,7 +907,8 @@ class AfDemagNoCommBackend(_BaseBackend, AfDemagBackend):
         if command.calibrated_ramp is not None:
             ramp = command.calibrated_ramp
             guard = accepted_guard(asdict(self._cfg), ramp.coil, ramp.frequency_hz)
-            simulate_guarded_peak(guard, ramp.ramp_peak_v)
+            if not isinstance(guard, AfCommissioningGuard):
+                simulate_guarded_peak(guard, ramp.ramp_peak_v)
         elif self._cfg.enabled:
             raise HardwareError("Accepted axial AF drive calibration is required to simulate an armed ramp.")
         self.commands.append(command)
@@ -944,6 +945,7 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         self._last_result = None
         self._status = "AF ADwin backend not connected"
         self.history_warning = None
+        self.commissioning = AfCommissioningSession()
         self._ramp_xml = []
         self._halt_check = None
         from .af_thermal import AfThermalProtection
@@ -1078,8 +1080,14 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         return result
 
     def validate_ramp_guard(self, request):
-        guard = accepted_guard(asdict(self._cfg), request.active_coil, request.sine_freq_hz)
+        guard = self.admit_ramp_guard(request.active_coil, request.sine_freq_hz)
         guard.register_limits(request, getattr(self._cfg, f"{request.active_coil}_ramp_max_v"))
+        return guard
+
+    def admit_ramp_guard(self, coil, frequency_hz, confirm=None):
+        guard = accepted_guard(asdict(self._cfg), coil, frequency_hz, session=self.commissioning)
+        if isinstance(guard, AfCommissioningGuard):
+            guard.require_acknowledgement(confirm)
         return guard
 
     def _history_calibration(self, coil):

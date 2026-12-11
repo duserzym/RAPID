@@ -116,9 +116,9 @@ class NativeTransverseScanTests(unittest.TestCase):
                 self.assertEqual(record["operation"]["coil"], coil)
                 self.events.clear()
 
-    def test_field_calibration_refuses_to_start_without_accepted_drive_transfer(self):
+    def test_field_calibration_refuses_to_start_without_commissioning_acknowledgement(self):
         self.config.af_demag.axial_drive_calibration = []
-        with self.assertRaisesRegex(ValueError, "Accepted axial AF DAC/monitor/field calibration"):
+        with self.assertRaisesRegex(ValueError, "Readback guard in commissioning mode.*axial"):
             self.station.calibrate("axial", .1, .3, 3, 14, **self.options)
         self.assertFalse(self.events)
         self.meter.connect.assert_not_called()

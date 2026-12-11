@@ -299,6 +299,7 @@ class NativeTransverseScan:
         ramp = plan_calibrated_af_ramp("Transverse probe scan", plan.field_mT, "transverse", self.config.af_demag)
         if ramp.monitor_peak_v <= 0 or ramp.ramp_peak_v <= 0:
             raise ValueError("The requested field does not produce a nonzero calibrated ramp.")
+        self.af.admit_ramp_guard(ramp.coil, ramp.frequency_hz)
         reserved_ports = set(self.config.motor_station.ports.values())
         reserved_ports.update(getattr(device, "port", "") for device in (
             self.config.squid, self.config.susceptibility, self.config.vacuum,

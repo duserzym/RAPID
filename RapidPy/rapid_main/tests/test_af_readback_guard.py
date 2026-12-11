@@ -1,6 +1,7 @@
 """Exercise the guarded controller against an ADwin timer-process fake."""
 
-from dataclasses import asdict
+from contextlib import nullcontext
+from dataclasses import asdict, replace
 import json
 import os
 from types import SimpleNamespace
@@ -8,10 +9,16 @@ import unittest
 from unittest.mock import Mock, patch
 
 from rapidpy_common import af_history
-from rapidpy_common.adwin_af import AdwinAFController, AdwinBoardConfig, AdwinCoilLimits, AdwinRampRequest
-from rapidpy_common.af_readback_guard import AfReadbackAbort, accepted_guard, simulate_guarded_peak
+from rapidpy_common.adwin_af import (
+    AdwinAFController, AdwinBoardConfig, AdwinCoilLimits, AdwinDenseCaptureRequest, AdwinRampRequest,
+)
+from rapidpy_common.af_readback_guard import (
+    AfCommissioningSession, AfReadbackAbort, accepted_guard, commissioning_drive_calibration,
+    simulate_guarded_peak,
+)
 from rapid_main.config import AppConfig
-from rapid_main.hardware_contracts import build_measurement_backend
+from rapid_main.diagnostic_services import AfDemagBackendAdapter
+from rapid_main.hardware_contracts import QueueHardwareBackend, build_measurement_backend
 from tests.af_fakes import configured_af
 
 
@@ -25,6 +32,7 @@ class RampFake:
         self.scale = scale
         self.traffic = []
         self.bulk_reads = []
+        self.peak_reads = []
         self.fpars = {}
         controller = self.controller = object.__new__(AdwinAFController)
         controller.board = AdwinBoardConfig()
@@ -79,6 +87,7 @@ class RampFake:
         return {5: 122, 6: 122, 7: 30, 8: 60}[index]
 
     def get_fpar(self, index):
+        self.peak_reads.append(index)
         return {4: self.scale * self.drive, 5: self.drive, 32: 1., 6: .0001, 7: 100.}[index]
 
     def get_data(self, number, first, count):
@@ -94,13 +103,13 @@ class RampFake:
 class AfReadbackGuardTests(unittest.TestCase):
     request = AdwinRampRequest(1., 1., .5, 100., .5, "axial", ramp_mode=2, hold_ms=100, io_rate_hz=10000.)
 
-    def run_fake(self, board, *, guard=None, warning=None, capture=True, writer=None):
+    def run_fake(self, board, *, guard=None, warning=None, capture=True, writer=None, request=None):
         controller = board.controller
         with (patch("rapidpy_common.adwin_af.time.sleep", side_effect=board.sleep),
               patch("rapidpy_common.adwin_af.time.monotonic", side_effect=lambda: board.now),
               patch.object(af_history, "_WRITER", writer or Mock()),
               patch.dict(os.environ, {"RAPID_AF_HISTORY_DISABLED": "0"})):
-            return af_history.run_observed(controller, controller.run_ramp, self.request, source="rapid_main",
+            return af_history.run_observed(controller, controller.run_ramp, request or self.request, source="rapid_main",
                                            operation="treatment", guard=guard, capture_waveform=capture, warning=warning)
 
     def test_underreading_aborts_through_verified_safe_field_and_records_cause(self):
@@ -159,7 +168,119 @@ class AfReadbackGuardTests(unittest.TestCase):
         self.assertEqual(board.traffic[-2:], [("clear",), ("sleep", .3)])
         self.assertIn("monitor capture unavailable", warning.call_args_list[0].args[0])
 
-    def test_simulation_uses_transfer_and_rejects_an_unaccepted_coil(self):
+    def test_commissioning_requires_acknowledgement_and_preserves_legacy_traffic(self):
+        cfg = configured_af(axial_drive_calibration=[], axial_ramp_max_v=.8)
+        board, legacy, writer = RampFake(0.), RampFake(0.), Mock()
+        session = AfCommissioningSession()
+        guard = accepted_guard(asdict(cfg), "axial", 100., session=session)
+        with self.assertRaisesRegex(ValueError, "WARNING  Readback guard in commissioning mode.*axial"):
+            self.run_fake(board, guard=guard, writer=writer)
+        self.assertEqual(board.traffic, [])
+        writer.submit.assert_not_called()
+
+        session.acknowledge()
+        self.run_fake(legacy, capture=False)
+        self.run_fake(board, guard=guard, writer=writer, capture=False)
+        self.assertEqual(json.dumps(board.traffic).encode(), json.dumps(legacy.traffic).encode())
+        self.assertEqual(board.peak_reads, legacy.peak_reads)
+        self.assertEqual(board.fpars[36], .8)
+        self.assertEqual([read[0] for read in board.bulk_reads], [31, 32])
+        record = writer.submit.call_args.args[0]
+        self.assertEqual(record.metadata["guard_mode"], "commissioning")
+        self.assertEqual(record.metadata["outcome"], "ok")
+        self.assertEqual(len(record.counts), 120)
+        self.assertEqual(len(record.drive_counts), 120)
+
+    def test_commissioning_enforces_station_cap_and_warns_after_baseline(self):
+        session = AfCommissioningSession()
+        session.acknowledge()
+        cfg = configured_af(axial_ramp_max_v=.8)  # 110 Hz lacks an accepted transfer.
+        guard = accepted_guard(asdict(cfg), "axial", 110., session=session)
+        request = replace(self.request, sine_freq_hz=110.)
+        board = RampFake(0., nominal_limit=5.)
+        with self.assertRaisesRegex(ValueError, "DAC limit of 0.8 V"):
+            self.run_fake(board, guard=guard, request=replace(request, ramp_peak_voltage=.81))
+        self.assertEqual(board.traffic, [])
+        self.run_fake(RampFake(1., nominal_limit=5.), guard=guard, request=request)
+        writer, warning = Mock(), Mock()
+        with self.assertLogs(af_history.__name__, "WARNING"):
+            self.run_fake(board, guard=guard, request=request, writer=writer, warning=warning)
+        self.assertEqual(board.fpars[36], .8)
+        self.assertIn("ratio drift", writer.submit.call_args.args[0].metadata["guard_warning"])
+        self.assertIn("110 Hz", warning.call_args.args[0])
+
+    def test_main_admission_acknowledges_once_and_leaves_calibrated_guard_active(self):
+        cfg = AppConfig(af_demag=configured_af(axial_drive_calibration=[], axial_ramp_max_v=.8))
+        cfg.general.nocomm = False
+        cfg.motion.sample_top, cfg.motion.sample_bottom = 4000, 1000
+        board = RampFake(0.)
+        thermal = Mock()
+        thermal.cooling.return_value = nullcontext()
+        with patch("rapid_main.diagnostic_services._verify_adwin_controller", return_value=1):
+            adapter = AfDemagBackendAdapter(cfg.af_demag, controller=board.controller, thermal=thermal)
+        queue = object.__new__(QueueHardwareBackend)
+        queue._config, queue._af_demag = cfg, adapter
+        queue._measurement = Mock()
+        with self.assertRaisesRegex(ValueError, "commissioning mode"):
+            adapter._run_protected_ramp(self.request)
+        thermal.cooling.assert_not_called()
+        with patch.multiple(QueueHardwareBackend, has_unresolved_pulse_fault=False, has_unresolved_rotation_fault=False):
+            result = queue.validate_treatment_plan(("AFZ50",))
+            self.assertFalse(result.ok)
+            self.assertIn("commissioning mode", result.blockers[0])
+            confirm = Mock(return_value=True)
+            self.assertTrue(queue.validate_treatment_plan(("AFZ50", "AFZ60"), confirm_commissioning=confirm).ok)
+            confirm.assert_called_once()
+            self.assertTrue(queue.validate_treatment_plan(("AFZ50",)).ok)
+        self.assertEqual(board.traffic, [])
+        writer = Mock()
+        with (patch("rapidpy_common.adwin_af.time.sleep", side_effect=board.sleep),
+              patch("rapidpy_common.adwin_af.time.monotonic", side_effect=lambda: board.now),
+              patch.object(af_history, "_WRITER", writer),
+              patch.dict(os.environ, {"RAPID_AF_HISTORY_DISABLED": "1"})):
+            adapter._run_protected_ramp(self.request)
+        self.assertEqual(writer.submit.call_args.args[0].metadata["guard_mode"], "commissioning")
+        self.assertEqual([read[0] for read in board.bulk_reads], [31, 32])
+        cfg.af_demag.axial_drive_calibration = [[1., 1., 100.], [2., 2., 200.]]
+        self.assertEqual(adapter.validate_ramp_guard(self.request).mode, "calibrated")
+
+    def test_commissioning_dense_capture_preserves_full_buffers_and_station_cap(self):
+        board = RampFake(1., nominal_limit=5.)
+        session = AfCommissioningSession()
+        session.acknowledge()
+        cfg = configured_af(axial_drive_calibration=[], axial_ramp_max_v=.8)
+        guard = accepted_guard(asdict(cfg), "axial", 100., session=session)
+        request = AdwinDenseCaptureRequest(100., .5, 10000., .1, 1, 1, active_coil="axial",
+                                           ramp_up_slope_vps=1., ramp_down_slope_vps=1.)
+        controller = board.controller
+        with self.assertRaisesRegex(ValueError, "DAC limit"):
+            controller.run_dense_loopback(replace(request, amplitude_v=.81), guard=guard)
+        self.assertEqual(board.traffic, [])
+        writer = Mock()
+        with (patch("rapidpy_common.adwin_af.time.sleep", side_effect=board.sleep),
+              patch("rapidpy_common.adwin_af.time.monotonic", side_effect=lambda: board.now),
+              patch.object(af_history, "_WRITER", writer)):
+            capture = af_history.run_observed(controller, controller.run_dense_loopback, request,
+                                              source="af_tuner", operation="dense_capture", guard=guard)
+        self.assertEqual(capture.in_count, 112)
+        self.assertEqual(board.fpars[36], .8)
+        record = writer.submit.call_args.args[0]
+        self.assertEqual(record.metadata["guard_mode"], "commissioning")
+        self.assertEqual((len(record.counts), len(record.drive_counts)), (120, 120))
+
+    def test_build_reviewable_transfer_from_commissioning_history(self):
+        metadata = dict(guard_mode="commissioning", outcome="ok", simulated=False, chain="coil firing", coil="axial",
+                        peak_source="adc_samples", drive_peak_source="dac_command_samples", board=1, process=1,
+                        process_file="sineout.T91", boot_file="ADwin9.btl", firmware_version=1,
+                        ramp_dac_chan=1, monitor_adc_chan=1, axial_relay_bit=0, transverse_relay_bit=1,
+                        ramp={"sine_freq_hz": 100.}, drive_peak_v=.2, measured_peak_v=.1)
+        higher = dict(metadata, drive_peak_v=.5, measured_peak_v=.25, gaussmeter_peak_mT=-40.)
+        self.assertEqual(commissioning_drive_calibration([(higher, None), (metadata, -20.)]),
+                         [[.2, .1, 20.], [.5, .25, 40.]])
+        with self.assertRaisesRegex(ValueError, "one coil"):
+            commissioning_drive_calibration([(metadata, 20.), (dict(higher, monitor_adc_chan=2), None)])
+
+    def test_simulation_uses_transfer_when_available(self):
         cfg = AppConfig(af_demag=configured_af())
         cfg.general.nocomm = True
         cfg.motion.sample_top, cfg.motion.sample_bottom = 4000, 1000
@@ -169,5 +290,4 @@ class AfReadbackGuardTests(unittest.TestCase):
         with self.assertRaisesRegex(AfReadbackAbort, "monitor too low"):
             simulate_guarded_peak(guard, .5, monitor_scale=.6)
         cfg.af_demag.axial_drive_calibration = []
-        with self.assertRaisesRegex(ValueError, "Accepted axial AF"):
-            simulator.set_demag_step("AFZ50")
+        simulator.set_demag_step("AFZ50")

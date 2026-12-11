@@ -645,14 +645,14 @@
         description: [
           "Tracks the VB6 AF tuner workflow while modernising communications, visualization, and operator guidance.",
           "Currently focused on hardware parity, coil routing clarity, and safer tuning feedback.",
-          "The firing history backend captures monitor ADC and commanded DAC waveforms after RAPID treatments and auto-tune points. It records drive-to-readback ratios, distortion and available 908A peaks. The readback guard and capture have been tested with fakes. Bench qualification and the tuner History view are pending."
+          "The firing history backend captures monitor ADC and commanded DAC waveforms after RAPID treatments and auto-tune points. For a coil and frequency without an accepted drive calibration, acknowledge the commissioning warning to fire within the configured ADwin DAC limits and record readback. Ratio drift warns after the ramp. Calibrated operation can abort on a readback mismatch. Commissioning and the guard have been tested with fakes. Bench qualification and the tuner History view are pending."
         ],
         launch: "conda activate paleomag\npython RapidPy/af_tuner/main.py",
         notes: [
           "Uses the shared ADwin backend and shared RapidPy theming.",
           "From the RAPID checkout, run python RapidPy/rapidpy_common/af_history.py list to browse records, or use the export subcommand for CSV. The reader uses standard Python and opens no hardware.",
-          "Guarded auto-tuning requires the ADwin station setup and accepted DAC, monitor and field calibration at each sweep frequency.",
-          "On Windows, history defaults to %LOCALAPPDATA%/RAPID/af_history. Set RAPID_AF_HISTORY_DIR to use another local folder or RAPID_AF_HISTORY_DISABLED=1 to skip recording."
+          "Auto-tuning requires matching ADwin station wiring and configured coil DAC limits. Acknowledge commissioning once per app session, and pair recorded firings with 908A peaks to build a transfer for operator review.",
+          "On Windows, history defaults to %LOCALAPPDATA%/RAPID/af_history. Set RAPID_AF_HISTORY_DIR to use another local folder. RAPID_AF_HISTORY_DISABLED=1 skips routine recording; commissioning still records."
         ],
         links: [
           ["App source folder", "RapidPy/af_tuner", "https://github.com/duserzym/RAPID/tree/main/RapidPy/af_tuner"],

@@ -482,6 +482,7 @@ class _AdaptivePanelStack(QtWidgets.QStackedWidget):
 
 class MainWindow(QtWidgets.QMainWindow):
     af_history_warning = QtCore.Signal(str)
+    af_commissioning_notice = QtCore.Signal(str)
 
     def __init__(self) -> None:
         super().__init__()
@@ -520,6 +521,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._shutdown_timer.setSingleShot(True)
         self._shutdown_timer.timeout.connect(self._retry_shutdown)
         self._external_process_leases: dict[int, tuple[object, list[object], QtCore.QTimer]] = {}
+        from rapidpy_common.af_readback_guard import AfCommissioningSession
+        self._af_commissioning = AfCommissioningSession(self.af_commissioning_notice.emit)
         self._rebuild_diagnostic_backends(nocomm=bool(self.config.general.nocomm))
         self._measurement_backend: MeasurementAutomationBackend = build_measurement_backend(
             self.config,
@@ -588,6 +591,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._glass_elevation_timer.start(0)
         self._build_statusbar()
         self.af_history_warning.connect(self.set_status)
+        self.af_commissioning_notice.connect(self._show_af_commissioning)
         self._build_menu()
         self._restore_layout_state()
 
@@ -1065,6 +1069,10 @@ class MainWindow(QtWidgets.QMainWindow):
         sb.addWidget(self._sb_sample, 1)
         sb.addWidget(_vline(), 0)
         sb.addWidget(self._sb_runtime, 2)
+        self._sb_af_commissioning = QtWidgets.QLabel()
+        self._sb_af_commissioning.setWordWrap(True)
+        self._sb_af_commissioning.hide()
+        sb.addPermanentWidget(self._sb_af_commissioning, 3)
         sb.addPermanentWidget(self._sb_time)
 
     def _update_runtime_display(
@@ -2673,6 +2681,41 @@ class MainWindow(QtWidgets.QMainWindow):
         for backend in (self._af_demag_backend, getattr(self._measurement_backend, "_af_demag", None)):
             if isinstance(backend, AfDemagBackendAdapter):
                 backend.history_warning = self.af_history_warning.emit
+                backend.commissioning = self._af_commissioning
+
+    @QtCore.Slot(str)
+    def _show_af_commissioning(self, message):
+        previous = self._sb_af_commissioning.text()
+        self._sb_af_commissioning.setText(f"{previous}\n{message}" if previous else message)
+        self._sb_af_commissioning.show()
+
+    def _confirm_af_commissioning(self, message):
+        buttons = QtWidgets.QMessageBox.StandardButton
+        return QtWidgets.QMessageBox.question(
+            self, "AF admission", message + "\n\nAcknowledge commissioning for this app session?",
+            buttons.Yes | buttons.No, buttons.No,
+        ) == buttons.Yes
+
+    def admit_treatment_plan(self, labels):
+        backend = self._measurement_backend
+        if not isinstance(backend, QueueHardwareBackend):
+            return True
+        declined = False
+
+        def confirm(message):
+            nonlocal declined
+            if not declined:
+                declined = not self._confirm_af_commissioning(message)
+            return not declined
+
+        # The worker revalidates its eligible steps under the existing preflight.
+        backend.validate_treatment_plan(tuple(labels), confirm_commissioning=confirm)
+        return not declined
+
+    def _admit_diagnostic_af(self, coil):
+        cfg = self.config.af_demag
+        self._af_demag_backend.admit_ramp_guard(coil, getattr(cfg, f"{coil}_frequency_hz"),
+                                               self._confirm_af_commissioning)
 
     def _rebuild_diagnostic_backends(self, *, nocomm: bool) -> None:
         """Build the diagnostic backends, failing closed in hardware mode.
@@ -2962,7 +3005,8 @@ class MainWindow(QtWidgets.QMainWindow):
             manual_arm = None
             if not self.config.general.nocomm:
                 manual_arm = ManualArmTreatment(self._measurement_backend, Path(self.config.general.data_dir) / "manual_treatments")
-            dialog = IrmArmDialog(self, backend=manual_arm or self._irm_arm_backend, manual_arm=manual_arm)
+            dialog = IrmArmDialog(self, backend=manual_arm or self._irm_arm_backend, manual_arm=manual_arm,
+                                  admit_treatments=self.admit_treatment_plan)
             dialog.setWindowIcon(self.windowIcon())
             dialog.exec()
         except (DeviceOwnershipError, RuntimeError) as exc:
@@ -3066,8 +3110,10 @@ class MainWindow(QtWidgets.QMainWindow):
 
             if (manual or zero) and not simulated:
                 from .dialogs.transverse_legacy import LegacyTransverseScanDialog
-                return LegacyTransverseScanDialog(parent, station, acquire, manual=manual, zero=zero)
-            return TransverseScanDialog(parent, station, acquire, simulated=simulated)
+                return LegacyTransverseScanDialog(parent, station, acquire, manual=manual, zero=zero,
+                                                  admit_firing=self._admit_diagnostic_af)
+            return TransverseScanDialog(parent, station, acquire, simulated=simulated,
+                                        admit_firing=None if simulated else self._admit_diagnostic_af)
 
         self._run_owned_dialog("transverse_probe", HELPER, create, modal=False)
 
@@ -3121,6 +3167,9 @@ class MainWindow(QtWidgets.QMainWindow):
                        if recovery else "Confirm the coils are clear and ready for axial and transverse maximum-field ramps.")
             if QtWidgets.QMessageBox.question(self, label, message) != QtWidgets.QMessageBox.StandardButton.Yes:
                 return
+            if not recovery:
+                for coil in ("axial", "transverse"):
+                    self._admit_diagnostic_af(coil)
             resources = ("measurement", "changer", "af_demag", "vacuum", "irm")
             acquire = self._ownership.acquire_many if recovery else self.acquire_devices
             lease = acquire(resources, "clean_coils", allow_reentrant=False)
@@ -3171,7 +3220,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 lease = self._ownership.acquire_many(resources, HELPER, allow_reentrant=False)
             else:
                 lease = self.acquire_devices(resources, HELPER, allow_reentrant=False)
-            dialog = AfFieldCalibrationDialog(self, station, simulated=simulated)
+            dialog = AfFieldCalibrationDialog(self, station, simulated=simulated,
+                                              admit_firing=None if simulated else self._admit_diagnostic_af)
             self._companion_af_dialog = dialog
             try:
                 accepted = dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted

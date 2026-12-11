@@ -1153,7 +1153,9 @@
           <code>frmAFTuner</code>. Manages ADwin-driven AF ramps,
           relay selection, and field calibration curves.
           The shared backend records ADC and DAC waveforms after RAPID treatments and auto-tune points.
-          A calibration-based drive cap and readback guard have been tested with fakes.
+          With no accepted drive calibration, commissioning allows acknowledged firings within configured DAC limits
+          and records readback for diagnosis and calibration. Calibrated firings use an abort-on-mismatch guard.
+          Both modes have been tested with fakes.
           Bench qualification and interactive history plots are pending.
         </p>
         <ul class="module-specs">

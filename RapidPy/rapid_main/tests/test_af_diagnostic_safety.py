@@ -151,9 +151,16 @@ class AfTunerWorkerSafetyTests(AfDiagnosticFixture, unittest.TestCase):
         return self.tuner.AutoTuneWorker(self.tuner.BackendConfig(), AdwinCoilLimits(), 800., 810., 10.,
                                           100, 10000., .5, .5, "axial")
 
-    def capture(self):
+    def capture(self, *, commissioning=None, calibrated=True):
+        from tests.af_fakes import configured_af
+        station = asdict(configured_af(axial_frequency_hz=800.))
+        if not calibrated:
+            station["axial_drive_calibration"] = []
+        guard_station = patch.object(self.tuner, "load_guard_station", return_value=station)
+        guard_station.start()
+        self.addCleanup(guard_station.stop)
         return self.tuner.DenseCaptureWorker(self.tuner.BackendConfig(), AdwinCoilLimits(), "axial", 800., .5,
-                                             100, 10000., 1., 1., 10, "test capture")
+                                             100, 10000., 1., 1., 10, "test capture", commissioning=commissioning)
 
     def observe(self, worker):
         self.failures, self.finished = [], []
@@ -204,6 +211,25 @@ class AfTunerWorkerSafetyTests(AfDiagnosticFixture, unittest.TestCase):
         self.assertEqual(self.finished, [None])
         self.controller.recover_safe_field.assert_called_once()
         self.assertEqual(self.store.read()["record"]["observations"][0]["capture"]["dac_v"], [0., .5])
+
+    def test_commissioning_capture_requires_session_acknowledgement_before_connection(self):
+        from rapidpy_common.af_readback_guard import AfCommissioningSession
+
+        notice, confirm = Mock(), Mock(return_value=True)
+        session = AfCommissioningSession(notice)
+        worker = self.capture(commissioning=session, calibrated=False)
+        self.observe(worker)
+        worker.run()
+        self.assertIn("Readback guard in commissioning mode", self.failures[0])
+        self.controller.run_dense_loopback.assert_not_called()
+        self.assertIsNone(self.store.pending())
+        worker.prepare(confirm)
+        worker.prepare(confirm)
+        confirm.assert_called_once()
+        notice.assert_called_once()
+        worker.run()
+        self.assertEqual(self.finished, [None])
+        self.assertEqual(self.controller.run_dense_loopback.call_args.kwargs["guard"].mode, "commissioning")
 
     def test_capture_cleanup_failure_emits_no_ready_or_success(self):
         worker = self.capture()

@@ -58,6 +58,8 @@ class CleanCoilsService:
             replace(plan_calibrated_af_ramp("Clean Coils", getattr(cfg, f"{coil}_max_mT"), coil, cfg),
                     hold_ms=100, ramp_mode=2 if cfg.enable_analysis else 1)
             for coil in ("axial", "transverse"))
+        for ramp in ramps:
+            self.adapter.admit_ramp_guard(ramp.coil, ramp.frequency_hz)
         if cancelled():
             raise InterruptedError("Clean Coils cancelled before output.")
         operation = {"action": "clean_coils", "operator": operator, "ramps": [asdict(ramp) for ramp in ramps]}
