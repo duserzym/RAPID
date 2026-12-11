@@ -25,7 +25,7 @@ class _HasScreenAwareFit:
 
 class TestWindowBootstrapContracts(unittest.TestCase):
     _EXPECTED_APP_ENTRYPOINTS = 16
-    _EXPECTED_MAIN_WRAPPERS = 16
+    _EXPECTED_MAIN_WRAPPERS = 17  # includes the USB-234 bench tester
 
     @staticmethod
     def _app_py_files() -> list[Path]:
