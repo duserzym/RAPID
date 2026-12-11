@@ -368,6 +368,9 @@ QLabel#valuePill, QLabel#valueMonospace, QLabel#readingDisplay {{
     border: 1px solid rgba(122, 2, 25, 45);
     border-radius: 10px;
 }}
+StepMonitorDialog QLabel#valuePill {{
+    padding: 6px 10px;
+}}
 QHeaderView::section {{
     background: rgba(255, 255, 255, 205);
     border: none;
