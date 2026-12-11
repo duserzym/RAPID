@@ -60,3 +60,13 @@ class SineoutProcessFileTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AdwinDllSearchTests(unittest.TestCase):
+    def test_dll_search_runs_to_the_path_fallback_without_error(self):
+        from unittest import mock
+        from rapidpy_common import adwin_af
+        with mock.patch.object(adwin_af, "_find_adwin_btl_folder", return_value=""), \
+                mock.patch.object(adwin_af.shutil, "which", return_value=None) as which:
+            self.assertIsInstance(adwin_af._find_adwin_dll(), str)
+        which.assert_called_once()
