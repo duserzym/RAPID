@@ -1,4 +1,5 @@
 """Requests must fail before any live ramp or configuration mutation."""
+from contextlib import nullcontext
 from dataclasses import asdict
 import unittest
 from unittest.mock import Mock
@@ -79,6 +80,7 @@ class LiveTreatmentValidationTests(unittest.TestCase):
         backend._run_id = "R1"
         backend._measurement = None
         backend._af_demag = Mock(simulated=False)
+        backend._af_demag.cooling.side_effect = nullcontext
         backend._af_demag.is_connected.return_value = True
         backend._irm_arm = Mock(simulated=False)
         backend._irm_arm.is_connected.return_value = True

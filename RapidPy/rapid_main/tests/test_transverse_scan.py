@@ -70,7 +70,7 @@ class NativeTransverseScanTests(unittest.TestCase):
             if self.af_failure:
                 raise RuntimeError("relay readback failure")
 
-        def ramp(request, *, should_cancel):
+        def ramp(request, *, should_cancel, guard):
             self.assertIsNotNone(self.store.pending())
             self.assertEqual(request.active_coil, "transverse")
             self.assertFalse(should_cancel())
@@ -91,13 +91,11 @@ class NativeTransverseScanTests(unittest.TestCase):
     def test_field_calibration_uses_both_coils_without_rotating_the_probe(self):
         for coil in ("axial", "transverse"):
             with self.subTest(coil=coil):
-                self.config.af_demag.axial_calibrated = False
-                self.config.af_demag.transverse_calibrated = False
                 readings = iter([0., -12., 0., -20., 0., -39.])
                 self.meter.read.side_effect = lambda **_: GaussmeterReading(
                     next(readings), 0., 1, "G", "G", 1, "DC Peak", 3, None)
 
-                def ramp(request, *, should_cancel, capture_monitor_peak):
+                def ramp(request, *, should_cancel, capture_monitor_peak, guard):
                     self.assertTrue(capture_monitor_peak)
                     self.assertIsNotNone(self.store.pending())
                     self.assertEqual(request.active_coil, coil)
@@ -117,6 +115,13 @@ class NativeTransverseScanTests(unittest.TestCase):
                 self.assertTrue(record["safe_state_confirmed"])
                 self.assertEqual(record["operation"]["coil"], coil)
                 self.events.clear()
+
+    def test_field_calibration_refuses_to_start_without_commissioning_acknowledgement(self):
+        self.config.af_demag.axial_drive_calibration = []
+        with self.assertRaisesRegex(ValueError, "Readback guard in commissioning mode.*axial"):
+            self.station.calibrate("axial", .1, .3, 3, 14, **self.options)
+        self.assertFalse(self.events)
+        self.meter.connect.assert_not_called()
 
     def test_calibration_refuses_excess_drive_and_nonincreasing_field(self):
         with self.assertRaisesRegex(ValueError, "limit"):

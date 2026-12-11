@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from dataclasses import asdict
 from types import SimpleNamespace
 import unittest
@@ -44,6 +45,7 @@ class QueueSpecimenGeometryTests(QueueLiftFixture, unittest.TestCase):
         backend._bracketed, backend._acquisition_clock, backend._halt_check = None, None, None
         backend._measurement = Mock(simulated=False, raw_client=Mock())
         backend._af_demag, backend._pulse_irm = Mock(simulated=False), Mock(simulated=False)
+        backend._af_demag.cooling.side_effect = nullcontext
         backend._arm_bias = None
         backend._af_treatment_records, backend._pulse_treatment_records = [], []
         backend._connected = True

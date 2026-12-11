@@ -3,6 +3,9 @@ from pathlib import Path
 import sys
 
 if __name__ == "__main__":
+    from multiprocessing import freeze_support
+
+    freeze_support()
     if Path(sys.executable).stem.lower() == "rapidpyusb234test":
         from usb234_output_test.app import main
     else:
