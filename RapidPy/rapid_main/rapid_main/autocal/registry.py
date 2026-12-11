@@ -33,6 +33,8 @@ def _validate_committed_points(journal, plan, manifest, points):
             qualification = decoded(MeterQualification, data.get("policy"))
             if qualification.info != decoded(MeterInfo, data.get("meter")):
                 _refuse("AF meter identity does not match its qualification.")
+            if qualification.info.backend.strip().casefold() == "simulation":
+                _refuse("AF approval requires a live meter profile.")
             prepared[session] = qualification
         elif kind == "attempt_finished":
             attempts[session, data["point_index"]].append(data)
@@ -110,7 +112,10 @@ def validate_artifact(payload, source):
         _validate_committed_points(journal, plan, manifest, points)
     except (ValueError, KeyError, TypeError, IndexError) as exc:
         raise CalibrationRegistryError(f"Invalid AF point evidence: {exc}") from exc
-    report = run_report(journal, plan, state=RunState.COMPLETE, meter=decoded(MeterInfo, final.get("meter")),
+    meter = decoded(MeterInfo, final.get("meter"))
+    if meter.backend.strip().casefold() == "simulation":
+        _refuse("AF approval requires a live meter profile.")
+    report = run_report(journal, plan, state=RunState.COMPLETE, meter=meter,
                         safe=True, error="", completed=journal.rows[-1]["utc"])
     if canonical_json(payload) != canonical_json(artifact_payload(report, journal)):
         _refuse("AF artifact does not match the journal's recomputed result and quality.")
@@ -214,7 +219,10 @@ class AfRegistry:
         journal.load()
         up = [result for result in replay_points(journal, original) if result.sweep == Sweep.UP]
         for lower, upper in zip(up, up[1:]):
-            if lower.target_drive_v <= point.target_drive_v <= upper.target_drive_v:
+            # Extend the last measured segment for the pre-fire limit check.
+            # Legacy monitor-to-field knots carry no fixed-drive observations.
+            if (lower.target_drive_v <= point.target_drive_v and
+                    (point.target_drive_v <= upper.target_drive_v or upper == up[-1])):
                 fraction = ((point.target_drive_v - lower.target_drive_v)
                             / (upper.target_drive_v - lower.target_drive_v))
                 return lower.field_mean_mT + fraction * (upper.field_mean_mT - lower.field_mean_mT)

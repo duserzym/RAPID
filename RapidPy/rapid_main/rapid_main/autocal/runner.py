@@ -9,7 +9,7 @@ from rapid_main.config import AppConfig
 from rapidpy_common.gaussmeter import GaussmeterTimeoutError
 from rapidpy_common.hardware_safety import HardwareSafetyError
 
-from .af import build_plan, cooling_seconds, evaluate, finite, reduce_point, worst_quality
+from .af import build_plan, check_predicted_field, cooling_seconds, evaluate, finite, reduce_point, worst_quality
 from .evidence import CURVE_SCHEMA, VERIFY_SCHEMA, decoded, file_digest
 from .meter import MeterQualification, can_step_down, first_range, near_range, signed_mT, unqualified
 from .model import (
@@ -225,19 +225,20 @@ def classify_peak(plan, point, info, qualification, meter_range, baseline, peak,
 
 class SweepRunner:
     def __init__(self, plan, journal, station, meter_factory, *, clock, cancel, emit, drive_cap,
-                 confirmation, resume, authority, prediction, thermal_required=False, thermal_limit=None):
+                 confirmation, resume, authority, prediction, cooling, thermal_required=False, thermal_limit=None):
         self.plan, self.journal, self.station, self.meter_factory = plan, journal, station, meter_factory
         self.clock, self.cancel, self.drive_cap = clock, cancel, drive_cap
         self.progress = Progress(journal.run_id, plan, emit, clock)
         self.procedure = AfProcedure(journal=journal)
         self.confirmation, self.resume, self.authority = confirmation, resume, authority
-        self.prediction = prediction
+        self.prediction, self.cooling = prediction, cooling
         self.thermal_required, self.thermal_limit = thermal_required, thermal_limit
         self.session = uuid4().hex
         self.points = list(replay_points(journal, plan))
         self.attempts = list(journal.attempts())
         self.meter = self.info = None
         self.state, self.error, self.failure_kind = RunState.COMPLETE, "", ""
+        self.body_error = None
         self.cleanup_errors = []
         self.started = self.safe = False
         self.pose = None
@@ -305,11 +306,17 @@ class SweepRunner:
         monitor_for_cooling = None
         status = AttemptStatus.REJECTED
         try:
+            settle = getattr(self.meter, "arm_settle_s", 0.)
+            if self.info.peak_mode == PeakMode.DC_PEAK:
+                # The 908A holds the previous peak until it is reset.
+                self.meter.arm_peak()
+                self.wait(max(1., settle), self.cancel)
             baseline = self.read_fresh(self.clock.monotonic())
             validate_sample(baseline, self.info, meter_range, baseline=True)
             self.check_cancel()
-            self.meter.arm_peak()
-            self.wait(getattr(self.meter, "arm_settle_s", 0.), self.cancel)
+            if self.info.peak_mode != PeakMode.DC_PEAK:
+                self.meter.arm_peak()
+                self.wait(settle, self.cancel)
             if not same_pose(station.stationary_pose(), self.pose):
                 raise HardwareSafetyError("The probe pose changed.")
             before = self.temperature(station)
@@ -317,6 +324,7 @@ class SweepRunner:
             self.authority()
             self.check_cancel()
             self.progress(Activity.RAMPING, "Applying planned AF ramp", point=point.index, repeat=repeat)
+            self.cooling.mark(None)
             fired = True
             ramp = station.ramp(point, cancelled=self.cancel.is_set)
             ended = self.clock.monotonic()
@@ -342,6 +350,13 @@ class SweepRunner:
                     proof = self.prove_off(station)
                 except Exception as exc:
                     self.cleanup_errors.append(f"Attempt field-off proof: {exc}")
+                    status = AttemptStatus.REJECTED
+                    error = error or exc
+            if fired and proof is not None:
+                try:
+                    self.cooling.mark(self.clock.utc_now())
+                except (OSError, ValueError) as exc:
+                    self.cleanup_errors.append(f"AF coil cooling checkpoint: {exc}")
                     status = AttemptStatus.REJECTED
                     error = error or exc
         duration = cooling_seconds(self.plan, monitor_for_cooling) if fired else 0.
@@ -380,6 +395,8 @@ class SweepRunner:
             return
         first = self.plan.points[len(self.points)]
         predicted = first.target_field_mT if first.sweep == Sweep.VERIFY else self.prediction(first)
+        if first.sweep == Sweep.UP:
+            check_predicted_field(self.plan, first, predicted)
         point_already_started = self.resume and any(
             row["kind"] in {"range_changed", "attempt_started"}
             and row["payload"]["point_index"] == first.index for row in self.journal.rows
@@ -398,6 +415,8 @@ class SweepRunner:
                                     "range_index": ranges[index].index})
         self.configure(ranges[index])
         for point in self.procedure.points(self.plan)[len(self.points):]:
+            if point.sweep == Sweep.UP:
+                check_predicted_field(self.plan, point, self.prediction(point))
             matched = self.points[point.pair_index - 1] if point.pair_index else None
             if (matched and index > 0 and not (point == first and point_already_started)
                     and can_step_down(matched.field_mean_mT, ranges[index - 1])):
@@ -430,8 +449,9 @@ class SweepRunner:
             self.begin_session()
             self.check_cancel()
             self.verify_temperature(self.temperature(station))
-            if self.resume:
-                self.wait(cooling_seconds(self.plan, None), self.cancel, cooling=True)
+            remaining = self.cooling.remaining(self.clock.utc_now(), cooling_seconds(self.plan, None),
+                                               resume=self.resume)
+            self.wait(remaining, self.cancel, cooling=True)
             self.meter = self.meter_factory(station)
             self.info = self.meter.connect(timeout_s=5.)
             qualification = getattr(self.meter, "qualification", None)
@@ -445,7 +465,9 @@ class SweepRunner:
                     raise CalibrationPreconditionError(PreconditionCode.RESUME_INELIGIBLE, "The meter identity or range policy changed.")
             self.sweep(station, qualification)
         except Exception as exc:
+            self.body_error = exc
             self.record_error(exc)
+            raise
         finally:
             if self.meter is not None:
                 try:
@@ -500,7 +522,7 @@ class SweepRunner:
         except Exception as exc:
             if not self.error:
                 self.record_error(exc)
-            else:
+            elif exc is not self.body_error:
                 self.cleanup_errors.append(str(exc))
             try:
                 pending = self.station.pending()
@@ -509,6 +531,8 @@ class SweepRunner:
                 pending = True
             if pending or self.cleanup_errors or self.journal.write_failed:
                 self.state = RunState.RECOVERY_REQUIRED
+            elif exc is self.body_error and self.journal.rows and self.journal.rows[-1]["kind"] == "session_finished":
+                self.safe = self.journal.rows[-1]["payload"]["safe_state_confirmed"]
             if not self.started and not self.journal.write_failed:
                 self.begin_session()
                 self.log("session_finished", {

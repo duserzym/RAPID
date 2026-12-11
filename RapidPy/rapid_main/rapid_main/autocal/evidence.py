@@ -1,6 +1,7 @@
 """Durable, replayable evidence for AF sweeps."""
 from contextlib import contextmanager
 from dataclasses import asdict, is_dataclass
+from datetime import datetime
 from enum import Enum
 from hashlib import sha256
 import json
@@ -69,6 +70,32 @@ def write_object(path, payload, *, exclusive=False):
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+class CoilCooling:
+    """Retain the end of the last firing across runs under the station lease."""
+
+    def __init__(self, root, coil):
+        self.path = root / f"{coil.value.lower()}.json"
+
+    def mark(self, field_off_utc):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        # Null means a ramp may have fired but its field-off time is unknown.
+        write_object(self.path, {"last_fire_completed_utc": field_off_utc})
+
+    def remaining(self, now, maximum, *, resume):
+        try:
+            state = read_object(self.path)
+        except FileNotFoundError:
+            return maximum if resume else 0.
+        try:
+            stamp = state["last_fire_completed_utc"]
+            if stamp is None:
+                return maximum
+            elapsed = (datetime.fromisoformat(now) - datetime.fromisoformat(stamp)).total_seconds()
+        except (KeyError, TypeError, ValueError) as exc:
+            raise CalibrationRegistryError("Invalid AF coil cooling timestamp.") from exc
+        return max(0., maximum - elapsed) if elapsed >= 0 else maximum
 
 
 def decode(record_type, value):

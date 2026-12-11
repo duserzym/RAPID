@@ -7,15 +7,16 @@ import unittest
 from unittest.mock import patch
 
 from rapid_main.autocal import (
-    AttemptStatus, CalibrationPreconditionError, CalibrationService, MeterChoice,
-    Mode, MountConfirmation, PreconditionCode, ProcedureId,
+    Activity, AttemptStatus, CalibrationPreconditionError, CalibrationService, MeterChoice,
+    MeterInfo, MeterRange, Mode, MountConfirmation, PeakMode, PreconditionCode, ProcedureId,
     Quality, RunState, StationSnapshot, SweepRequest,
 )
+from rapid_main.autocal.af import canonical_json
 from rapid_main.autocal.evidence import Journal, parse_json, sync_write
-from rapid_main.autocal.meter import DetectedUsbMeter
+from rapid_main.autocal.meter import DetectedUsbMeter, HirstPeakMeter, MeterQualification
 from rapid_main.autocal.simulation import SimulatedPeakMeter, SimulatedSafety, SimulatedStation, VirtualClock
 from rapid_main.autocal.station import ThermalGuard
-from rapidpy_common.gaussmeter import GaussmeterTimeoutError
+from rapidpy_common.gaussmeter import GaussmeterReading, GaussmeterTimeoutError
 
 from test_autocal_af import configured, curve_request
 
@@ -53,8 +54,15 @@ class ServiceFixture(unittest.TestCase):
         self.held = None
         self.mode = Mode.LIVE
         self.snapshot_args = {}
-        self.make_meter = lambda: SimulatedPeakMeter(self.station, clock=self.clock)
+        self.make_meter = self.live_meter
         self.service = self.new_service()
+
+    def live_meter(self, **options):
+        meter = SimulatedPeakMeter(self.station, clock=self.clock, **options)
+        info = replace(meter.qualification.info, backend="usb", model="fixture meter",
+                       identity="fixture endpoint", qualification_id="fixture qualification")
+        meter.qualification = replace(meter.qualification, info=info)
+        return meter
 
     def snapshot(self):
         return StationSnapshot(self.config, self.mode, self.config.general.operator, "fake station", **self.snapshot_args)
@@ -98,6 +106,135 @@ class ServiceFixture(unittest.TestCase):
 
 
 class RunnerTests(ServiceFixture):
+    def test_hirst_resets_and_settles_before_each_peak_hold_baseline(self):
+        clock = self.clock
+        read_delays = []
+
+        class PeakHoldingClient:
+            held_mT = 0.
+
+            def connect(self, *, timeout_s):
+                pass
+
+            def disconnect(self):
+                pass
+
+            def set_mode(self, mode):
+                self.mode = mode
+
+            def set_units(self, units):
+                self.units = units
+
+            def set_range(self, index):
+                self.index = index
+
+            def raw_settings(self):
+                return self.index, self.mode, self.units
+
+            def reset_peak(self):
+                self.held_mT = .01
+                self.reset_at = clock.monotonic()
+
+            def null(self):
+                pass
+
+            def read(self, *, wait_for_new_data, sample_timeout_s):
+                read_delays.append(clock.monotonic() - self.reset_at)
+                return GaussmeterReading(self.held_mT, self.held_mT / 1000, 0, "mT", "T",
+                                         self.mode, "DC Peak", self.index, None)
+
+        client = PeakHoldingClient()
+        profile = MeterQualification(
+            MeterInfo("gm0", "908A", "fixture Hirst", "1", "fixture DC", PeakMode.DC_PEAK,
+                      (MeterRange(2, 30., .001),), False),
+            polarity=1, overload_upper_mT=10.,
+        )
+        self.make_meter = lambda: HirstPeakMeter(
+            client, profile, identify=lambda _: ("908A", "fixture Hirst", "1"), clock=clock.monotonic,
+        )
+        self.station.on_ramp = lambda point: setattr(client, "held_mT", max(client.held_mT, 10 * point.target_drive_v))
+        plan = self.service.preview(curve_request(meter_choice=MeterChoice.HIRST_SERIAL, serial_port=99))
+        report = self.run_sweep(plan)
+        self.assertEqual(report.state, RunState.COMPLETE, report.error)
+        self.assertEqual(len(report.attempts), 9)
+        self.assertGreaterEqual(min(read_delays) + 1e-9, 1.)
+        self.assertTrue(all(attempt.baseline.signed_mT == .01 for attempt in report.attempts))
+
+    def test_fresh_session_cools_prior_fire_after_restart_and_only_for_its_coil(self):
+        cancel = Event()
+        fires = []
+        self.station.on_ramp = lambda _: fires.append(self.clock.monotonic())
+
+        def stop_on_cooling(event):
+            if event.activity == Activity.COOLING:
+                cancel.set()
+
+        stopped = self.run_sweep(cancel=cancel, emit=stop_on_cooling)
+        self.assertEqual(stopped.state, RunState.CANCELLED)
+        self.assertEqual(len(fires), 1)
+        self.service = self.new_service()
+        self.clock.seconds += 4.
+        start = self.clock.monotonic()
+        transverse = self.service.preview(curve_request(procedure_id=ProcedureId.AF_CURVE_TRANSVERSE, max_drive_v=.4))
+        cancel = Event()
+        self.assertEqual(self.run_sweep(transverse, emit=stop_on_cooling, cancel=cancel).state, RunState.CANCELLED)
+        self.assertEqual(fires[1], start)
+
+        before_run = len(fires)
+        report = self.run_sweep(stopped.plan)
+        self.assertEqual(report.state, RunState.COMPLETE)
+        self.assertAlmostEqual(fires[before_run], fires[0] + .5 + stopped.plan.cool_max_s)
+
+    def test_new_run_after_recovery_waits_the_full_cooling_interval(self):
+        self.station.profile = "recovery_fault"
+        failed = self.run_sweep()
+        self.assertEqual(failed.state, RunState.RECOVERY_REQUIRED)
+        self.station.profile = "clean"
+        self.service = self.new_service()
+        self.assertTrue(self.service.recover(emit=self.events.append))
+        recovered_at = self.clock.monotonic()
+        fires = []
+        self.station.on_ramp = lambda _: fires.append(self.clock.monotonic())
+        self.assertEqual(self.run_sweep().state, RunState.COMPLETE)
+        self.assertAlmostEqual(fires[0] - recovered_at, failed.plan.cool_max_s)
+
+    def test_recovery_attempts_both_proofs_with_corrupt_evidence_and_retains_latch(self):
+        self.station.profile = "recovery_fault"
+        report = self.run_sweep()
+        self.assertEqual(report.state, RunState.RECOVERY_REQUIRED)
+        self.station.profile = "clean"
+        journal = Journal(self.service.root, report.run_id)
+        journal.load()
+        invalid_attempt = next(row for row in journal.rows if row["kind"] == "attempt_started")
+        invalid_attempt["payload"]["attempt_index"] = 0
+        invalid_rows = b"\n".join(canonical_json(row) for row in journal.rows) + b"\n"
+        for path, corrupt in ((journal.manifest_path, b"invalid evidence\n"),
+                              (journal.path, b"invalid evidence\n"), (journal.path, invalid_rows)):
+            with self.subTest(path=path.name):
+                original = path.read_bytes()
+                path.write_bytes(corrupt)
+                off, pose = self.station.off_calls, self.station.pose_calls
+                self.assertFalse(self.service.recover(emit=self.events.append))
+                self.assertEqual((self.station.off_calls, self.station.pose_calls), (off + 1, pose + 1))
+                self.assertIsNotNone(self.station.pending())
+                path.write_bytes(original)
+        self.assertTrue(self.service.recover(emit=self.events.append))
+
+    def test_each_up_point_rechecks_prediction_before_firing(self):
+        plan = self.service.preview(curve_request())
+
+        def predict(_, point):
+            if point.index == 2 and self.station.ramps:
+                return 9.01
+            return 9.0
+
+        with patch.object(self.service._registry, "predict", side_effect=predict):
+            report = self.run_sweep(plan)
+        self.assertEqual(report.state, RunState.FAILED)
+        self.assertIn("UP point 2", report.error)
+        self.assertEqual(self.station.ramps, [1, 1, 1])
+        self.assertTrue(report.safe_state_confirmed)
+
     def test_challenge_boundary_and_refusals_make_no_ramps(self):
         plan = self.service.preview(curve_request())
         options = dict(cancel=Event(), emit=self.events.append)

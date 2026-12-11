@@ -57,11 +57,12 @@ class NativeStationSession:
             if isinstance(point.ramp, FixedDriveRamp):
                 return af.run_field_calibration_point(point.ramp.active_coil, point.target_drive_v,
                                                       cancelled=cancelled, expected_request=point.ramp.request())
+            previous_halt = af._halt_check
             af.set_halt_check(cancelled)
             try:
                 return af.apply_calibrated_af_result(point.ramp, capture_monitor_peak=True)
             finally:
-                af.set_halt_check(None)
+                af.set_halt_check(previous_halt)
         except AdwinRampCancelled as exc:
             raise InterruptedError(str(exc)) from exc
 
@@ -79,12 +80,20 @@ class NativeStation:
     def pending(self):
         return self.scan.store.pending()
 
-    def _profile_extension(self, operation):
+    @property
+    def cooling_root(self):
+        path = self.scan.store.path
+        return path.with_name(path.name + ".autocal-cooling")
+
+    def _profile_extension(self, operation, *, recovering=False):
         coil = operation["coil"].lower()
-        effective_cap = self.scan.config.af_demag.hardware_field_cap(coil)
-        if effective_cap <= 0 or effective_cap != operation["field_limit_mT"]:
-            raise HardwareSafetyError("Restore the hardware field cap bound to this AF operation.")
-        return {"autocal_hardware_field_cap_mT": effective_cap, "autocal_coil": coil}
+        bound_cap = float(operation["field_limit_mT"])
+        if not recovering:
+            effective_cap = self.scan.config.af_demag.hardware_field_cap(coil)
+            if effective_cap <= 0 or effective_cap != bound_cap:
+                raise HardwareSafetyError("Restore the hardware field cap bound to this AF operation.")
+        # In recovery, bind the original profile first. Check the live cap after cleanup.
+        return {"autocal_hardware_field_cap_mT": bound_cap, "autocal_coil": coil}
 
     def run(self, operation, body, *, before_finish):
         if operation["action"] not in AUTOCAL_ACTIONS:
@@ -98,5 +107,11 @@ class NativeStation:
         )
 
     def recover(self, *, before_finish):
-        return self.scan._transaction(None, recovery=True, actions=AUTOCAL_ACTIONS, before_finish=before_finish,
-                                      profile_extension=self._profile_extension)
+        def verify_cap(record):
+            self._profile_extension(record.operation)
+            before_finish(record)
+
+        return self.scan._transaction(
+            None, recovery=True, actions=AUTOCAL_ACTIONS, before_finish=verify_cap,
+            profile_extension=lambda operation: self._profile_extension(operation, recovering=True),
+        )

@@ -10,7 +10,7 @@ from rapid_main.autocal.meter import (
 )
 from rapid_main.config import AppConfig
 from rapidpy_common.adwin_af import AdwinAFController, AdwinBoardConfig, AdwinError, AdwinRampRequest
-from rapidpy_common.gaussmeter import GaussmeterClient, GaussmeterReading
+from rapidpy_common.gaussmeter import GaussmeterClient, GaussmeterReading, GaussmeterTimeoutError
 
 
 class MeterTests(unittest.TestCase):
@@ -57,9 +57,15 @@ class MeterTests(unittest.TestCase):
         meter.zero(wait=lambda duration, _: parent.wait(duration), cancel=cancel)
         self.assertEqual([(call[0], call.args) for call in parent.mock_calls],
                          [("wait", (1.,)), ("reset", ()), ("wait", (1.,)), ("null", ()), ("wait", (3.,))])
-        reading = GaussmeterReading(.0125, .0125, 0, "T", "T", 1, "DC Peak", 2, None)
+        reading = GaussmeterReading(12.5, .0125, 0, "mT", "T", 1, "DC Peak", 2, None)
         client.read.return_value = reading
+        clock.side_effect = (8, 10)
+        with self.assertRaises(GaussmeterTimeoutError):
+            meter.read_fresh(timeout_s=2, after_monotonic_s=9)
+        client.read.assert_not_called()
         sample = meter.read_fresh(timeout_s=2, after_monotonic_s=9)
+        client.read.assert_called_once_with(wait_for_new_data=True, sample_timeout_s=2)
+        self.assertTrue(sample.fresh)
         self.assertEqual((sample.signed_mT, sample.raw_value), (12.5, .0125))
         for value, unit in ((12.5, "mT"), (125, "G"), (.125, "kG")):
             self.assertEqual(signed_mT(value, unit), 12.5)

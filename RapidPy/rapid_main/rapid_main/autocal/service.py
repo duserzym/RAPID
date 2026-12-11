@@ -12,15 +12,15 @@ from rapid_main.config import AppConfig
 from rapidpy_common.hardware import HardwareError
 from rapidpy_common.hardware_safety import HardwareSafetyError, HardwareSafetyStore, default_safety_path
 
-from .af import effective_config, finite, station_profile
-from .evidence import Journal, decoded, file_digest, read_object, write_object
+from .af import check_predicted_field, effective_config, finite, station_profile
+from .evidence import CoilCooling, Journal, decoded, file_digest, read_object, write_object
 from .meter import check_port, open_peak_meter
 from .model import (
     Activity, CalibrationPreconditionError, Coil, MeterChoice, MeterInfo, Mode, Operation, PreconditionCode,
-    ProcedureId, ProcedureInfo, Quality, QualityLimits, RunState, StationState,
+    ProcedureId, ProcedureInfo, Quality, QualityLimits, RunState, StationState, Sweep,
 )
 from .registry import AfRegistry, CURVE_IDS
-from .runner import AfProcedure, Progress, SweepRunner, run_report
+from .runner import AfProcedure, Progress, SweepRunner, replay_points, run_report
 from .simulation import PacedClock, SimulatedPeakMeter, SimulatedStation
 from .station import AUTOCAL_ACTIONS, STATION_RESOURCES, ThermalGuard
 
@@ -154,7 +154,11 @@ class CalibrationService:
             "registry_curve": lambda record_id, knots, low, high: self._registry.active_source(
                 snapshot.config, request.procedure_id.coil, record_id, knots, low, high),
         })
-        return procedure.plan(request, snapshot.config)
+        plan = procedure.plan(request, snapshot.config)
+        for point in plan.points:
+            if point.sweep == Sweep.UP:
+                check_predicted_field(plan, point, self._registry.predict(plan, point))
+        return plan
 
     def preview(self, request):
         return self._preview(request, self._current())
@@ -268,6 +272,10 @@ class CalibrationService:
                                                        profile=self._simulation_profile)
         return self._simulated_station
 
+    def _cooling(self, station, plan):
+        root = getattr(station, "cooling_root", self.root / plan.mode.value.lower())
+        return CoilCooling(root, plan.coil)
+
     def _check_thermal(self, snapshot, station):
         if snapshot.mode == Mode.LIVE and snapshot.thermal_required:
             guard = getattr(station, "thermal", None)
@@ -339,6 +347,7 @@ class CalibrationService:
             runner = SweepRunner(plan, journal, station, meter_factory, clock=clock, cancel=cancel, emit=emit,
                                  drive_cap=ceiling, confirmation=confirmation, resume=resume_id is not None,
                                  authority=authority, prediction=lambda point: self._registry.predict(plan, point),
+                                 cooling=self._cooling(station, plan),
                                  thermal_required=snapshot.mode == Mode.LIVE and snapshot.thermal_required,
                                  thermal_limit=snapshot.thermal_limit_c)
             report = runner.execute()
@@ -449,24 +458,32 @@ class CalibrationService:
             with self._native_lease(snapshot, Operation.RECOVER, token):
                 self._check_authority(Operation.RECOVER, self._current(), token, recovering=True)
                 station = self._station(snapshot, self._clock)
-                journal = Journal(self.root, pending["plan"]["run_id"])
-                progress = Progress(journal.run_id, None, emit, self._clock)
+                run_id = pending["plan"].get("run_id")
+                progress = Progress(run_id, None, emit, self._clock)
                 progress(Activity.RECOVERING, "Verifying field-off and stationary motors")
-                try:
+
+                def record_recovery(proof):
+                    if proof.safe_state_confirmed is not True:
+                        raise HardwareSafetyError("Station recovery proof failed.")
+                    if getattr(proof, "operation", pending["plan"]) != pending["plan"]:
+                        raise HardwareSafetyError("The pending AF recovery operation changed.")
+                    journal = Journal(self.root, run_id)
                     with journal.lock():
                         _, plan = journal.manifest()
                         if plan.plan_sha256 != pending["plan"].get("plan_sha256"):
                             raise CalibrationRegistryError("Recovery plan does not match its journal.")
                         journal.load(repair_tail=True)
+                        journal.attempts()
+                        replay_points(journal, plan)
+                        clock = self._clock if plan.mode == Mode.LIVE else self._simulation_clock
+                        stamp = clock.utc_now()
+                        self._cooling(station, plan).mark(stamp)
+                        journal.append("recovery_verified", {"safety_record_id": proof.treatment_id,
+                                                              "safe_state_confirmed": True},
+                                       uuid4().hex, stamp)
 
-                        def record_recovery(proof):
-                            if proof.safe_state_confirmed is not True:
-                                raise HardwareSafetyError("Station recovery proof failed.")
-                            journal.append("recovery_verified", {"safety_record_id": proof.treatment_id,
-                                                                  "safe_state_confirmed": True},
-                                           uuid4().hex, self._clock.utc_now())
-
-                        station.recover(before_finish=record_recovery)
+                try:
+                    station.recover(before_finish=record_recovery)
                     return True
                 except (OSError, HardwareSafetyError, CalibrationRegistryError):
                     return False

@@ -187,6 +187,13 @@ def cooling_seconds(plan, monitor_v):
     return max(plan.settle_s, plan.cool_min_s + (plan.cool_max_s - plan.cool_min_s) * fraction)
 
 
+def check_predicted_field(plan, point, predicted_mT):
+    if predicted_mT is not None and predicted_mT > .9 * plan.field_limit_mT:
+        _refuse(PreconditionCode.INVALID_REQUEST,
+                f"UP point {point.index} at {point.target_drive_v:g} V predicts {predicted_mT:.4g} mT, "
+                f"above 90% of the {plan.field_limit_mT:g} mT hardware cap.")
+
+
 def active_field(active, monitor):
     if active is None:
         return None

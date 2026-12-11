@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import re
 import time
 
-from rapidpy_common.gaussmeter import GaussmeterClient, GaussmeterError
+from rapidpy_common.gaussmeter import GaussmeterClient, GaussmeterError, GaussmeterTimeoutError
 
 from .af import finite
 from .model import CalibrationPreconditionError, MeterChoice, MeterInfo, PeakMode, PeakSample, PreconditionCode
@@ -125,6 +125,10 @@ class HirstPeakMeter:
 
     def read_fresh(self, *, timeout_s, after_monotonic_s):
         self._verify()
+        if self.clock() < after_monotonic_s:
+            raise GaussmeterTimeoutError("Hirst fresh-data polling began before the requested acquisition time.")
+        # A successful wait proves the driver's new-data flag. The local receipt
+        # clock cannot establish when the instrument captured its held peak.
         reading = self.client.read(wait_for_new_data=True, sample_timeout_s=min(timeout_s, 2.))
         self._verify()
         if (reading.mode_index, reading.range_index, reading.units_index) != (1, self.range_index, 0):
@@ -134,7 +138,7 @@ class HirstPeakMeter:
         return PeakSample(self.utc(), reading.timestamp.isoformat() if reading.timestamp else None, self.range_index,
                           PeakMode.DC_PEAK, reading.value if finite(reading.value) else None, reading.units_label,
                           reading.raw_value if finite(reading.raw_value) else None, field, over_range,
-                          self.clock() >= after_monotonic_s, True)
+                          True, True)
 
     def close(self):
         self.client.disconnect()

@@ -19,6 +19,22 @@ class RegistryTests(ServiceFixture):
         self.assertEqual(self.service.reconcile_apply(self.config), "none")
         return proposed
 
+    def test_preview_rejects_over_cap_drive_predicted_by_applied_curve(self):
+        report = self.run_sweep()
+        self.activate(self.service.approve(report.run_id, notes="fixture"))
+        self.service.preview(curve_request(max_drive_v=.85))
+        self.assert_refused(PreconditionCode.INVALID_REQUEST,
+                            lambda: self.service.preview(curve_request(max_drive_v=.95)))
+        self.assertEqual(len(self.station.ramps), len(report.attempts))
+
+    def test_registry_refuses_live_artifact_with_simulation_meter(self):
+        self.make_meter = lambda: SimulatedPeakMeter(self.station, clock=self.clock)
+        report = self.run_sweep()
+        self.assertTrue(report.safe_state_confirmed)
+        self.assertEqual(report.quality, Quality.PASS)
+        with self.assertRaisesRegex(CalibrationRegistryError, "live meter profile"):
+            self.service.approve(report.run_id, notes="fixture")
+
     def test_approval_retry_cancelled_close_crash_recovery_pinned_cap_and_rollback(self):
         report = self.run_sweep()
         approved = self.service.approve(report.run_id, notes="fixture")
@@ -105,7 +121,7 @@ class RegistryTests(ServiceFixture):
     def test_warn_approval_requires_acknowledgement_and_reason(self):
         self.config = configured(active=True)
         self.config.save(self.config_path)
-        self.make_meter = lambda: SimulatedPeakMeter(self.station, clock=self.clock, drift_pct=6)
+        self.make_meter = lambda: self.live_meter(drift_pct=6)
         request = curve_request(min_drive_v=.25, max_drive_v=.45)
         report = self.run_sweep(self.service.preview(request))
         self.assertEqual(report.quality, Quality.WARN)
