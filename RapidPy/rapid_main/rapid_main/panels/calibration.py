@@ -6,6 +6,7 @@ from typing import Callable
 
 from PySide6 import QtCore, QtWidgets
 
+from rapid_main.autocal import CalibrationService
 from rapid_main.calibration import (
     CalibrationResult,
     IrmVoltageCalibrationPoint,
@@ -20,7 +21,9 @@ from rapid_main.calibration_registry import (
     CalibrationRegistry,
     CalibrationRegistryError,
 )
+from rapid_main.config import AppConfig
 from rapid_main.hardware_contracts import MeasurementBackend
+from rapid_main.panels.automated_calibration import AutomatedCalibrationPanel
 from rapid_main.rod_calibration import RodScanRequest, RodScanWorker
 from rapid_main.squid_rod_calibration import SquidRodFit, SquidRodRequest
 from rapid_main.uchannel import CoreGeometry, EprTubeGeometry, UChannelRequest, UChannelSummary
@@ -67,11 +70,16 @@ class CalibrationCenterPanel(QtWidgets.QWidget):
         backend_provider: Callable[[], MeasurementBackend] | None = None,
         registry: CalibrationRegistry | None = None,
         rod_scan_provider=None,
+        autocal_service: CalibrationService | None = None,
+        close_with_config: Callable[[AppConfig], bool] | None = None,
     ) -> None:
         super().__init__(parent)
         self._backend_provider = backend_provider
         self._registry = registry or CalibrationRegistry.default()
         self._rod_scan_provider = rod_scan_provider
+        self._autocal_service = autocal_service
+        self._close_with_config = close_with_config
+        self._autocal_panel: AutomatedCalibrationPanel | None = None
         self._rod_worker = None
         self._rod_lease = None
         self._rod_configuring = False
@@ -112,6 +120,8 @@ class CalibrationCenterPanel(QtWidgets.QWidget):
         self._procedure.addItem("Susceptibility Rod Scan", "susceptibility_rod")
         self._procedure.addItem("SQUID Rod Scan", "squid_rod")
         self._procedure.addItem("U-channel Scan", "uchannel")
+        if self._autocal_service is not None:
+            self._procedure.addItem("Automated calibration", "autocal")
         self._procedure.currentIndexChanged.connect(self._on_procedure_changed)
         fl.addRow("Procedure:", self._procedure)
 
@@ -349,6 +359,16 @@ class CalibrationCenterPanel(QtWidgets.QWidget):
         fl.addRow("Status:", self._status)
         root.addWidget(card)
 
+        if self._autocal_service is not None:
+            self._autocal_panel = AutomatedCalibrationPanel(
+                self._autocal_service,
+                close_with_config=self._close_with_config,
+                parent=body,
+            )
+            self._autocal_panel.active_changed.connect(self._on_autocal_active_changed)
+            self._autocal_panel.setVisible(False)
+            root.addWidget(self._autocal_panel, 1)
+
         self._result = QtWidgets.QTextEdit()
         self._result.setReadOnly(True)
         self._result.setMinimumHeight(180)
@@ -357,9 +377,9 @@ class CalibrationCenterPanel(QtWidgets.QWidget):
 
         self._build_registry_ui(root)
 
-        history_label = QtWidgets.QLabel("Recent results")
-        history_label.setObjectName("sectionHdr")
-        root.addWidget(history_label)
+        self._history_label = QtWidgets.QLabel("Recent results")
+        self._history_label.setObjectName("sectionHdr")
+        root.addWidget(self._history_label)
 
         self._history_view = QtWidgets.QTextEdit()
         self._history_view.setReadOnly(True)
@@ -375,6 +395,7 @@ class CalibrationCenterPanel(QtWidgets.QWidget):
 
     def _build_registry_ui(self, root: QtWidgets.QVBoxLayout) -> None:
         lifecycle = QtWidgets.QGroupBox("Approval, validity, and rollback")
+        self._lifecycle_box = lifecycle
         layout = QtWidgets.QVBoxLayout(lifecycle)
         layout.setContentsMargins(12, 10, 12, 12)
         layout.setSpacing(8)
@@ -457,13 +478,21 @@ class CalibrationCenterPanel(QtWidgets.QWidget):
         if info is not None:
             self._expected.setValue(float(info["expected_default"]))
             self._tolerance.setValue(float(info["tolerance_default"]))
+        is_autocal = key == "autocal" and self._autocal_panel is not None
         is_irm = key == "irm_voltage"
         is_thermal = key == "thermal_routine"
         is_squid_rod = key == "squid_rod"
         is_rod = is_squid_rod or key == "susceptibility_rod"
         is_channel = key == "uchannel"
         is_scan = is_rod or is_channel
-        is_baseline = not (is_irm or is_thermal or is_scan)
+        is_baseline = not (is_autocal or is_irm or is_thermal or is_scan)
+        if self._autocal_panel is not None:
+            self._autocal_panel.setVisible(is_autocal)
+        self._result.setVisible(not is_autocal)
+        self._lifecycle_box.setVisible(not is_autocal)
+        self._history_label.setVisible(not is_autocal)
+        self._history_view.setVisible(not is_autocal)
+        self._procedure_form.setRowVisible(self._status, not is_autocal)
         self._irm_box.setVisible(is_irm)
         self._thermal_box.setVisible(is_thermal)
         self._rod_box.setVisible(is_rod)
@@ -483,7 +512,7 @@ class CalibrationCenterPanel(QtWidgets.QWidget):
             self._baseline_context, self._baseline_operator, self._baseline_artifact_dir,
             self._baseline_buttons,
         ):
-            self._procedure_form.setRowVisible(widget, not is_scan)
+            self._procedure_form.setRowVisible(widget, not is_scan and not is_autocal)
         for widget in (
             self._expected,
             self._samples,
@@ -541,12 +570,34 @@ class CalibrationCenterPanel(QtWidgets.QWidget):
         self._manual_value.setEnabled(self._mode.currentData() == "manual")
 
     def set_procedure(self, procedure_id: str) -> None:
-        if self.rod_scan_active:
+        if self.rod_scan_active or self.autocal_active():
             return
         for idx in range(self._procedure.count()):
             if self._procedure.itemData(idx) == procedure_id:
                 self._procedure.setCurrentIndex(idx)
                 return
+
+    def open_automated_calibration(self) -> None:
+        if self._autocal_panel is None:
+            return
+        self.set_procedure("autocal")
+        if not self.autocal_active():
+            self._autocal_panel.refresh_all()
+
+    def autocal_active(self) -> bool:
+        return self._autocal_panel is not None and self._autocal_panel.is_active()
+
+    def stop_autocal(self) -> None:
+        if self._autocal_panel is not None:
+            self._autocal_panel.stop_sweep()
+
+    def autocal_companion_status(self) -> dict[str, object] | None:
+        if self._autocal_panel is None:
+            return None
+        return self._autocal_panel.companion_status()
+
+    def _on_autocal_active_changed(self, active: bool) -> None:
+        self._procedure.setEnabled(not active and not self.rod_scan_active)
 
     def set_mode(self, mode: str) -> None:
         for idx in range(self._mode.count()):
