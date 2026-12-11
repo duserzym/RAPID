@@ -601,6 +601,34 @@
           ["RapidPy bench-test documentation", "Setup and launch instructions", "https://github.com/duserzym/RAPID/blob/main/RapidPy/README.md#usb-234-output-bench-test"]
         ]
       },
+      "susceptibility-meter": {
+        title: "Bartington Susceptibility Meter",
+        status: "Bench · hardware verification pending",
+        statusClass: "wip",
+        summary: "Commission an MS2 meter with an MS2B sensor over RS-232. Take zero, sample, and drift-corrected readings, plot them live, and record them to CSV.",
+        icon: "https://raw.githubusercontent.com/duserzym/RAPID/main/RapidPy/susceptibility_meter/assets/susceptibility_meter.png",
+        facts: [
+          ["Module", "RapidPy/susceptibility_meter"],
+          ["Hardware", "Powered Bartington MS2, MS2B sensor, and RS-232 cable"],
+          ["Station default", "COM7 · 1200,N,8,2"]
+        ],
+        description: [
+          "Inspect the raw serial command and reply bytes, and view calibrated moment susceptibility in SI and CGS. CSV logging supports single readings and continuous or timed runs.",
+          "The COM picker shows both numbering schemes for the station's PCI serial card. The app opens the port on Connect and sends commands when you start a measurement action."
+        ],
+        launch: "python RapidPy/susceptibility_meter/main.py",
+        notes: [
+          "Build and install with RapidPy/susceptibility_meter/build_windows.bat, then open RapidPy Susceptibility Meter from the RapidPy Start menu folder.",
+          "Match the app's meter units and range to the physical switches. Use the station's VB6 INI to import serial and calibration settings if needed.",
+          "Serial operation has been exercised with fakes. Physical meter and calibration acceptance is pending."
+        ],
+        links: [
+          ["App source folder", "RapidPy/susceptibility_meter", "https://github.com/duserzym/RAPID/tree/main/RapidPy/susceptibility_meter"],
+          ["VB6 meter form", "Legacy serial commands and lag calibration", "https://github.com/duserzym/RAPID/blob/main/VB6/frmSusceptibilityMeter.frm"],
+          ["Bartington MS2 manual", "Front-panel setup, serial interface, and drift correction", "https://www.bartingtondownloads.com/wp-content/uploads/OM0408.pdf#page=16"],
+          ["Operator instructions", "Install, connect, measure, and log", "https://github.com/duserzym/RAPID/blob/main/RapidPy/susceptibility_meter/README.md"]
+        ]
+      },
       "com-port-mapper": {
         title: "COM Port Mapper",
         status: "Released",

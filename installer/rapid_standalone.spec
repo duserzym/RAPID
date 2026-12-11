@@ -8,6 +8,7 @@ APPS = {
     "manual_measurement_harness": ("RapidPyManualMeasurementHarness", "manual_measurement_harness_icon.ico"),
     "sample_prep_queue_builder": ("RapidPySamplePrepQueueBuilder", "sample_prep_queue_builder_icon.ico"),
     "settings_editor": ("RapidPySettingsEditor", "settings_editor_icon.ico"),
+    "susceptibility_meter": ("RapidPySusceptibilityMeter", "susceptibility_meter.ico"),
     "system_shell": ("RapidPySystemShell", "system_shell_icon.ico"),
     "usb234_output_test": ("RapidPyUSB234Test", "usb234_output_test.ico"),
     "webcam_viewer": ("RapidPyWebcamViewer", "webcam_viewer_icon.ico"),

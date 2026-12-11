@@ -12,6 +12,7 @@
     rapid_main = @{ Exe = 'RapidPyMain'; Aumid = 'UMN.IRM.RAPID.Main'; Name = 'RapidPy Main'; Bundle = 'RapidPyMain'; Console = 'RapidPyMainConsole' }
     sample_prep_queue_builder = @{ Exe = 'RapidPySamplePrepQueueBuilder'; Aumid = 'RapidPy.sample_prep_queue_builder_icon'; Name = 'RapidPy Sample Prep Queue Builder'; Standalone = $true }
     settings_editor = @{ Exe = 'RapidPySettingsEditor'; Aumid = 'RapidPy.settings_editor_icon'; Name = 'RapidPy Settings Editor'; Standalone = $true }
+    susceptibility_meter = @{ Exe = 'RapidPySusceptibilityMeter'; Aumid = 'UMN.IRM.RAPID.SusceptibilityMeter'; Name = 'RapidPy Susceptibility Meter'; Standalone = $true }
     system_shell = @{ Exe = 'RapidPySystemShell'; Aumid = 'RapidPy.system_shell_icon'; Name = 'RapidPy System Shell' }
     updown_control = @{ Exe = 'RapidPyUpDown'; Aumid = 'RapidPy.updown_control_icon'; Name = 'RapidPy Up/Down Control'; Link = 'RapidPy Up-Down Control' }
     usb234_output_test = @{ Exe = 'RapidPyUSB234Test'; Aumid = 'UMN.IRM.RAPID.USB234Test'; Name = 'RapidPy USB-234 Output Test'; Standalone = $true; Bundle = 'RapidPyMain' }
