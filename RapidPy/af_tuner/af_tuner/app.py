@@ -26,9 +26,383 @@ from rapidpy_common.adwin_af import (  # noqa: E402
     AdwinError,
     AdwinRampRequest,
 )
-from rapidpy_common.ui import apply_card_shadow, apply_liquid_glass_theme, apply_window_bounds_guard, set_app_icon  # noqa: E402
+from rapidpy_common.glass import (  # noqa: E402
+    GLASS,
+    GlassBackdrop,
+    apply_glass_shadow,
+    apply_glassmorphism_theme,
+    style_glass_plot,
+)
+from rapidpy_common.ui import (  # noqa: E402
+    apply_window_bounds_guard,
+    load_app_icon,
+    set_app_icon,
+)
 from rapidpy_common.resources import asset_directory  # noqa: E402
 from rapidpy_common.af_diagnostic_safety import af_diagnostic_operation, recover_af_diagnostic  # noqa: E402
+
+def _style_status(widget: QtWidgets.QLabel, text: str, level: str, accessible_name: str) -> None:
+    widget.setObjectName("statusText")
+    widget.setProperty("status", level)
+    widget.setText(text)
+    widget.setAccessibleName(accessible_name)
+    widget.setAccessibleDescription(f"{level.title()} state. {text}")
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
+    widget.update()
+
+
+_MAROON = GLASS.maroon
+_MAROON_DARK = GLASS.maroon_dark
+_GOLD = GLASS.gold
+_INK = GLASS.ink
+_MUTED = GLASS.muted
+
+
+AF_TUNER_QSS = f"""
+QMainWindow#afTunerWindow {{
+    background: #efe6e0;
+}}
+QWidget#glassBackdrop QFrame#afHeader {{
+    background: qlineargradient(
+        x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(255, 255, 255, 0.86), stop:1 rgba(255, 252, 249, 0.72)
+    );
+    border: 1px solid rgba(122, 2, 25, 0.22);
+    border-radius: 14px;
+}}
+QWidget#glassBackdrop QLabel#afHeaderTitle {{
+    color: {_MAROON};
+    font-size: 18px;
+    font-weight: 780;
+}}
+QWidget#glassBackdrop QLabel#afHeaderSubtitle {{
+    color: {_MUTED};
+    font-size: 11px;
+}}
+QWidget#glassBackdrop QFrame#card {{
+    background: qlineargradient(
+        x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(255, 255, 255, 0.86), stop:0.12 rgba(255, 253, 251, 0.78),
+        stop:1 rgba(255, 251, 248, 0.70)
+    );
+    border: 1px solid rgba(255, 255, 255, 0.94);
+    border-bottom-color: rgba(122, 2, 25, 0.16);
+    border-radius: 14px;
+}}
+QWidget#glassBackdrop QLabel#cardTitle {{
+    color: {_MAROON};
+    font-size: 13.5px;
+    font-weight: 760;
+}}
+QWidget#glassBackdrop QLabel#sectionHeader {{
+    color: {_MUTED};
+    font-size: 10px;
+    font-weight: 740;
+    letter-spacing: 0.7px;
+}}
+QWidget#glassBackdrop QLabel#hintText {{
+    color: {_MUTED};
+    font-size: 10.5px;
+}}
+QWidget#glassBackdrop QLabel#tableHdr {{
+    color: {_MUTED};
+    font-size: 10.5px;
+    font-weight: 700;
+}}
+QWidget#glassBackdrop QLabel#fieldLabel {{
+    color: {_INK};
+    font-size: 11px;
+    font-weight: 600;
+}}
+QWidget#glassBackdrop QLabel#statusText,
+QWidget#glassBackdrop QLabel#statusChip {{
+    color: #493b3e;
+    background: rgba(255, 255, 255, 0.78);
+    border: 1px solid rgba(73, 59, 62, 0.24);
+    border-radius: 8px;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 680;
+}}
+QWidget#glassBackdrop QLabel#statusText[status="ready"],
+QWidget#glassBackdrop QLabel#statusChip[status="ready"] {{
+    color: #14532d;
+    background: rgba(220, 252, 231, 0.88);
+    border-color: rgba(21, 128, 61, 0.42);
+}}
+QWidget#glassBackdrop QLabel#statusText[status="active"],
+QWidget#glassBackdrop QLabel#statusChip[status="active"] {{
+    color: #713f12;
+    background: rgba(254, 249, 195, 0.92);
+    border-color: rgba(202, 138, 4, 0.48);
+}}
+QWidget#glassBackdrop QLabel#statusText[status="warning"],
+QWidget#glassBackdrop QLabel#statusChip[status="warning"] {{
+    color: #7c2d12;
+    background: rgba(255, 237, 213, 0.92);
+    border-color: rgba(180, 83, 9, 0.48);
+}}
+QWidget#glassBackdrop QLabel#statusText[status="error"],
+QWidget#glassBackdrop QLabel#statusText[status="unavailable"],
+QWidget#glassBackdrop QLabel#statusChip[status="error"],
+QWidget#glassBackdrop QLabel#statusChip[status="unavailable"] {{
+    color: #7f1d1d;
+    background: rgba(254, 226, 226, 0.90);
+    border-color: rgba(185, 28, 28, 0.48);
+}}
+QWidget#glassBackdrop QLabel#statusText[status="simulated"],
+QWidget#glassBackdrop QLabel#statusChip[status="simulated"] {{
+    color: #4c1d95;
+    background: rgba(237, 233, 254, 0.92);
+    border-color: rgba(109, 40, 217, 0.45);
+}}
+QWidget#glassBackdrop QFrame#telemetryTile {{
+    background: qlineargradient(
+        x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(255, 255, 255, 0.95), stop:1 rgba(255, 249, 244, 0.82)
+    );
+    border: 1px solid rgba(122, 2, 25, 0.18);
+    border-radius: 11px;
+}}
+QWidget#glassBackdrop QFrame#telemetryTile[accent="gold"] {{
+    background: qlineargradient(
+        x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(255, 250, 235, 0.96), stop:1 rgba(255, 244, 214, 0.82)
+    );
+    border: 1px solid rgba(196, 138, 12, 0.45);
+}}
+QWidget#glassBackdrop QLabel#telemetryKey {{
+    color: {_MUTED};
+    font-size: 9.5px;
+    font-weight: 740;
+    letter-spacing: 0.7px;
+}}
+QWidget#glassBackdrop QLabel#telemetryVal {{
+    color: {_MAROON_DARK};
+    font-size: 19px;
+    font-weight: 780;
+}}
+QWidget#glassBackdrop QLabel#telemetrySub {{
+    color: {_MUTED};
+    font-size: 10.5px;
+}}
+QWidget#glassBackdrop QLabel#plotSummary {{
+    background: rgba(255, 251, 246, 0.88);
+    border: 1px solid rgba(122, 2, 25, 0.20);
+    border-radius: 9px;
+    padding: 6px 10px;
+    color: {_INK};
+    font-size: 11.5px;
+}}
+QWidget#glassBackdrop QFrame#cardDivider {{
+    background: rgba(122, 2, 25, 0.14);
+    max-height: 1px;
+    min-height: 1px;
+    border: none;
+}}
+QWidget#glassBackdrop QFrame#plotSurface {{
+    background: rgba(255, 253, 250, 0.90);
+    border: 1px solid rgba(122, 2, 25, 0.16);
+    border-radius: 11px;
+}}
+QWidget#glassBackdrop QLabel#plotTitle {{
+    color: {_MAROON_DARK};
+    font-size: 12px;
+    font-weight: 700;
+}}
+QWidget#glassBackdrop QPushButton {{
+    min-height: 20px;
+    background: qlineargradient(
+        x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(255, 255, 255, 0.95), stop:1 rgba(250, 245, 242, 0.86)
+    );
+    color: {_INK};
+    border: 1px solid rgba(122, 2, 25, 0.30);
+    border-bottom-color: rgba(122, 2, 25, 0.42);
+    border-radius: 8px;
+    padding: 4px 10px;
+    font-weight: 600;
+}}
+QWidget#glassBackdrop QPushButton:hover {{
+    background: rgba(255, 255, 255, 0.99);
+    border-color: rgba(122, 2, 25, 0.56);
+}}
+QWidget#glassBackdrop QPushButton:pressed {{
+    background: rgba(242, 229, 225, 0.96);
+}}
+QWidget#glassBackdrop QPushButton:focus {{
+    border: 2px solid {_MAROON};
+}}
+QWidget#glassBackdrop QPushButton:disabled {{
+    color: rgba(56, 46, 48, 0.46);
+    background: rgba(243, 238, 236, 0.65);
+    border: 1px dashed rgba(122, 2, 25, 0.22);
+}}
+QWidget#glassBackdrop QPushButton#accent,
+QWidget#glassBackdrop QPushButton#connectAction {{
+    color: #fff9eb;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #8E0420, stop:1 {_MAROON_DARK});
+    border: 1px solid rgba(76, 0, 16, 0.72);
+    font-weight: 700;
+}}
+QWidget#glassBackdrop QPushButton#accent:hover,
+QWidget#glassBackdrop QPushButton#connectAction:hover {{
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #A30829, stop:1 #600014);
+}}
+QWidget#glassBackdrop QPushButton#accent:pressed,
+QWidget#glassBackdrop QPushButton#connectAction:pressed {{
+    background: {_MAROON_DARK};
+}}
+QWidget#glassBackdrop QPushButton#accent:focus,
+QWidget#glassBackdrop QPushButton#connectAction:focus {{
+    border: 2px solid {_GOLD};
+}}
+QWidget#glassBackdrop QPushButton#accent:disabled,
+QWidget#glassBackdrop QPushButton#connectAction:disabled {{
+    color: rgba(255, 249, 235, 0.68);
+    background: rgba(122, 2, 25, 0.36);
+    border: 1px solid rgba(122, 2, 25, 0.25);
+}}
+QWidget#glassBackdrop QPushButton#danger:enabled,
+QWidget#glassBackdrop QPushButton#accent[running="true"] {{
+    color: #ffffff;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #c81e1e, stop:1 #991b1b);
+    border: 1px solid #7f1d1d;
+    font-weight: 750;
+}}
+QWidget#glassBackdrop QPushButton#danger:enabled:hover,
+QWidget#glassBackdrop QPushButton#accent[running="true"]:hover {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #dc2626, stop:1 #b91c1c);
+}}
+QWidget#glassBackdrop QPushButton#danger:disabled {{
+    color: #8b3a3a;
+    background: rgba(254, 226, 226, 0.56);
+    border: 1px solid rgba(185, 28, 28, 0.36);
+    font-weight: 720;
+}}
+QWidget#glassBackdrop QRadioButton#coilChoice {{
+    background: rgba(255, 255, 255, 0.90);
+    color: {_INK};
+    border: 1px solid rgba(122, 2, 25, 0.28);
+    border-radius: 9px;
+    padding: 5px 13px;
+    font-weight: 700;
+    spacing: 0px;
+}}
+QWidget#glassBackdrop QRadioButton#coilChoice:hover {{
+    background: rgba(255, 255, 255, 0.98);
+    border-color: rgba(122, 2, 25, 0.55);
+}}
+QWidget#glassBackdrop QRadioButton#coilChoice:checked {{
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #8E0420, stop:1 {_MAROON_DARK});
+    color: #fff9eb;
+    border: 1px solid {_MAROON_DARK};
+}}
+QWidget#glassBackdrop QRadioButton#coilChoice:focus {{
+    border: 2px solid {_GOLD};
+}}
+QWidget#glassBackdrop QRadioButton#coilChoice:disabled {{
+    background: rgba(239, 234, 231, 0.82);
+    color: rgba(56, 46, 48, 0.48);
+    border-color: rgba(122, 2, 25, 0.14);
+}}
+QWidget#glassBackdrop QRadioButton#coilChoice::indicator {{
+    width: 0px;
+    height: 0px;
+    border: none;
+    background: transparent;
+}}
+QWidget#glassBackdrop QCheckBox#lockChoice {{
+    background: rgba(255, 255, 255, 0.90);
+    color: {_INK};
+    border: 1px solid rgba(122, 2, 25, 0.28);
+    border-radius: 9px;
+    padding: 5px 11px;
+    font-weight: 680;
+    spacing: 0px;
+}}
+QWidget#glassBackdrop QCheckBox#lockChoice:hover {{
+    border-color: rgba(122, 2, 25, 0.55);
+    background: rgba(255, 255, 255, 0.98);
+}}
+QWidget#glassBackdrop QCheckBox#lockChoice:checked {{
+    background: #fff3d4;
+    color: #51360d;
+    border: 1px solid #b87b12;
+}}
+QWidget#glassBackdrop QCheckBox#lockChoice:focus {{
+    border: 2px solid {_MAROON};
+}}
+QWidget#glassBackdrop QCheckBox#lockChoice::indicator {{
+    width: 0px;
+    height: 0px;
+    border: none;
+    background: transparent;
+}}
+QWidget#glassBackdrop QLineEdit,
+QWidget#glassBackdrop QSpinBox,
+QWidget#glassBackdrop QDoubleSpinBox {{
+    min-height: 20px;
+    background: rgba(255, 255, 255, 0.94);
+    border: 1px solid rgba(122, 2, 25, 0.26);
+    border-radius: 8px;
+    padding: 3px 7px;
+    color: {_INK};
+    selection-background-color: {_MAROON};
+    selection-color: #ffffff;
+}}
+QWidget#glassBackdrop QSpinBox,
+QWidget#glassBackdrop QDoubleSpinBox {{
+    padding-right: 26px;
+}}
+QWidget#glassBackdrop QDoubleSpinBox[readOnly="true"] {{
+    background: rgba(246, 239, 235, 0.84);
+    color: {_MUTED};
+    border: 1px solid rgba(122, 2, 25, 0.14);
+    padding-right: 8px;
+}}
+QWidget#glassBackdrop QLineEdit:focus,
+QWidget#glassBackdrop QSpinBox:focus,
+QWidget#glassBackdrop QDoubleSpinBox:focus {{
+    border: 2px solid {_MAROON};
+    background: #ffffff;
+}}
+QWidget#glassBackdrop QPlainTextEdit#console {{
+    background: rgba(30, 22, 25, 0.90);
+    color: #fff2c9;
+    border: 1px solid rgba(253, 181, 21, 0.34);
+    border-radius: 10px;
+    padding: 6px 8px;
+    font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: 11px;
+    selection-background-color: {_MAROON};
+}}
+QWidget#glassBackdrop QSplitter::handle {{
+    background: rgba(122, 2, 25, 0.08);
+    border-radius: 3px;
+}}
+QWidget#glassBackdrop QSplitter::handle:hover {{
+    background: rgba(122, 2, 25, 0.22);
+}}
+QStatusBar {{
+    background: rgba(255, 252, 249, 0.90);
+    border-top: 1px solid rgba(122, 2, 25, 0.18);
+    color: {_INK};
+    font-size: 11px;
+    padding: 2px 8px;
+}}
+QStatusBar::item {{
+    border: none;
+}}
+"""
+
+
+def apply_af_tuner_theme(app: QtWidgets.QApplication) -> None:
+    """Apply the shared RapidPy glassmorphism theme plus AF Tuner tokens."""
+    apply_glassmorphism_theme(app)
+    if AF_TUNER_QSS not in app.styleSheet():
+        app.setStyleSheet(app.styleSheet() + AF_TUNER_QSS)
 
 
 @dataclass(slots=True)
@@ -345,6 +719,7 @@ class DenseCaptureWorker(QtCore.QObject):
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self) -> None:
         super().__init__()
+        self.setObjectName("afTunerWindow")
         self.setWindowTitle("RapidPy AF Tuner")
 
         self._coil_config = load_dataclass(COIL_CONFIG_PATH, CoilTuningConfig)
@@ -383,7 +758,7 @@ class MainWindow(QtWidgets.QMainWindow):
         compact_font = QtGui.QFont(self.font())
         compact_size = compact_font.pointSizeF()
         if compact_size > 0:
-            compact_font.setPointSizeF(max(9.0, compact_size - 0.4))
+            compact_font.setPointSizeF(max(9.0, compact_size - 0.3))
             self.setFont(compact_font)
 
         set_app_icon(self, "af_tuner_icon.ico", _assets_dir())
@@ -403,11 +778,24 @@ class MainWindow(QtWidgets.QMainWindow):
         self.move(max(area.left(), min(frame.left(), area.right() - frame.width() + 1)),
                   max(area.top(), min(frame.top(), area.bottom() - frame.height() + 1)))
         self._set_compact_layout(self.width() < 1240)
+        self._apply_splitter_proportions()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         if hasattr(self, "_compact_tabs"):
+            was_compact = self._compact_layout
             self._set_compact_layout(self.width() < 1240)
+            if not self._compact_layout and (was_compact or not self._splitter_sized):
+                self._apply_splitter_proportions()
+
+    def _apply_splitter_proportions(self) -> None:
+        if not hasattr(self, "_splitter") or self._compact_layout:
+            return
+        total = max(self.width() - 28, 900)
+        left_w = min(560, max(480, int(total * 0.38)))
+        right_w = max(460, total - left_w)
+        self._splitter.setSizes([left_w, right_w])
+        self._splitter_sized = True
 
     def _set_compact_layout(self, compact) -> None:
         if self._compact_layout == compact:
@@ -425,27 +813,97 @@ class MainWindow(QtWidgets.QMainWindow):
             self._splitter.addWidget(self._plot_card)
             self._compact_tabs.hide()
             self._splitter.show()
-            self._splitter.setSizes([720, 900])
+            self._apply_splitter_proportions()
 
     # ------------------------------------------------------------------
     # UI construction
     # ------------------------------------------------------------------
+    @staticmethod
+    def _configure_spinbox(
+        widget: QtWidgets.QAbstractSpinBox,
+        *,
+        accessible_name: str,
+        read_only: bool = False,
+    ) -> None:
+        widget.setAlignment(QtCore.Qt.AlignmentFlag.AlignRight)
+        widget.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont))
+        widget.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
+        widget.setMinimumWidth(96)
+        widget.setAccessibleName(accessible_name)
+        if read_only:
+            widget.setReadOnly(True)
+            widget.setButtonSymbols(QtWidgets.QAbstractSpinBox.ButtonSymbols.NoButtons)
+
+    @staticmethod
+    def _labeled_field(label_text: str, widget: QtWidgets.QWidget) -> QtWidgets.QWidget:
+        box = QtWidgets.QWidget()
+        col = QtWidgets.QVBoxLayout(box)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(3)
+        lbl = QtWidgets.QLabel(label_text)
+        lbl.setObjectName("fieldLabel")
+        lbl.setBuddy(widget)
+        col.addWidget(lbl)
+        col.addWidget(widget)
+        return box
+
+    @staticmethod
+    def _hairline_divider() -> QtWidgets.QFrame:
+        line = QtWidgets.QFrame()
+        line.setObjectName("cardDivider")
+        line.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        return line
+
+    @staticmethod
+    def _card_frame(title_text: str, *, badge_text: str = "") -> tuple[QtWidgets.QFrame, QtWidgets.QVBoxLayout]:
+        frame = QtWidgets.QFrame()
+        frame.setObjectName("card")
+        apply_glass_shadow(frame, blur=24, offset_y=5, alpha=28)
+        layout = QtWidgets.QVBoxLayout(frame)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(6)
+        hdr = QtWidgets.QHBoxLayout()
+        hdr.setContentsMargins(0, 0, 0, 0)
+        hdr.setSpacing(8)
+        title = QtWidgets.QLabel(title_text)
+        title.setObjectName("cardTitle")
+        hdr.addWidget(title)
+        hdr.addStretch(1)
+        if badge_text:
+            badge = QtWidgets.QLabel(badge_text)
+            badge.setObjectName("sectionHeader")
+            hdr.addWidget(badge)
+        layout.addLayout(hdr)
+        return frame, layout
+
+    @staticmethod
+    def _make_status_label(initial_text: str, accessible_name: str, level: str = "neutral") -> QtWidgets.QLabel:
+        lbl = QtWidgets.QLabel()
+        lbl.setWordWrap(True)
+        lbl.setMinimumWidth(0)
+        lbl.setAlignment(QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter)
+        lbl.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
+        _style_status(lbl, initial_text, level, accessible_name)
+        return lbl
+
     def _build_ui(self) -> None:
-        root = QtWidgets.QWidget(self)
-        self.setCentralWidget(root)
-        layout = QtWidgets.QVBoxLayout(root)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(12)
+        backdrop = GlassBackdrop(self)
+        self.setCentralWidget(backdrop)
+        outer = QtWidgets.QVBoxLayout(backdrop)
+        outer.setContentsMargins(12, 10, 12, 10)
+        outer.setSpacing(10)
 
         splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False)
         splitter.setHandleWidth(8)
-        layout.addWidget(splitter, stretch=1)
+        outer.addWidget(splitter, stretch=1)
         self._splitter = splitter
+        self._splitter_sized = False
         self._compact_layout = False
         self._compact_tabs = QtWidgets.QTabWidget()
+        self._compact_tabs.setAccessibleName("Workspace sections")
         self._compact_tabs.hide()
-        layout.addWidget(self._compact_tabs, stretch=1)
+        outer.addWidget(self._compact_tabs, stretch=1)
 
         left_scroll = QtWidgets.QScrollArea()
         left_scroll.setObjectName("panelScroll")
@@ -457,387 +915,340 @@ class MainWindow(QtWidgets.QMainWindow):
 
         left_host = QtWidgets.QWidget()
         left_layout = QtWidgets.QVBoxLayout(left_host)
-        left_layout.setContentsMargins(0, 0, 6, 0)
-        left_layout.setSpacing(12)
+        left_layout.setContentsMargins(2, 2, 6, 6)
+        left_layout.setSpacing(8)
 
-        tuner_card = self._build_tuner_card()
-        backend_card = self._build_backend_card()
-        console_card = self._build_console_card()
-        for card in (tuner_card, backend_card, console_card):
-            apply_card_shadow(card)
+        for card in self._build_tuner_cards():
             left_layout.addWidget(card)
+        left_layout.addWidget(self._build_backend_card())
+        left_layout.addWidget(self._build_console_card())
         left_layout.addStretch(1)
         left_scroll.setWidget(left_host)
 
         plot_card = self._build_plot_card()
         self._controls_scroll = left_scroll
         self._plot_card = plot_card
-        apply_card_shadow(plot_card)
 
         splitter.addWidget(left_scroll)
         splitter.addWidget(plot_card)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([720, 900])
+        splitter.setSizes([520, 1100])
 
-        self.setStyleSheet(
-            self.styleSheet()
-            + """
-            QSplitter::handle { background: rgba(122, 2, 25, 0.08); border-radius: 4px; }
-            QSplitter::handle:hover { background: rgba(122, 2, 25, 0.18); }
-            QPlainTextEdit#console {
-                color: #d5c8ab;
-                border: 1px solid rgba(214, 181, 112, 0.22);
-            }
-            QLabel#hintText {
-                color: #6c5a53;
-                font-size: 10px;
-            }
-            QLabel#plotSummary {
-                background: rgba(255, 255, 255, 0.76);
-                border: 1px solid rgba(122, 2, 25, 0.12);
-                border-radius: 16px;
-                padding: 8px 10px;
-                color: #4d3a39;
-            }
-            QFrame#card QPushButton {
-                background: rgba(255, 255, 255, 0.96);
-                color: #2f2827;
-                border: 1px solid rgba(122, 2, 25, 0.48);
-                border-radius: 12px;
-                padding: 8px 14px;
-                font-weight: 600;
-                min-height: 36px;
-            }
-            QFrame#card QPushButton:hover {
-                background: rgba(255, 252, 246, 1.0);
-                border: 1px solid rgba(122, 2, 25, 0.68);
-            }
-            QFrame#card QPushButton:pressed {
-                background: rgba(237, 228, 215, 0.98);
-            }
-            QFrame#card QPushButton:disabled {
-                background: rgba(233, 228, 217, 0.92);
-                color: #8b7a73;
-                border: 1px solid rgba(122, 2, 25, 0.18);
-            }
-            QFrame#card QPushButton#accent {
-                background: #1a237e;
-                color: #fff9eb;
-                border: 1px solid rgba(255, 255, 255, 0.22);
-                font-weight: 700;
-            }
-            QFrame#card QPushButton#accent:hover {
-                background: #2433a1;
-            }
-            QFrame#card QPushButton#accent:pressed {
-                background: #121a61;
-            }
-            QFrame#card QPushButton#accent:disabled {
-                background: rgba(26, 35, 126, 0.42);
-                color: rgba(255, 249, 235, 0.76);
-            }
-            QRadioButton#coilChoice {
-                background: rgba(255, 255, 255, 0.9);
-                color: #2f2827;
-                border: 1px solid rgba(122, 2, 25, 0.22);
-                border-radius: 14px;
-                padding: 10px 14px;
-                font-weight: 700;
-            }
-            QRadioButton#coilChoice:hover {
-                background: rgba(255, 255, 255, 0.98);
-                border: 1px solid rgba(26, 35, 126, 0.34);
-            }
-            QRadioButton#coilChoice:checked {
-                background: #1a237e;
-                color: #fff9eb;
-                border: 1px solid rgba(255, 255, 255, 0.28);
-            }
-            QRadioButton#coilChoice:checked:hover {
-                background: #2433a1;
-            }
-            QRadioButton#coilChoice:disabled {
-                background: rgba(233, 228, 217, 0.92);
-                color: #71615b;
-                border: 1px solid rgba(122, 2, 25, 0.12);
-            }
-            QRadioButton#coilChoice::indicator {
-                width: 0px;
-                height: 0px;
-            }
-            QCheckBox#lockChoice {
-                background: rgba(255, 255, 255, 0.92);
-                color: #2f2827;
-                border: 1px solid rgba(122, 2, 25, 0.3);
-                border-radius: 14px;
-                padding: 10px 14px;
-                font-weight: 700;
-            }
-            QCheckBox#lockChoice:hover {
-                border: 1px solid rgba(122, 2, 25, 0.48);
-                background: rgba(255, 255, 255, 0.98);
-            }
-            QCheckBox#lockChoice:checked {
-                background: #7a0219;
-                color: #fff9eb;
-                border: 1px solid rgba(255, 255, 255, 0.26);
-            }
-            QCheckBox#lockChoice:disabled {
-                background: rgba(233, 228, 217, 0.92);
-                color: #71615b;
-                border: 1px solid rgba(122, 2, 25, 0.12);
-            }
-            QCheckBox#lockChoice::indicator {
-                width: 0px;
-                height: 0px;
-            }
-            QFrame#card QPushButton#connectAction {
-                background: #7a0219;
-                color: #fff9eb;
-                border: 1px solid rgba(255, 255, 255, 0.22);
-                font-weight: 700;
-            }
-            QFrame#card QPushButton#connectAction:hover {
-                background: #95132a;
-            }
-            QFrame#card QPushButton#connectAction:pressed {
-                background: #5f0214;
-            }
-            QFrame#card QPushButton#connectAction:disabled {
-                background: rgba(122, 2, 25, 0.38);
-                color: rgba(255, 249, 235, 0.74);
-            }
-            """
-        )
+        outer.insertWidget(0, self._build_header_bar())
+        self.auto_tune_btn.clicked.connect(self._toggle_autotune)
+        self.capture_btn.clicked.connect(self._toggle_capture)
 
-    def _build_tuner_card(self) -> QtWidgets.QFrame:
+        status_bar = self.statusBar()
+        status_bar.setSizeGripEnabled(False)
+        status_bar.showMessage("Ready")
+
+        self.setStyleSheet(AF_TUNER_QSS)
+
+    def _build_header_bar(self) -> QtWidgets.QFrame:
         frame = QtWidgets.QFrame()
-        frame.setObjectName("card")
-        layout = QtWidgets.QVBoxLayout(frame)
-        layout.setContentsMargins(18, 18, 18, 18)
-        layout.setSpacing(12)
+        frame.setObjectName("afHeader")
+        apply_glass_shadow(frame, blur=24, offset_y=5, alpha=26)
+        header = QtWidgets.QVBoxLayout(frame)
+        header.setContentsMargins(14, 8, 12, 8)
+        header.setSpacing(6)
+        row = QtWidgets.QHBoxLayout()
+        row.setSpacing(10)
+        header.addLayout(row)
 
+        icon = load_app_icon("af_tuner_icon.ico", _assets_dir())
+        icon_lbl = QtWidgets.QLabel()
+        icon_lbl.setPixmap(icon.pixmap(34, 34))
+        icon_lbl.setFixedSize(36, 36)
+        icon_lbl.setAccessibleName("AF Coil Tuner icon")
+        row.addWidget(icon_lbl)
+
+        title_col = QtWidgets.QVBoxLayout()
+        title_col.setContentsMargins(0, 0, 0, 0)
+        title_col.setSpacing(1)
         title = QtWidgets.QLabel("AF Coil Tuner")
-        title.setObjectName("title")
+        title.setObjectName("afHeaderTitle")
         subtitle = QtWidgets.QLabel(
-            "Migrated from VB6 AF Tuner / ClipTest workflow: runtime apply/save, relay-aware tuning, and board-timed waveform capture."
+            "ADwin resonance sweep, voltage limits, relay safety checks, and board-timed firing capture"
         )
-        subtitle.setObjectName("subtitle")
+        subtitle.setObjectName("afHeaderSubtitle")
         subtitle.setWordWrap(True)
-        layout.addWidget(title)
-        layout.addWidget(subtitle)
+        title_col.addWidget(title)
+        title_col.addWidget(subtitle)
+        row.addLayout(title_col, stretch=1)
 
-        header_row = QtWidgets.QHBoxLayout()
+        fixed = (QtWidgets.QSizePolicy.Policy.Fixed, QtWidgets.QSizePolicy.Policy.Fixed)
+        self._header_conn_chip = QtWidgets.QLabel()
+        self._header_conn_chip.setSizePolicy(*fixed)
+        _style_status(self._header_conn_chip, "Not connected", "unavailable", "ADwin connection status")
+        row.addWidget(self._header_conn_chip)
+
+        self._header_op_chip = QtWidgets.QLabel()
+        self._header_op_chip.setSizePolicy(*fixed)
+        _style_status(self._header_op_chip, "Idle", "neutral", "Operation state")
+        row.addWidget(self._header_op_chip)
+
+        actions = QtWidgets.QHBoxLayout()
+        actions.addStretch(1)
+        self.auto_tune_btn = QtWidgets.QPushButton("Start Auto-Tune")
+        self.auto_tune_btn.setAccessibleName("Start or stop auto-tune frequency sweep")
+        self.capture_btn = QtWidgets.QPushButton("Run Clip / Firing Capture")
+        self.capture_btn.setAccessibleName("Start or stop clip and firing capture")
+        for button in (self.auto_tune_btn, self.capture_btn):
+            button.setObjectName("accent")
+            button.setMinimumHeight(30)
+            actions.addWidget(button)
+        header.addLayout(actions)
+        return frame
+
+    def _build_tuner_cards(self) -> list[QtWidgets.QFrame]:
+        cards: list[QtWidgets.QFrame] = []
+
+        # --- Card 1: Coil Selection & Quick Connection ---
+        coil_card, coil_layout = self._card_frame("Coil & Connection", badge_text="STEP 1")
+        coil_row = QtWidgets.QHBoxLayout()
+        coil_row.setSpacing(8)
         self.coil_group = QtWidgets.QButtonGroup(self)
         self.axial_radio = QtWidgets.QRadioButton("Axial Coil")
         self.trans_radio = QtWidgets.QRadioButton("Transverse Coil")
         self.axial_radio.setObjectName("coilChoice")
         self.trans_radio.setObjectName("coilChoice")
-        self.axial_radio.setMinimumHeight(42)
-        self.trans_radio.setMinimumHeight(42)
+        self.axial_radio.setMinimumHeight(30)
+        self.trans_radio.setMinimumHeight(30)
+        self.axial_radio.setAccessibleName("Select Axial AF coil")
+        self.trans_radio.setAccessibleName("Select Transverse AF coil")
         self.axial_radio.setChecked(True)
         self.coil_group.addButton(self.axial_radio)
         self.coil_group.addButton(self.trans_radio)
         self.chk_lock_coils = QtWidgets.QCheckBox("Lock Coil Selection")
         self.chk_lock_coils.setObjectName("lockChoice")
-        self.chk_lock_coils.setMinimumHeight(42)
-        header_row.addWidget(self.axial_radio)
-        header_row.addWidget(self.trans_radio)
-        header_row.addStretch(1)
-        header_row.addWidget(self.chk_lock_coils)
-        layout.addLayout(header_row)
+        self.chk_lock_coils.setMinimumHeight(30)
+        self.chk_lock_coils.setAccessibleName("Lock active coil selection")
+        coil_row.addWidget(self.axial_radio)
+        coil_row.addWidget(self.trans_radio)
+        coil_row.addStretch(1)
+        coil_row.addWidget(self.chk_lock_coils)
+        coil_layout.addLayout(coil_row)
 
-        self.status = QtWidgets.QLabel("Ready")
-        self.status.setObjectName("valuePill")
-        self.status.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self.status)
+        quick_grid = QtWidgets.QGridLayout()
+        quick_grid.setHorizontalSpacing(8)
+        quick_grid.setVerticalSpacing(6)
+        quick_grid.setColumnStretch(0, 1)
+        quick_grid.setColumnStretch(1, 1)
 
-        quick_comm_row = QtWidgets.QGridLayout()
-        quick_comm_row.setHorizontalSpacing(8)
-        quick_comm_row.setVerticalSpacing(8)
-        quick_comm_row.setColumnStretch(0, 1)
-        quick_comm_row.setColumnStretch(1, 1)
-        self.quick_backend_status = QtWidgets.QLabel("Not connected")
-        self.quick_backend_status.setObjectName("valuePill")
-        self.quick_backend_status.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        self.quick_backend_status.setWordWrap(True)
-        self.quick_backend_status.setMinimumWidth(0)
-        self.quick_backend_status.setSizePolicy(
-            QtWidgets.QSizePolicy.Policy.Ignored,
-            QtWidgets.QSizePolicy.Policy.Preferred,
-        )
-        self.quick_relay_status = QtWidgets.QLabel("Relay state unknown")
-        self.quick_relay_status.setObjectName("valuePill")
-        self.quick_relay_status.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        self.quick_relay_status.setWordWrap(True)
-        self.quick_relay_status.setMinimumWidth(0)
-        self.quick_relay_status.setSizePolicy(
-            QtWidgets.QSizePolicy.Policy.Ignored,
-            QtWidgets.QSizePolicy.Policy.Preferred,
-        )
+        self.quick_backend_status = self._make_status_label("Not connected", "ADwin connection status", "unavailable")
+        self.quick_relay_status = self._make_status_label("Relay state unknown.", "ADwin relay status", "neutral")
+        self.status = self._make_status_label("Ready", "Latest operator status")
+
         self.quick_connect_btn = QtWidgets.QPushButton("Connect / Probe")
         self.quick_connect_btn.setObjectName("connectAction")
-        self.quick_connect_btn.setMinimumHeight(38)
+        self.quick_connect_btn.setMinimumHeight(30)
+        self.quick_connect_btn.setAccessibleName("Connect and probe ADwin board")
         self.quick_check_btn = QtWidgets.QPushButton("Check Comm")
-        self.quick_check_btn.setMinimumHeight(38)
-        quick_comm_row.addWidget(self.quick_backend_status, 0, 0, 1, 2)
-        quick_comm_row.addWidget(self.quick_relay_status, 1, 0, 1, 2)
-        quick_comm_row.addWidget(self.quick_connect_btn, 2, 0)
-        quick_comm_row.addWidget(self.quick_check_btn, 2, 1)
-        layout.addLayout(quick_comm_row)
+        self.quick_check_btn.setMinimumHeight(30)
+        self.quick_check_btn.setAccessibleName("Check ADwin communication and readback")
 
-        body_row = QtWidgets.QHBoxLayout()
-        body_row.setSpacing(12)
-        left_column = QtWidgets.QVBoxLayout()
-        left_column.setSpacing(12)
-        right_column = QtWidgets.QVBoxLayout()
-        right_column.setSpacing(12)
+        quick_grid.addWidget(self.quick_backend_status, 0, 0)
+        quick_grid.addWidget(self.quick_relay_status, 0, 1)
+        quick_grid.addWidget(self.status, 1, 0, 1, 2)
+        quick_grid.addWidget(self.quick_connect_btn, 2, 0)
+        quick_grid.addWidget(self.quick_check_btn, 2, 1)
+        coil_layout.addLayout(quick_grid)
+        cards.append(coil_card)
 
-        tuning_box = QtWidgets.QGroupBox("Resonance And Voltage Limits")
-        tuning_form = QtWidgets.QFormLayout(tuning_box)
-        tuning_form.setSpacing(8)
+        # --- Card 2: Resonance & Voltage Limits ---
+        limits_card, limits_layout = self._card_frame("Resonance & Voltage Limits", badge_text="STEP 2")
+        limits_grid = QtWidgets.QGridLayout()
+        limits_grid.setHorizontalSpacing(8)
+        limits_grid.setVerticalSpacing(6)
+        limits_grid.setColumnStretch(0, 0)
+        limits_grid.setColumnStretch(1, 1)
+        limits_grid.setColumnStretch(2, 1)
+
+        for col_idx, heading in enumerate(("Parameter", "Saved", "Runtime")):
+            lbl = QtWidgets.QLabel(heading)
+            lbl.setObjectName("tableHdr")
+            if col_idx == 1:
+                lbl.setAlignment(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
+                lbl.setContentsMargins(0, 0, 8, 0)
+            elif col_idx == 2:
+                lbl.setAlignment(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
+                lbl.setContentsMargins(0, 0, 26, 0)
+            limits_grid.addWidget(lbl, 0, col_idx)
 
         self.old_freq = QtWidgets.QDoubleSpinBox()
-        self.old_freq.setReadOnly(True)
-        self.old_freq.setButtonSymbols(QtWidgets.QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.old_freq.setDecimals(4)
         self.old_freq.setRange(0.0, 250000.0)
+        self._configure_spinbox(self.old_freq, accessible_name="Saved resonance frequency in Hz", read_only=True)
+
         self.new_freq = QtWidgets.QDoubleSpinBox()
         self.new_freq.setRange(0.001, 250000.0)
         self.new_freq.setDecimals(4)
+        self._configure_spinbox(self.new_freq, accessible_name="Runtime resonance frequency in Hz")
 
         self.old_ramp = QtWidgets.QDoubleSpinBox()
-        self.old_ramp.setReadOnly(True)
-        self.old_ramp.setButtonSymbols(QtWidgets.QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.old_ramp.setDecimals(4)
         self.old_ramp.setRange(0.0, 10.0)
+        self._configure_spinbox(self.old_ramp, accessible_name="Saved max ramp voltage in volts", read_only=True)
+
         self.new_ramp = QtWidgets.QDoubleSpinBox()
         self.new_ramp.setRange(0.001, 10.0)
         self.new_ramp.setDecimals(4)
+        self._configure_spinbox(self.new_ramp, accessible_name="Runtime max ramp voltage in volts")
 
         self.old_monitor = QtWidgets.QDoubleSpinBox()
-        self.old_monitor.setReadOnly(True)
-        self.old_monitor.setButtonSymbols(QtWidgets.QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.old_monitor.setDecimals(4)
         self.old_monitor.setRange(0.0, 10.0)
+        self._configure_spinbox(self.old_monitor, accessible_name="Saved max monitor voltage in volts", read_only=True)
+
         self.new_monitor = QtWidgets.QDoubleSpinBox()
         self.new_monitor.setRange(0.001, 10.0)
         self.new_monitor.setDecimals(4)
+        self._configure_spinbox(self.new_monitor, accessible_name="Runtime max monitor voltage in volts")
 
-        tuning_form.addRow("Saved Resonance Freq", self.old_freq)
-        tuning_form.addRow("Runtime Resonance Freq", self.new_freq)
-        tuning_form.addRow("Saved Max Ramp", self.old_ramp)
-        tuning_form.addRow("Runtime Max Ramp", self.new_ramp)
-        tuning_form.addRow("Saved Max Monitor", self.old_monitor)
-        tuning_form.addRow("Runtime Max Monitor", self.new_monitor)
-        left_column.addWidget(tuning_box)
+        for row_idx, (param_label, old_w, new_w) in enumerate(
+            (
+                ("Resonance Freq (Hz)", self.old_freq, self.new_freq),
+                ("Max Ramp (V)", self.old_ramp, self.new_ramp),
+                ("Max Monitor (V)", self.old_monitor, self.new_monitor),
+            ),
+            start=1,
+        ):
+            lbl = QtWidgets.QLabel(param_label)
+            lbl.setObjectName("fieldLabel")
+            lbl.setBuddy(new_w)
+            limits_grid.addWidget(lbl, row_idx, 0)
+            limits_grid.addWidget(old_w, row_idx, 1)
+            limits_grid.addWidget(new_w, row_idx, 2)
+        limits_layout.addLayout(limits_grid)
+        limits_layout.addWidget(self._hairline_divider())
 
-        tuning_actions = QtWidgets.QWidget()
-        buttons = QtWidgets.QGridLayout(tuning_actions)
-        buttons.setContentsMargins(0, 0, 0, 0)
+        buttons = QtWidgets.QGridLayout()
         buttons.setHorizontalSpacing(8)
-        buttons.setVerticalSpacing(8)
+        buttons.setVerticalSpacing(6)
         self.apply_freq_btn = QtWidgets.QPushButton("Apply Freq")
+        self.apply_freq_btn.setToolTip("Apply runtime resonance frequency for this session without saving to disk.")
+        self.apply_freq_btn.setAccessibleName("Apply runtime resonance frequency")
         self.apply_volt_btn = QtWidgets.QPushButton("Apply Max Volt")
+        self.apply_volt_btn.setToolTip("Apply runtime max ramp and monitor voltages for this session without saving to disk.")
+        self.apply_volt_btn.setAccessibleName("Apply runtime max ramp and monitor voltages")
         self.save_freq_btn = QtWidgets.QPushButton("Save Freq")
+        self.save_freq_btn.setToolTip("Apply and persist resonance frequency to local config (~/.rapidpy_af_tuner.json).")
+        self.save_freq_btn.setAccessibleName("Save resonance frequency to local config")
         self.save_volt_btn = QtWidgets.QPushButton("Save Max Volt")
+        self.save_volt_btn.setToolTip("Apply and persist max ramp and monitor voltages to local config (~/.rapidpy_af_tuner.json).")
+        self.save_volt_btn.setAccessibleName("Save max ramp and monitor voltages to local config")
         buttons.addWidget(self.apply_freq_btn, 0, 0)
         buttons.addWidget(self.apply_volt_btn, 0, 1)
         buttons.addWidget(self.save_freq_btn, 1, 0)
         buttons.addWidget(self.save_volt_btn, 1, 1)
-        left_column.addWidget(tuning_actions)
+        limits_layout.addLayout(buttons)
+        cards.append(limits_card)
 
-        autotune_box = QtWidgets.QGroupBox("Auto-Tune Sweep")
-        autotune_form = QtWidgets.QFormLayout(autotune_box)
+        # --- Card 3: Auto-Tune Sweep ---
+        sweep_card, sweep_layout = self._card_frame("Auto-Tune Sweep", badge_text="SWEEP")
+        sweep_grid = QtWidgets.QGridLayout()
+        sweep_grid.setHorizontalSpacing(10)
+        sweep_grid.setVerticalSpacing(6)
+        sweep_grid.setColumnStretch(0, 1)
+        sweep_grid.setColumnStretch(1, 1)
+
         self.low_freq = QtWidgets.QDoubleSpinBox()
         self.low_freq.setRange(0.001, 5000.0)
         self.low_freq.setDecimals(4)
+        self._configure_spinbox(self.low_freq, accessible_name="Auto-tune sweep low frequency in Hz")
+
         self.high_freq = QtWidgets.QDoubleSpinBox()
         self.high_freq.setRange(0.001, 5000.0)
         self.high_freq.setDecimals(4)
+        self._configure_spinbox(self.high_freq, accessible_name="Auto-tune sweep high frequency in Hz")
+
         self.step_freq = QtWidgets.QDoubleSpinBox()
         self.step_freq.setRange(0.001, 1000.0)
         self.step_freq.setDecimals(4)
+        self._configure_spinbox(self.step_freq, accessible_name="Auto-tune sweep frequency step in Hz")
+
         self.hold_ms = QtWidgets.QSpinBox()
         self.hold_ms.setRange(0, 60000)
+        self._configure_spinbox(self.hold_ms, accessible_name="Auto-tune peak hang time in milliseconds")
+
         self.io_rate = QtWidgets.QDoubleSpinBox()
         self.io_rate.setRange(500.0, 50000.0)
         self.io_rate.setDecimals(1)
-        autotune_form.addRow("Sweep Low", self.low_freq)
-        autotune_form.addRow("Sweep High", self.high_freq)
-        autotune_form.addRow("Step Size", self.step_freq)
-        autotune_form.addRow("Peak Hang (ms)", self.hold_ms)
-        autotune_form.addRow("Board IO Rate (Hz)", self.io_rate)
-        right_column.addWidget(autotune_box)
+        self._configure_spinbox(self.io_rate, accessible_name="Auto-tune board IO rate in Hz")
 
-        autotune_actions = QtWidgets.QWidget()
-        autotune_actions_layout = QtWidgets.QVBoxLayout(autotune_actions)
-        autotune_actions_layout.setContentsMargins(0, 0, 0, 0)
-        autotune_actions_layout.setSpacing(8)
+        sweep_grid.addWidget(self._labeled_field("Sweep Low (Hz)", self.low_freq), 0, 0)
+        sweep_grid.addWidget(self._labeled_field("Sweep High (Hz)", self.high_freq), 0, 1)
+        sweep_grid.addWidget(self._labeled_field("Step Size (Hz)", self.step_freq), 1, 0)
+        sweep_grid.addWidget(self._labeled_field("Peak Hang (ms)", self.hold_ms), 1, 1)
+        sweep_grid.addWidget(self._labeled_field("Board IO Rate (Hz)", self.io_rate), 2, 0)
+        sweep_layout.addLayout(sweep_grid)
+
         self.autotune_hint = QtWidgets.QLabel(
-            "Axial tuning often lands near 877 Hz. At 25 kHz IO rate that gives about 28.5 samples/cycle, which is dense enough for a readable board-timed preview."
+            "Axial tuning often lands near 877 Hz (~28.5 samples/cycle at 25 kHz IO rate for a clear board-timed preview)."
         )
         self.autotune_hint.setObjectName("hintText")
         self.autotune_hint.setWordWrap(True)
-        autotune_actions_layout.addWidget(self.autotune_hint)
+        sweep_layout.addWidget(self.autotune_hint)
+        cards.append(sweep_card)
 
-        self.auto_tune_btn = QtWidgets.QPushButton("Start Auto-Tune")
-        self.auto_tune_btn.setObjectName("accent")
-        autotune_actions_layout.addWidget(self.auto_tune_btn)
-        right_column.addWidget(autotune_actions)
+        # --- Card 4: Clip / Firing Capture ---
+        capture_card, capture_layout = self._card_frame("Clip / Firing Capture", badge_text="CAPTURE")
+        capture_grid = QtWidgets.QGridLayout()
+        capture_grid.setHorizontalSpacing(10)
+        capture_grid.setVerticalSpacing(6)
+        capture_grid.setColumnStretch(0, 1)
+        capture_grid.setColumnStretch(1, 1)
 
-        capture_box = QtWidgets.QGroupBox("Clip / Firing Capture")
-        capture_form = QtWidgets.QFormLayout(capture_box)
         self.clip_freq = QtWidgets.QDoubleSpinBox()
         self.clip_freq.setRange(1.0, 5000.0)
         self.clip_freq.setDecimals(4)
+        self._configure_spinbox(self.clip_freq, accessible_name="Capture sine frequency in Hz")
+
         self.clip_amp = QtWidgets.QDoubleSpinBox()
         self.clip_amp.setRange(0.001, 10.0)
         self.clip_amp.setDecimals(4)
+        self._configure_spinbox(self.clip_amp, accessible_name="Capture target amplitude in volts")
+
         self.clip_duration_ms = QtWidgets.QSpinBox()
         self.clip_duration_ms.setRange(50, 60000)
+        self._configure_spinbox(self.clip_duration_ms, accessible_name="Capture steady time in milliseconds")
+
         self.clip_io_rate = QtWidgets.QDoubleSpinBox()
         self.clip_io_rate.setRange(500.0, 50000.0)
         self.clip_io_rate.setDecimals(1)
+        self._configure_spinbox(self.clip_io_rate, accessible_name="Capture board IO rate in Hz")
+
         self.clip_ramp_up = QtWidgets.QDoubleSpinBox()
         self.clip_ramp_up.setRange(0.1, 100000.0)
         self.clip_ramp_up.setDecimals(2)
+        self._configure_spinbox(self.clip_ramp_up, accessible_name="Capture ramp up slope in volts per second")
+
         self.clip_ramp_down = QtWidgets.QDoubleSpinBox()
         self.clip_ramp_down.setRange(0.1, 100000.0)
         self.clip_ramp_down.setDecimals(2)
+        self._configure_spinbox(self.clip_ramp_down, accessible_name="Capture ramp down slope in volts per second")
+
         self.clip_down_periods = QtWidgets.QSpinBox()
         self.clip_down_periods.setRange(1, 20)
-        capture_form.addRow("Capture Freq", self.clip_freq)
-        capture_form.addRow("Target Amp", self.clip_amp)
-        capture_form.addRow("Steady Time (ms)", self.clip_duration_ms)
-        capture_form.addRow("Capture IO Rate", self.clip_io_rate)
-        capture_form.addRow("Ramp Up Slope", self.clip_ramp_up)
-        capture_form.addRow("Ramp Down Slope", self.clip_ramp_down)
-        capture_form.addRow("Ramp Down Periods", self.clip_down_periods)
-        left_column.addWidget(capture_box)
+        self._configure_spinbox(self.clip_down_periods, accessible_name="Capture ramp down periods in cycles")
 
-        capture_actions = QtWidgets.QWidget()
-        capture_actions_layout = QtWidgets.QVBoxLayout(capture_actions)
-        capture_actions_layout.setContentsMargins(0, 0, 0, 0)
-        capture_actions_layout.setSpacing(8)
+        capture_grid.addWidget(self._labeled_field("Capture Freq (Hz)", self.clip_freq), 0, 0)
+        capture_grid.addWidget(self._labeled_field("Target Amp (V)", self.clip_amp), 0, 1)
+        capture_grid.addWidget(self._labeled_field("Steady Time (ms)", self.clip_duration_ms), 1, 0)
+        capture_grid.addWidget(self._labeled_field("Capture IO Rate (Hz)", self.clip_io_rate), 1, 1)
+        capture_grid.addWidget(self._labeled_field("Ramp Up Slope (V/s)", self.clip_ramp_up), 2, 0)
+        capture_grid.addWidget(self._labeled_field("Ramp Down Slope (V/s)", self.clip_ramp_down), 2, 1)
+        capture_grid.addWidget(self._labeled_field("Ramp Down Periods (cycles)", self.clip_down_periods), 3, 0)
+        capture_layout.addLayout(capture_grid)
+
         self.capture_hint = QtWidgets.QLabel(
-            "This uses the same ADwin-side dense capture path as the comms tester, so the waveform plot reflects board timing rather than host polling."
+            "Uses the ADwin-side dense capture path so the waveform reflects board timing rather than host polling."
         )
         self.capture_hint.setObjectName("hintText")
         self.capture_hint.setWordWrap(True)
-        capture_actions_layout.addWidget(self.capture_hint)
-
-        self.capture_btn = QtWidgets.QPushButton("Run Clip / Firing Capture")
-        self.capture_btn.setObjectName("accent")
-        capture_actions_layout.addWidget(self.capture_btn)
-        right_column.addWidget(capture_actions)
-
-        left_column.addStretch(1)
-        right_column.addStretch(1)
-        body_row.addLayout(left_column, 1)
-        body_row.addLayout(right_column, 1)
-        layout.addLayout(body_row)
+        capture_layout.addWidget(self.capture_hint)
+        cards.append(capture_card)
 
         self.coil_group.buttonClicked.connect(self._on_coil_changed)
         self.chk_lock_coils.toggled.connect(self._on_lock_toggled)
@@ -847,114 +1258,120 @@ class MainWindow(QtWidgets.QMainWindow):
         self.apply_volt_btn.clicked.connect(self._apply_volts)
         self.save_freq_btn.clicked.connect(self._save_freq)
         self.save_volt_btn.clicked.connect(self._save_volts)
-        self.auto_tune_btn.clicked.connect(self._toggle_autotune)
-        self.capture_btn.clicked.connect(self._toggle_capture)
-
-        return frame
+        return cards
 
     def _build_backend_card(self) -> QtWidgets.QFrame:
-        frame = QtWidgets.QFrame()
-        frame.setObjectName("card")
-        layout = QtWidgets.QVBoxLayout(frame)
-        layout.setContentsMargins(18, 18, 18, 18)
-        layout.setSpacing(12)
+        frame, layout = self._card_frame("ADwin Backend & Safety Recovery", badge_text="HARDWARE")
 
-        title = QtWidgets.QLabel("ADwin Backend")
-        title.setObjectName("title")
-        layout.addWidget(title)
-
-        self.backend_status = QtWidgets.QLabel("Not connected")
-        self.backend_status.setObjectName("valuePill")
-        self.backend_status.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        self.backend_status.setWordWrap(True)
-        self.backend_status.setMinimumWidth(0)
-        self.backend_status.setSizePolicy(
-            QtWidgets.QSizePolicy.Policy.Ignored,
-            QtWidgets.QSizePolicy.Policy.Preferred,
-        )
+        self.backend_status = self._make_status_label("Not connected", "ADwin backend status", "unavailable")
+        self.comm_summary = self._make_status_label("Communication check not run yet.", "ADwin communication summary", "neutral")
+        self.relay_status = self._make_status_label("Relay state unknown.", "ADwin relay readback status", "unavailable")
         layout.addWidget(self.backend_status)
-
-        self.comm_summary = QtWidgets.QLabel("Communication check not run yet.")
-        self.comm_summary.setObjectName("valuePill")
-        self.comm_summary.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        self.comm_summary.setWordWrap(True)
-        self.comm_summary.setMinimumWidth(0)
-        self.comm_summary.setSizePolicy(
-            QtWidgets.QSizePolicy.Policy.Ignored,
-            QtWidgets.QSizePolicy.Policy.Preferred,
-        )
         layout.addWidget(self.comm_summary)
-
-        self.relay_status = QtWidgets.QLabel("Relay state unknown.")
-        self.relay_status.setObjectName("valuePill")
-        self.relay_status.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        self.relay_status.setWordWrap(True)
-        self.relay_status.setMinimumWidth(0)
-        self.relay_status.setSizePolicy(
-            QtWidgets.QSizePolicy.Policy.Ignored,
-            QtWidgets.QSizePolicy.Policy.Preferred,
-        )
         layout.addWidget(self.relay_status)
 
-        form = QtWidgets.QFormLayout()
-        form.setSpacing(8)
+        num_grid = QtWidgets.QGridLayout()
+        num_grid.setHorizontalSpacing(8)
+        num_grid.setVerticalSpacing(6)
+        num_grid.setColumnStretch(0, 1)
+        num_grid.setColumnStretch(1, 1)
+        num_grid.setColumnStretch(2, 1)
+
         self.board_num = QtWidgets.QSpinBox()
         self.board_num.setRange(1, 64)
-        self.bin_folder = QtWidgets.QLineEdit()
-        self.boot_file = QtWidgets.QLineEdit()
-        self.process_file = QtWidgets.QLineEdit()
+        self._configure_spinbox(self.board_num, accessible_name="ADwin board number")
+        self.board_num.setMinimumWidth(72)
+
         self.ramp_chan = QtWidgets.QSpinBox()
         self.ramp_chan.setRange(1, 128)
+        self._configure_spinbox(self.ramp_chan, accessible_name="Ramp DAC channel number")
+        self.ramp_chan.setMinimumWidth(72)
+
         self.monitor_chan = QtWidgets.QSpinBox()
         self.monitor_chan.setRange(1, 128)
+        self._configure_spinbox(self.monitor_chan, accessible_name="Monitor ADC channel number")
+        self.monitor_chan.setMinimumWidth(72)
+
         self.axial_relay_bit = QtWidgets.QSpinBox()
         self.axial_relay_bit.setRange(0, 5)
+        self._configure_spinbox(self.axial_relay_bit, accessible_name="Axial coil relay bit")
+        self.axial_relay_bit.setMinimumWidth(72)
+
         self.trans_relay_bit = QtWidgets.QSpinBox()
         self.trans_relay_bit.setRange(0, 5)
+        self._configure_spinbox(self.trans_relay_bit, accessible_name="Transverse coil relay bit")
+        self.trans_relay_bit.setMinimumWidth(72)
+
+        num_grid.addWidget(self._labeled_field("Board #", self.board_num), 0, 0)
+        num_grid.addWidget(self._labeled_field("Ramp DAC Chan", self.ramp_chan), 0, 1)
+        num_grid.addWidget(self._labeled_field("Monitor ADC Chan", self.monitor_chan), 0, 2)
+        num_grid.addWidget(self._labeled_field("Axial Relay Bit", self.axial_relay_bit), 1, 0)
+        num_grid.addWidget(self._labeled_field("Trans Relay Bit", self.trans_relay_bit), 1, 1)
+        layout.addLayout(num_grid)
+
+        self.bin_folder = QtWidgets.QLineEdit()
+        self.bin_folder.setPlaceholderText("ADwin Bin / BTL directory")
+        self.bin_folder.setAccessibleName("ADwin bin folder path")
+        self.bin_folder.setMinimumWidth(0)
+        self.boot_file = QtWidgets.QLineEdit()
+        self.boot_file.setPlaceholderText("ADwin9.btl")
+        self.boot_file.setAccessibleName("ADwin boot file name")
+        self.boot_file.setMinimumWidth(0)
+        self.process_file = QtWidgets.QLineEdit()
+        self.process_file.setPlaceholderText("Path to sineout.T91")
+        self.process_file.setAccessibleName("ADwin compiled process file path")
+        self.process_file.setMinimumWidth(0)
 
         self.btn_browse_bin = QtWidgets.QPushButton("Browse…")
         self.btn_browse_boot = QtWidgets.QPushButton("Browse…")
         self.btn_browse_process = QtWidgets.QPushButton("Browse…")
-        self.btn_browse_bin.setMinimumWidth(96)
-        self.btn_browse_boot.setMinimumWidth(96)
-        self.btn_browse_process.setMinimumWidth(96)
+        self.btn_browse_bin.setAccessibleName("Browse ADwin bin folder")
+        self.btn_browse_boot.setAccessibleName("Browse ADwin boot file")
+        self.btn_browse_process.setAccessibleName("Browse ADwin process file")
+        for btn in (self.btn_browse_bin, self.btn_browse_boot, self.btn_browse_process):
+            btn.setMinimumWidth(78)
 
-        bin_row = QtWidgets.QHBoxLayout()
-        bin_row.addWidget(self.bin_folder)
-        bin_row.addWidget(self.btn_browse_bin)
-        boot_row = QtWidgets.QHBoxLayout()
-        boot_row.addWidget(self.boot_file)
-        boot_row.addWidget(self.btn_browse_boot)
-        proc_row = QtWidgets.QHBoxLayout()
-        proc_row.addWidget(self.process_file)
-        proc_row.addWidget(self.btn_browse_process)
-
-        form.addRow("Board #", self.board_num)
-        form.addRow("Bin Folder", bin_row)
-        form.addRow("Boot File", boot_row)
-        form.addRow("Process File", proc_row)
-        form.addRow("Ramp DAC Chan", self.ramp_chan)
-        form.addRow("Monitor ADC Chan", self.monitor_chan)
-        form.addRow("Axial Relay Bit", self.axial_relay_bit)
-        form.addRow("Trans Relay Bit", self.trans_relay_bit)
-        layout.addLayout(form)
+        paths_form = QtWidgets.QFormLayout()
+        paths_form.setSpacing(6)
+        paths_form.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        for label_text, edit, browse_btn in (
+            ("Bin Folder", self.bin_folder, self.btn_browse_bin),
+            ("Boot File", self.boot_file, self.btn_browse_boot),
+            ("Process File", self.process_file, self.btn_browse_process),
+        ):
+            row_w = QtWidgets.QWidget()
+            row_l = QtWidgets.QHBoxLayout(row_w)
+            row_l.setContentsMargins(0, 0, 0, 0)
+            row_l.setSpacing(6)
+            row_l.addWidget(edit, stretch=1)
+            row_l.addWidget(browse_btn)
+            paths_form.addRow(label_text, row_w)
+        layout.addLayout(paths_form)
 
         buttons = QtWidgets.QGridLayout()
+        buttons.setHorizontalSpacing(8)
+        buttons.setVerticalSpacing(6)
         self.connect_btn = QtWidgets.QPushButton("Connect / Probe")
         self.connect_btn.setObjectName("connectAction")
+        self.connect_btn.setAccessibleName("Connect and probe ADwin board")
         self.check_comm_btn = QtWidgets.QPushButton("Check Communication")
+        self.check_comm_btn.setAccessibleName("Run ADwin communication check")
         self.apply_relay_btn = QtWidgets.QPushButton("Test Active Relay")
+        self.apply_relay_btn.setAccessibleName("Test active coil relay and verify clear")
         self.relays_off_btn = QtWidgets.QPushButton("Recover Outputs Off")
+        self.relays_off_btn.setObjectName("danger")
+        self.relays_off_btn.setAccessibleName("Recover AF outputs off and clear relays")
         self.save_backend_btn = QtWidgets.QPushButton("Save Backend")
-        buttons.addWidget(self.connect_btn, 0, 0, 1, 2)
-        buttons.addWidget(self.check_comm_btn, 1, 0, 1, 2)
-        buttons.addWidget(self.apply_relay_btn, 2, 0)
-        buttons.addWidget(self.relays_off_btn, 2, 1)
-        buttons.addWidget(self.save_backend_btn, 3, 0, 1, 2)
+        self.save_backend_btn.setAccessibleName("Save ADwin backend configuration")
+        buttons.addWidget(self.connect_btn, 0, 0)
+        buttons.addWidget(self.check_comm_btn, 0, 1)
+        buttons.addWidget(self.apply_relay_btn, 1, 0)
+        buttons.addWidget(self.relays_off_btn, 1, 1)
+        buttons.addWidget(self.save_backend_btn, 2, 0, 1, 2)
         layout.addLayout(buttons)
 
         hint = QtWidgets.QLabel(
-            "Use the compiled ADwin process file `sineout.T91` for both tuning sweeps and dense firing capture. Saving backend settings persists the runtime mapping for the next session."
+            "Use compiled process file sineout.T91 for sweeps and dense firing capture. Save Backend persists channel and relay mappings."
         )
         hint.setObjectName("hintText")
         hint.setWordWrap(True)
@@ -972,20 +1389,12 @@ class MainWindow(QtWidgets.QMainWindow):
         return frame
 
     def _build_console_card(self) -> QtWidgets.QFrame:
-        frame = QtWidgets.QFrame()
-        frame.setObjectName("card")
-        layout = QtWidgets.QVBoxLayout(frame)
-        layout.setContentsMargins(18, 18, 18, 18)
-        layout.setSpacing(10)
-
-        label = QtWidgets.QLabel("Run Console")
-        label.setObjectName("title")
-        layout.addWidget(label)
-
+        frame, layout = self._card_frame("Run Console", badge_text="LOG")
         self.console = QtWidgets.QPlainTextEdit()
         self.console.setObjectName("console")
         self.console.setReadOnly(True)
         self.console.setMinimumHeight(130)
+        self.console.setAccessibleName("AF Tuner run console log")
         self.console.setSizePolicy(
             QtWidgets.QSizePolicy.Policy.Preferred,
             QtWidgets.QSizePolicy.Policy.Expanding,
@@ -993,40 +1402,98 @@ class MainWindow(QtWidgets.QMainWindow):
         layout.addWidget(self.console, stretch=1)
         return frame
 
+    def _make_telemetry_tile(
+        self,
+        key: str,
+        value: str,
+        sub: str,
+        *,
+        gold: bool = False,
+        monospace: bool = True,
+    ) -> tuple[QtWidgets.QFrame, QtWidgets.QLabel, QtWidgets.QLabel]:
+        tile = QtWidgets.QFrame()
+        tile.setObjectName("telemetryTile")
+        if gold:
+            tile.setProperty("accent", "gold")
+        col = QtWidgets.QVBoxLayout(tile)
+        col.setContentsMargins(10, 7, 10, 7)
+        col.setSpacing(2)
+        k_lbl = QtWidgets.QLabel(key)
+        k_lbl.setObjectName("telemetryKey")
+        v_lbl = QtWidgets.QLabel(value)
+        v_lbl.setObjectName("telemetryVal")
+        if monospace:
+            v_lbl.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont))
+        v_lbl.setAccessibleName(f"{key} readout")
+        s_lbl = QtWidgets.QLabel(sub)
+        s_lbl.setObjectName("telemetrySub")
+        col.addWidget(k_lbl)
+        col.addWidget(v_lbl)
+        col.addWidget(s_lbl)
+        return tile, v_lbl, s_lbl
+
     def _build_plot_card(self) -> QtWidgets.QFrame:
         frame = QtWidgets.QFrame()
         frame.setObjectName("card")
+        apply_glass_shadow(frame, blur=28, offset_y=7, alpha=32)
         layout = QtWidgets.QVBoxLayout(frame)
-        layout.setContentsMargins(18, 18, 18, 18)
-        layout.setSpacing(12)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(10)
 
+        # --- Live Operator Telemetry Strip (largest & top) ---
+        telemetry_row = QtWidgets.QHBoxLayout()
+        telemetry_row.setSpacing(8)
+        coil_tile, self._tel_coil_val, self._tel_coil_sub = self._make_telemetry_tile(
+            "ACTIVE COIL", "AXIAL", "Unlocked", gold=True, monospace=False
+        )
+        freq_tile, self._tel_freq_val, self._tel_freq_sub = self._make_telemetry_tile(
+            "RUNTIME RESONANCE", "877.0000 Hz", "Saved 877.0000 Hz"
+        )
+        ramp_tile, self._tel_ramp_val, self._tel_ramp_sub = self._make_telemetry_tile(
+            "MAX RAMP LIMIT", "0.5000 V", "Saved 0.5000 V"
+        )
+        mon_tile, self._tel_mon_val, self._tel_mon_sub = self._make_telemetry_tile(
+            "MAX MONITOR LIMIT", "0.5000 V", "Saved 0.5000 V"
+        )
+        for tile in (coil_tile, freq_tile, ramp_tile, mon_tile):
+            telemetry_row.addWidget(tile, stretch=1)
+        layout.addLayout(telemetry_row)
+        layout.addWidget(self._hairline_divider())
+
+        # --- Plot Header & Export Actions ---
         top_row = QtWidgets.QHBoxLayout()
-        title = QtWidgets.QLabel("Board Capture And Sweep Results")
-        title.setObjectName("title")
-        title.setWordWrap(True)
-        title.setMinimumWidth(0)
-        top_row.addWidget(title)
-        top_row.addStretch(1)
+        top_row.setSpacing(8)
+        title_box = QtWidgets.QVBoxLayout()
+        title_box.setContentsMargins(0, 0, 0, 0)
+        title_box.setSpacing(1)
+        title = QtWidgets.QLabel("Live Waveforms & Auto-Tune Sweep")
+        title.setObjectName("cardTitle")
+        help_lbl = QtWidgets.QLabel(
+            "Left-drag zooms · Right-drag pans · Double-click resets the chart under the cursor"
+        )
+        help_lbl.setObjectName("hintText")
+        help_lbl.setWordWrap(True)
+        title_box.addWidget(title)
+        title_box.addWidget(help_lbl)
+        top_row.addLayout(title_box, stretch=1)
+
         self.save_plot_btn = QtWidgets.QPushButton("Save Plot")
+        self.save_plot_btn.setAccessibleName("Save active plot as image")
         self.save_csv_btn = QtWidgets.QPushButton("Save CSV")
+        self.save_csv_btn.setAccessibleName("Export capture or sweep data to CSV")
         self.clear_plot_btn = QtWidgets.QPushButton("Clear Plot")
+        self.clear_plot_btn.setAccessibleName("Clear waveform and sweep plots")
         top_row.addWidget(self.save_plot_btn)
         top_row.addWidget(self.save_csv_btn)
         top_row.addWidget(self.clear_plot_btn)
         layout.addLayout(top_row)
-
-        help_lbl = QtWidgets.QLabel(
-            "Top chart shows board-timed firing capture (DAC output and ADC monitor). Bottom chart shows the auto-tune frequency sweep response. Left-drag zooms, right-drag pans, and double-click resets the plot under the cursor."
-        )
-        help_lbl.setObjectName("hintText")
-        help_lbl.setWordWrap(True)
-        layout.addWidget(help_lbl)
 
         self.plot_summary = QtWidgets.QLabel(
             "No capture loaded yet. Auto-tune fills the response chart and clip/firing capture fills the waveform chart."
         )
         self.plot_summary.setObjectName("plotSummary")
         self.plot_summary.setWordWrap(True)
+        self.plot_summary.setAccessibleName("Capture and sweep summary")
         layout.addWidget(self.plot_summary)
 
         self.plot_splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
@@ -1034,32 +1501,43 @@ class MainWindow(QtWidgets.QMainWindow):
         self.plot_splitter.setHandleWidth(6)
         layout.addWidget(self.plot_splitter, stretch=1)
 
-        self.wave_plot = self._create_plot_widget("Time", "Voltage", "ms", "V")
-        self.sweep_plot = self._create_plot_widget("Frequency", "Peak Voltage", "Hz", "V")
-        self.sweep_plot.setMinimumHeight(220)
-        self.plot_splitter.addWidget(self.wave_plot)
-        self.plot_splitter.addWidget(self.sweep_plot)
-        self.plot_splitter.setSizes([520, 260])
+        self.wave_plot = self._create_plot_widget(
+            "Time", "Voltage", "ms", "V", accessible_name="Board-timed firing capture waveform plot"
+        )
+        self.sweep_plot = self._create_plot_widget(
+            "Frequency", "Peak Voltage", "Hz", "V", accessible_name="Auto-tune frequency sweep response plot"
+        )
+        self.sweep_plot.setMinimumHeight(180)
 
-        self.wave_plot.addLegend(offset=(12, 12))
-        self.wave_dac_curve = self.wave_plot.plot(name="DAC out", pen=pg.mkPen("#0f766e", width=1.8))
-        self.wave_adc_curve = self.wave_plot.plot(name="ADC in", pen=pg.mkPen("#b45309", width=1.8))
+        wave_box = self._wrap_plot_surface("Board-Timed Firing Capture — DAC Output vs. ADC Monitor", self.wave_plot)
+        sweep_box = self._wrap_plot_surface("Auto-Tune Frequency Sweep Response", self.sweep_plot)
+        self.plot_splitter.addWidget(wave_box)
+        self.plot_splitter.addWidget(sweep_box)
+        self.plot_splitter.setStretchFactor(0, 3)
+        self.plot_splitter.setStretchFactor(1, 2)
+        self.plot_splitter.setSizes([480, 280])
+
+        legend_brush = pg.mkBrush(255, 252, 248, 228)
+        legend_pen = pg.mkPen(122, 2, 25, 45)
+        self.wave_plot.addLegend(offset=(12, 10), brush=legend_brush, pen=legend_pen)
+        self.wave_dac_curve = self.wave_plot.plot(name="DAC out", pen=pg.mkPen("#0f766e", width=2.0))
+        self.wave_adc_curve = self.wave_plot.plot(name="ADC in", pen=pg.mkPen("#b45309", width=2.0))
         for curve in (self.wave_dac_curve, self.wave_adc_curve):
             curve.setClipToView(True)
             curve.setDownsampling(auto=True, method="peak")
 
-        self.sweep_plot.addLegend(offset=(12, 12))
+        self.sweep_plot.addLegend(offset=(12, 10), brush=legend_brush, pen=legend_pen)
         self.sweep_monitor_curve = self.sweep_plot.plot(
             name="Monitor peak",
-            pen=pg.mkPen("#7a0219", width=2.0),
+            pen=pg.mkPen(_MAROON, width=2.2),
             symbol="o",
             symbolSize=5,
-            symbolBrush="#7a0219",
+            symbolBrush=_MAROON,
             symbolPen=None,
         )
         self.sweep_ramp_curve = self.sweep_plot.plot(
             name="Ramp peak",
-            pen=pg.mkPen("#c9a227", width=1.5, style=QtCore.Qt.PenStyle.DashLine),
+            pen=pg.mkPen("#c9a227", width=1.6, style=QtCore.Qt.PenStyle.DashLine),
             symbol=None,
         )
         self.sweep_monitor_curve.setClipToView(True)
@@ -1076,22 +1554,46 @@ class MainWindow(QtWidgets.QMainWindow):
         self._reset_plot_view()
         return frame
 
-    def _create_plot_widget(self, bottom_label: str, left_label: str, bottom_units: str, left_units: str) -> pg.PlotWidget:
+    @staticmethod
+    def _wrap_plot_surface(title_text: str, plot: pg.PlotWidget) -> QtWidgets.QFrame:
+        surface = QtWidgets.QFrame()
+        surface.setObjectName("plotSurface")
+        col = QtWidgets.QVBoxLayout(surface)
+        col.setContentsMargins(10, 8, 10, 8)
+        col.setSpacing(4)
+        lbl = QtWidgets.QLabel(title_text)
+        lbl.setObjectName("plotTitle")
+        col.addWidget(lbl)
+        col.addWidget(plot, stretch=1)
+        return surface
+
+    def _create_plot_widget(
+        self,
+        bottom_label: str,
+        left_label: str,
+        bottom_units: str,
+        left_units: str,
+        *,
+        accessible_name: str = "Plot",
+    ) -> pg.PlotWidget:
         plot = pg.PlotWidget()
-        plot.setBackground("#fffaf3")
-        plot.showGrid(x=True, y=True, alpha=0.18)
+        plot.setAccessibleName(accessible_name)
+        style_glass_plot(plot)
+        plot.setBackground("#fffcf8")
+        plot.showGrid(x=True, y=True, alpha=0.22)
         plot.setMouseEnabled(x=True, y=True)
         plot.getViewBox().setMouseMode(pg.ViewBox.RectMode)
         plot.getPlotItem().setMenuEnabled(False)
         plot.getPlotItem().setClipToView(True)
         plot.getPlotItem().setDownsampling(mode="peak")
-        axis_pen = pg.mkPen("#7b6a63", width=1)
+        axis_pen = pg.mkPen("#7a6864", width=1)
+        text_pen = pg.mkPen(_INK)
         for axis_name in ("bottom", "left"):
             axis = plot.getAxis(axis_name)
             axis.setPen(axis_pen)
-            axis.setTextPen(axis_pen)
+            axis.setTextPen(text_pen)
             axis.enableAutoSIPrefix(False)
-        label_style = {"color": "#5a4741", "font-size": "11px"}
+        label_style = {"color": _INK, "font-size": "11px", "font-weight": "600"}
         plot.setLabel("bottom", bottom_label, units=bottom_units, **label_style)
         plot.setLabel("left", left_label, units=left_units, **label_style)
         return plot
@@ -1099,6 +1601,52 @@ class MainWindow(QtWidgets.QMainWindow):
     # ------------------------------------------------------------------
     # Data and status helpers
     # ------------------------------------------------------------------
+    @staticmethod
+    def _semantic_level_for_color(color: str, text: str) -> str:
+        c = color.strip().lower()
+        lower_text = text.strip().lower()
+        if c in {"#991b1b", "#b91c1c", "#7f1d1d"} or "failed" in lower_text or "error" in lower_text:
+            return "error"
+        if "unknown" in lower_text or "not run" in lower_text:
+            return "neutral"
+        if "unavailable" in lower_text or "not connected" in lower_text or "not established" in lower_text:
+            return "unavailable"
+        if c in {"#0f766e", "#14532d", "#15803d"}:
+            return "ready"
+        if c in {"#1a237e", "#713f12", "#ca8a04"}:
+            return "ready" if "0x00" in lower_text else "active"
+        return "neutral"
+
+    def _refresh_telemetry(self) -> None:
+        if not hasattr(self, "_tel_coil_val"):
+            return
+        coil_title = self._active_coil_name().upper()
+        locked = self.chk_lock_coils.isChecked()
+        self._tel_coil_val.setText(coil_title)
+        self._tel_coil_sub.setText("Locked" if locked else "Unlocked · selectable")
+
+        if self._is_axial():
+            saved_f = self._coil_config.axial_res_freq
+            run_f = self._runtime_coil_config.axial_res_freq
+            saved_r = self._coil_config.axial_max_ramp
+            run_r = self._runtime_coil_config.axial_max_ramp
+            saved_m = self._coil_config.axial_max_monitor
+            run_m = self._runtime_coil_config.axial_max_monitor
+        else:
+            saved_f = self._coil_config.trans_res_freq
+            run_f = self._runtime_coil_config.trans_res_freq
+            saved_r = self._coil_config.trans_max_ramp
+            run_r = self._runtime_coil_config.trans_max_ramp
+            saved_m = self._coil_config.trans_max_monitor
+            run_m = self._runtime_coil_config.trans_max_monitor
+
+        self._tel_freq_val.setText(f"{run_f:.4f} Hz")
+        self._tel_freq_sub.setText(f"Saved {saved_f:.4f} Hz")
+        self._tel_ramp_val.setText(f"{run_r:.4f} V")
+        self._tel_ramp_sub.setText(f"Saved {saved_r:.4f} V")
+        self._tel_mon_val.setText(f"{run_m:.4f} V")
+        self._tel_mon_sub.setText(f"Saved {saved_m:.4f} V")
+
     def _is_axial(self) -> bool:
         return self.axial_radio.isChecked()
 
@@ -1128,40 +1676,37 @@ class MainWindow(QtWidgets.QMainWindow):
         self.console.appendPlainText(f"[{stamp}] {text}")
         scrollbar = self.console.verticalScrollBar()
         scrollbar.setValue(scrollbar.maximum())
-        self.status.setText(text)
+        if text.startswith("[ERROR]"):
+            level = "error"
+        elif text.startswith("[WARNING]") or "stopping" in text.lower():
+            level = "warning"
+        elif self._task_kind is not None:
+            level = "active"
+        else:
+            level = "neutral"
+        _style_status(self.status, text, level, accessible_name="Latest operator status")
+        self.statusBar().showMessage(text)
 
     def _set_backend_status(self, text: str, color: str) -> None:
-        self.backend_status.setText(text)
-        self.backend_status.setStyleSheet(
-            f"background: rgba(255,255,255,0.82); border: 1px solid rgba(122,2,25,0.16); "
-            f"border-radius: 16px; padding: 8px 10px; font-weight: 650; color: {color};"
-        )
+        level = self._semantic_level_for_color(color, text)
+        _style_status(self.backend_status, text, level, accessible_name="ADwin backend status")
         if hasattr(self, "quick_backend_status"):
-            self.quick_backend_status.setText(text)
-            self.quick_backend_status.setStyleSheet(
-                f"background: rgba(255,255,255,0.82); border: 1px solid rgba(122,2,25,0.16); "
-                f"border-radius: 16px; padding: 8px 10px; font-weight: 650; color: {color};"
-            )
+            _style_status(self.quick_backend_status, text, level, accessible_name="ADwin connection status")
+        if hasattr(self, "_header_conn_chip"):
+            _style_status(self._header_conn_chip, text, level, accessible_name="ADwin connection status")
+        if hasattr(self, "_header_op_chip") and self._task_kind is None:
+            op_level = "ready" if self._connected else "neutral"
+            _style_status(self._header_op_chip, "Idle", op_level, accessible_name="Operation state")
 
     def _set_comm_summary(self, text: str, color: str) -> None:
-        self.comm_summary.setText(text)
-        self.comm_summary.setStyleSheet(
-            f"background: rgba(255,255,255,0.82); border: 1px solid rgba(122,2,25,0.16); "
-            f"border-radius: 16px; padding: 8px 10px; font-weight: 650; color: {color};"
-        )
+        level = self._semantic_level_for_color(color, text)
+        _style_status(self.comm_summary, text, level, accessible_name="ADwin communication summary")
 
     def _set_relay_status(self, text: str, color: str) -> None:
-        self.relay_status.setText(text)
-        self.relay_status.setStyleSheet(
-            f"background: rgba(255,255,255,0.82); border: 1px solid rgba(122,2,25,0.16); "
-            f"border-radius: 16px; padding: 8px 10px; font-weight: 650; color: {color};"
-        )
+        level = self._semantic_level_for_color(color, text)
+        _style_status(self.relay_status, text, level, accessible_name="ADwin relay readback status")
         if hasattr(self, "quick_relay_status"):
-            self.quick_relay_status.setText(text)
-            self.quick_relay_status.setStyleSheet(
-                f"background: rgba(255,255,255,0.82); border: 1px solid rgba(122,2,25,0.16); "
-                f"border-radius: 16px; padding: 8px 10px; font-weight: 650; color: {color};"
-            )
+            _style_status(self.quick_relay_status, text, level, accessible_name="ADwin relay status")
 
     def _set_busy(self, busy: bool) -> None:
         self.auto_tune_btn.setEnabled(True)
@@ -1173,15 +1718,29 @@ class MainWindow(QtWidgets.QMainWindow):
         self.apply_relay_btn.setEnabled(not busy)
         self.relays_off_btn.setEnabled(not busy)
         self.save_backend_btn.setEnabled(not busy)
-        if busy and self._task_kind == "sweep":
+        sweep_running = busy and self._task_kind == "sweep"
+        capture_running = busy and self._task_kind == "capture"
+        if sweep_running:
             self.auto_tune_btn.setText("Stop Auto-Tune")
             self.capture_btn.setEnabled(False)
-        elif busy and self._task_kind == "capture":
+            if hasattr(self, "_header_op_chip"):
+                _style_status(self._header_op_chip, "Auto-tune sweep", "active", accessible_name="Operation state")
+        elif capture_running:
             self.capture_btn.setText("Stop Capture")
             self.auto_tune_btn.setEnabled(False)
+            if hasattr(self, "_header_op_chip"):
+                _style_status(self._header_op_chip, "Firing capture", "active", accessible_name="Operation state")
         else:
             self.auto_tune_btn.setText("Start Auto-Tune")
             self.capture_btn.setText("Run Clip / Firing Capture")
+            if hasattr(self, "_header_op_chip"):
+                op_level = "ready" if self._connected else "neutral"
+                _style_status(self._header_op_chip, "Idle", op_level, accessible_name="Operation state")
+
+        for btn, running in ((self.auto_tune_btn, sweep_running), (self.capture_btn, capture_running)):
+            btn.setProperty("running", running)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
 
     def _load_into_widgets(self) -> None:
         if self._is_axial():
@@ -1221,6 +1780,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.monitor_chan.setValue(self._backend_config.monitor_adc_chan)
         self.axial_relay_bit.setValue(self._backend_config.axial_relay_bit)
         self.trans_relay_bit.setValue(self._backend_config.trans_relay_bit)
+        self._refresh_telemetry()
 
     def _build_backend_from_widgets(self) -> BackendConfig:
         process_path = self.process_file.text().strip() or _default_process_file()
@@ -1241,6 +1801,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.chk_lock_coils.blockSignals(False)
         self.axial_radio.setEnabled(not locked or self.axial_radio.isChecked())
         self.trans_radio.setEnabled(not locked or self.trans_radio.isChecked())
+        self._refresh_telemetry()
         if announce:
             self._append("Coil selection locked." if locked else "Coil selection unlocked.")
 
@@ -1417,6 +1978,7 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self._runtime_coil_config.trans_res_freq = freq
         self.clip_freq.setValue(freq)
+        self._refresh_telemetry()
         self._append(f"Applied {self._active_coil_name()} resonance frequency: {freq:.4f} Hz")
 
     def _apply_volts(self) -> None:
@@ -1431,6 +1993,7 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self._runtime_coil_config.trans_max_ramp = ramp
             self._runtime_coil_config.trans_max_monitor = monitor
+        self._refresh_telemetry()
         self._append(
             f"Applied {self._active_coil_name()} runtime max voltages: ramp={ramp:.4f} V, monitor={monitor:.4f} V"
         )
@@ -1445,6 +2008,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._coil_config.trans_res_freq = freq
             self.old_freq.setValue(freq)
         save_dataclass(COIL_CONFIG_PATH, self._coil_config)
+        self._refresh_telemetry()
         self._append("Frequency saved to local config.")
 
     def _save_volts(self) -> None:
@@ -1462,6 +2026,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.old_ramp.setValue(ramp)
             self.old_monitor.setValue(monitor)
         save_dataclass(COIL_CONFIG_PATH, self._coil_config)
+        self._refresh_telemetry()
         self._append("Max voltages saved to local config.")
 
     # ------------------------------------------------------------------
@@ -1614,6 +2179,7 @@ class MainWindow(QtWidgets.QMainWindow):
             )
             self.clip_freq.setValue(tune_result.best_freq_hz)
             self._queued_capture_freq = tune_result.best_freq_hz
+        self._refresh_telemetry()
         self._last_export_kind = "sweep"
         self.plot_summary.setText(
             f"Auto-tune sweep completed. Best frequency = {tune_result.best_freq_hz:.4f} Hz, "
@@ -1815,7 +2381,7 @@ def main() -> int:
     pg.setConfigOptions(antialias=False, foreground="#4d3a39")
     app = QtWidgets.QApplication(sys.argv)
     apply_window_bounds_guard(app)
-    apply_liquid_glass_theme(app)
+    apply_af_tuner_theme(app)
     set_app_icon(app, "af_tuner_icon.ico", _assets_dir())
     window = MainWindow()
     set_app_icon(window, "af_tuner_icon.ico", _assets_dir())
