@@ -1328,6 +1328,44 @@
       </div>
     </div>
 
+    <!-- RAPID Mobile — Pilot / bench -->
+    <div class="module-card" id="rapid-mobile">
+      <a class="module-card-media-link" href="apps/index.html#rapid-mobile">
+        <div class="module-card-image-placeholder">
+          <div class="module-card-icon" style="background: linear-gradient(135deg,#4a0111,#7A0219); width:80px; height:80px; border-radius:20px;">
+            <span style="font-size:2rem">📱</span>
+          </div>
+        </div>
+      </a>
+      <div class="module-card-body">
+        <div class="module-card-header">
+          <div class="module-card-icon" style="background: linear-gradient(135deg,#4a0111,#7A0219);">
+            <span style="font-size:1.4rem">📱</span>
+          </div>
+          <span class="module-badge badge-wip">Pilot / bench</span>
+        </div>
+        <h3><a class="module-card-title-link" href="apps/index.html#rapid-mobile">RAPID Mobile</a></h3>
+        <p>
+          Phone and tablet companion for the RAPID desktop on iOS (SwiftUI, iOS 17+)
+          and Android (Kotlin and Jetpack Compose, Android 8.0 / API 26+). Pairs by
+          scanning the QR code from <code>File &gt; Mobile Companion</code> (or by
+          address and key) to view the station dashboard, live instrument view,
+          SQUID baseline logger, and calibration status; starts read-only until
+          remote workflow control is enabled on the desktop.
+        </p>
+        <ul class="module-specs">
+          <li><span class="spec-key">Protocol</span>/rapid/v1 on 127.0.0.1:8765 + station private TLS proxy</li>
+          <li><span class="spec-key">Builds</span>Xcode source (iOS); GitHub Actions debug APK (Android)</li>
+          <li><span class="spec-key">Verified</span>CI builds &amp; contract tests pass; unvalidated on physical phones</li>
+        </ul>
+        <div class="module-card-actions">
+          <a href="apps/index.html#rapid-mobile" class="module-card-link">Open app page →</a>
+          <a href="https://duserzym.github.io/rapidmobile/" class="module-card-link-secondary" target="_blank" rel="noreferrer">Site ↗</a>
+          <a href="https://github.com/duserzym/rapidmobile" class="module-card-link-secondary" target="_blank" rel="noreferrer">GitHub ↗</a>
+        </div>
+      </div>
+    </div>
+
   </div>
 </section>
 
@@ -1401,14 +1439,19 @@
         <p>
           Full manuals currently exist for Gaussmeter Control, VRM Decay Logger,
           ADwin Communications Tester, XY Sample Changer, and Up/Down Control.
+          The VB6 component inventory counts 98 components (31 complete in software,
+          56 partial, 5 missing, 5 retired); work on partial and missing items is
+          in progress, and physical instrument acceptance begins 2026-12-11.
         </p>
         <ul class="module-specs">
-          <li><span class="spec-key">README-only</span>COM Port Mapper, AF Tuner, Main Shell</li>
+          <li><span class="spec-key">README-only</span>COM Port Mapper, AF Tuner, Main Shell, RAPID Mobile</li>
           <li><span class="spec-key">Transition sheets</span>Up/Down, Gaussmeter, XY Changer</li>
+          <li><span class="spec-key">Parity audit</span>Software-verified 2026-12-10; physical acceptance 2026-12-11</li>
         </ul>
         <div class="module-card-actions">
-          <a href="https://github.com/duserzym/RAPID/blob/main/docs/changer-xy-control-user-manual.md" class="module-card-link" target="_blank" rel="noreferrer">Changer manual ↗</a>
-          <a href="https://github.com/duserzym/RAPID/blob/main/docs/compiled-apps-manual-index.md" class="module-card-link-secondary" target="_blank" rel="noreferrer">Coverage table ↗</a>
+          <a href="https://github.com/duserzym/RAPID/blob/main/docs/compiled-apps-manual-index.md" class="module-card-link" target="_blank" rel="noreferrer">Coverage table ↗</a>
+          <a href="https://github.com/duserzym/RAPID/blob/main/docs/vb6_parity_inventory.md" class="module-card-link-secondary" target="_blank" rel="noreferrer">VB6 inventory ↗</a>
+          <a href="https://github.com/duserzym/RAPID/blob/main/docs/vb6_command_port_parity_audit_2026-12-10.md" class="module-card-link-secondary" target="_blank" rel="noreferrer">Parity audit ↗</a>
         </div>
       </div>
     </div>
@@ -1516,12 +1559,32 @@
       </div>
     </div>
 
-    <div class="timeline-item future">
-      <div class="timeline-date">2026→</div>
-      <div class="timeline-title">Full system orchestration</div>
+    <div class="timeline-item" id="vb6-parity-audit">
+      <div class="timeline-date">2026-12-10 — Parity Audit</div>
+      <div class="timeline-title">VB6 command &amp; port parity audit (software-verified)</div>
       <div class="timeline-desc">
-        Measurement flow engine, live SQUID &amp; ADwin comms, file export, and
-        calibration routines. Full VB6 parity with no parallel VB6 required.
+        Every hardware command, port setting, and routine order in the VB6 program was
+        compared device by device with RapidPy
+        (<a href="https://github.com/duserzym/RAPID/blob/main/docs/vb6_command_port_parity_audit_2026-12-10.md" target="_blank" rel="noreferrer" style="color: var(--maroon); font-weight: 600;">parity audit report ↗</a>).
+        Wire behaviour was restored to match VB6 for motor commands, SQUID framing,
+        vacuum handshake, ADwin AF ramp parameters, and INI import of disabled ports,
+        then independently audited; a guard was added so a malformed motor reply can
+        never be read as a lift position. The
+        <a href="https://github.com/duserzym/RAPID/blob/main/docs/vb6_parity_inventory.md" target="_blank" rel="noreferrer" style="color: var(--maroon); font-weight: 600;">VB6 component inventory ↗</a>
+        now counts 98 VB6 components: 31 complete in software, 56 partial, 5 missing,
+        and 5 retired. All of this is software-verified only; physical acceptance on
+        the instrument begins 2026-12-11.
+      </div>
+    </div>
+
+    <div class="timeline-item future">
+      <div class="timeline-date">2026-12-11→</div>
+      <div class="timeline-title">Physical instrument acceptance &amp; full VB6 parity</div>
+      <div class="timeline-desc">
+        Physical acceptance on the instrument begins 2026-12-11 while work continues
+        on the 56 partial and 5 missing components in the VB6 inventory. Target:
+        hardware-validated measurement flow engine, live SQUID &amp; ADwin comms,
+        file export, and calibration routines with full VB6 parity.
       </div>
     </div>
   </div>

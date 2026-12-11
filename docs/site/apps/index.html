@@ -771,6 +771,34 @@
           ["App source folder", "RapidPy/data_viewer", "https://github.com/duserzym/RAPID/tree/main/RapidPy/data_viewer"],
           ["README", "RapidPy/data_viewer/README.md", "https://github.com/duserzym/RAPID/blob/main/RapidPy/data_viewer/README.md"]
         ]
+      },
+      "rapid-mobile": {
+        title: "RAPID Mobile",
+        status: "Pilot / bench",
+        statusClass: "wip",
+        summary: "Phone and tablet companion for the RAPID desktop on iPhone/iPad (SwiftUI, iOS 17+) and Android (Kotlin and Jetpack Compose, Android 8.0 / API 26+), sharing the /rapid/v1 companion protocol and UMN maroon/gold theme.",
+        placeholderIcon: "📱",
+        facts: [
+          ["Platforms", "iOS 17+ (SwiftUI) · Android 8.0 / API 26+ (Compose)"],
+          ["Protocol", "/rapid/v1 via desktop loopback (127.0.0.1:8765) + private TLS proxy"],
+          ["Verification", "CI builds & contract tests pass; not yet validated on physical phones"]
+        ],
+        description: [
+          "Pairs with a RAPID desktop station by scanning the QR code from File > Mobile Companion on the desktop (or by entering the station address and key). Shows the station dashboard, live instrument view, SQUID baseline logger, and calibration status.",
+          "Starts read-only; pause, resume, and halt controls are available only when the desktop operator ticks \"Allow remote workflow control\".",
+          "The iPhone/iPad app (SwiftUI, iOS 17+) and Android app (Kotlin and Jetpack Compose, Android 8.0 / API 26+, added 2026-12-10) use the same /rapid/v1 companion protocol, the same recorded desktop fixtures in their contract tests, and the desktop's UMN maroon/gold theme."
+        ],
+        launch: "See the RAPID Mobile repository README for pairing, TLS proxy, and build steps:\nhttps://github.com/duserzym/rapidmobile#readme\n\n- iOS: build from Xcode source (no public distribution yet)\n- Android: debug APK built by the repository's GitHub Actions workflow\n- Desktop bridge: 127.0.0.1:8765 (/rapid/v1) behind the station's private TLS proxy",
+        notes: [
+          "Repository public since 2026-12-10 at https://github.com/duserzym/rapidmobile (project site: https://duserzym.github.io/rapidmobile/).",
+          "The desktop bridge listens on loopback (127.0.0.1:8765, path /rapid/v1) and needs the station's private TLS proxy. No public distribution exists yet.",
+          "Verified status (Pilot / bench): both apps build and pass their protocol contract tests on GitHub Actions (macOS and Ubuntu). Neither has been validated on a physical phone against a real station proxy."
+        ],
+        links: [
+          ["Repository", "github.com/duserzym/rapidmobile", "https://github.com/duserzym/rapidmobile"],
+          ["Companion site", "duserzym.github.io/rapidmobile", "https://duserzym.github.io/rapidmobile/"],
+          ["README", "Pairing, TLS proxy, and build instructions", "https://github.com/duserzym/rapidmobile#readme"]
+        ]
       }
     };
 
