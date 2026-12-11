@@ -556,7 +556,8 @@
         ],
         description: [
           "Intended as a pre-flight hardware validation app before running AF demagnetisation routines.",
-          "Supports high-density captures and exportable plots for troubleshooting DAC/ADC timing and digital lines."
+          "Supports high-density captures and exportable plots for troubleshooting DAC/ADC timing and digital lines.",
+          "Firing history tags coils-off sine captures as ADwin loopback for comparison with amplifier and coil readback. The history integration has been tested with fakes."
         ],
         launch: "conda activate paleomag\npython RapidPy/adwin_comms/main.py",
         notes: [
@@ -565,8 +566,9 @@
         ],
         links: [
           ["App source folder", "RapidPy/adwin_comms", "https://github.com/duserzym/RAPID/tree/main/RapidPy/adwin_comms"],
-          ["README", "RapidPy/adwin_comms/README.md", "https://github.com/duserzym/RAPID/blob/main/RapidPy/adwin_comms/README.md"],
-          ["User manual", "docs/adwin-comms-user-manual.md", "https://github.com/duserzym/RAPID/blob/main/docs/adwin-comms-user-manual.md"]
+          ["Dependencies", "RapidPy/adwin_comms/requirements.txt", "https://github.com/duserzym/RAPID/blob/main/RapidPy/adwin_comms/requirements.txt"],
+          ["User manual", "docs/adwin-comms-user-manual.md", "https://github.com/duserzym/RAPID/blob/main/docs/adwin-comms-user-manual.md"],
+          ["Firing history and fault isolation", "docs/design/af-firing-history.md", "https://github.com/duserzym/RAPID/blob/main/docs/design/af-firing-history.md"]
         ]
       },
       "usb234-output-test": {
@@ -643,13 +645,14 @@
         description: [
           "Tracks the VB6 AF tuner workflow while modernising communications, visualization, and operator guidance.",
           "Currently focused on hardware parity, coil routing clarity, and safer tuning feedback.",
-          "The firing history backend has been tested with simulated captures. It saves shared firing summaries and the monitor ADC waveforms that already reach the host. The tuner History view is planned."
+          "The firing history backend captures monitor ADC and commanded DAC waveforms after RAPID treatments and auto-tune points. It records drive-to-readback ratios, distortion and available 908A peaks. The readback guard and capture have been tested with fakes. Bench qualification and the tuner History view are pending."
         ],
         launch: "conda activate paleomag\npython RapidPy/af_tuner/main.py",
         notes: [
           "Uses the shared ADwin backend and shared RapidPy theming.",
           "From the RAPID checkout, run python RapidPy/rapidpy_common/af_history.py list to browse records, or use the export subcommand for CSV. The reader uses standard Python and opens no hardware.",
-          "Live recordings use the existing ADwin station setup. Set RAPID_AF_HISTORY_DIR to the same local directory for each app if the station data directory needs an override."
+          "Guarded auto-tuning requires the ADwin station setup and accepted DAC, monitor and field calibration at each sweep frequency.",
+          "On Windows, history defaults to %LOCALAPPDATA%/RAPID/af_history. Set RAPID_AF_HISTORY_DIR to use another local folder or RAPID_AF_HISTORY_DISABLED=1 to skip recording."
         ],
         links: [
           ["App source folder", "RapidPy/af_tuner", "https://github.com/duserzym/RAPID/tree/main/RapidPy/af_tuner"],

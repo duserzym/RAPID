@@ -67,7 +67,7 @@ class TestDiagnosticServices(unittest.TestCase):
             def test_version(self) -> int:
                 return 91
 
-            def run_ramp(self, request):
+            def run_ramp(self, request, *, guard):
                 self.requests.append(request)
                 return result
 
@@ -110,7 +110,7 @@ class TestDiagnosticServices(unittest.TestCase):
             def test_version(self) -> int:
                 return 91
 
-            def run_ramp(self, request):
+            def run_ramp(self, request, *, guard):
                 del request
                 raise RuntimeError("ADwin process timeout")
 
@@ -134,7 +134,7 @@ class TestDiagnosticServices(unittest.TestCase):
             def test_version(self) -> int:
                 return 91
 
-            def run_ramp(self, request):
+            def run_ramp(self, request, *, guard):
                 del request
                 return SimpleNamespace(out_count=1)
 

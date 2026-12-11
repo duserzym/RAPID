@@ -209,6 +209,14 @@ class AfDemagConfig:
     calibration_source: str = ""
     axial_calibration: list[list[float]] = field(default_factory=list)  # monitor V, field mT
     transverse_calibration: list[list[float]] = field(default_factory=list)
+    axial_drive_calibration: list[list[float]] = field(default_factory=list)  # DAC V, monitor V, 908A mT
+    transverse_drive_calibration: list[list[float]] = field(default_factory=list)
+    axial_drive_calibration_by_hz: dict[str, list[list[float]]] = field(default_factory=dict)
+    transverse_drive_calibration_by_hz: dict[str, list[list[float]]] = field(default_factory=dict)
+    guard_enabled: bool = True
+    guard_drive_margin: float = 1.0
+    guard_settle_s: float = .1
+    guard_tolerance: float | None = None
     axial_calibrated: bool = False
     transverse_calibrated: bool = False
     axial_min_mT: float = 0.0

@@ -142,6 +142,12 @@ class AfTunerWorkerSafetyTests(AfDiagnosticFixture, unittest.TestCase):
                                                                                  2, 2, 0, 1, .001, 12.5, 0, 2)
 
     def sweep(self):
+        from tests.af_fakes import configured_af
+        station = asdict(configured_af(axial_frequency_hz=800.,
+                                       axial_drive_calibration_by_hz={"810": [[1., .6, 100.], [2., 1.2, 200.]]}))
+        guard_station = patch.object(self.tuner, "load_guard_station", return_value=station)
+        guard_station.start()
+        self.addCleanup(guard_station.stop)
         return self.tuner.AutoTuneWorker(self.tuner.BackendConfig(), AdwinCoilLimits(), 800., 810., 10.,
                                           100, 10000., .5, .5, "axial")
 
@@ -157,7 +163,7 @@ class AfTunerWorkerSafetyTests(AfDiagnosticFixture, unittest.TestCase):
     def test_sweep_holds_lease_for_all_ramps_and_emits_after_cleanup(self):
         worker = self.sweep()
         self.observe(worker)
-        def ramp(request, *, should_cancel):
+        def ramp(request, *, should_cancel, guard):
             self.assertFalse(should_cancel())
             self.assertEqual(self.store.pending()["plan"]["action"], "auto_tune_sweep")
             with self.assertRaises(HardwareSafetyError):
@@ -175,7 +181,7 @@ class AfTunerWorkerSafetyTests(AfDiagnosticFixture, unittest.TestCase):
     def test_sweep_cancel_inside_ramp_checks_cleanup_and_emits_no_success(self):
         worker = self.sweep()
         self.observe(worker)
-        def ramp(_request, *, should_cancel):
+        def ramp(_request, *, should_cancel, guard):
             worker.abort()
             self.assertTrue(should_cancel())
             raise InterruptedError("operator stop")

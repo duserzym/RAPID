@@ -6,6 +6,8 @@ def configured_af(**overrides):
     values = dict(enabled=True, calibration_source="test-fixture", coil_position=-20000,
                   peak=50, axial_calibration=[[1, 100], [2, 200]],
                   transverse_calibration=[[1, 50], [2, 100]],
+                  axial_drive_calibration=[[1, 1, 100], [2, 2, 200]],
+                  transverse_drive_calibration=[[1.25, 1, 50], [2.5, 2, 100]],
                   axial_calibrated=True, transverse_calibrated=True,
                   axial_min_mT=1, axial_max_mT=200, transverse_min_mT=1, transverse_max_mT=100,
                   axial_frequency_hz=100, transverse_frequency_hz=200,

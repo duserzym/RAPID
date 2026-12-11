@@ -525,6 +525,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.config,
             susceptibility_backend=self._susceptibility_backend,
         )
+        self._wire_af_history_warnings()
 
         # Runtime estimator — initialised from config step times
         self._estimator = RuntimeEstimator(self.config.sequence.as_estimator_dict())
@@ -2668,6 +2669,11 @@ class MainWindow(QtWidgets.QMainWindow):
             QtCore.QDateTime.currentDateTime().toString("hh:mm:ss AP")
         )
 
+    def _wire_af_history_warnings(self) -> None:
+        for backend in (self._af_demag_backend, getattr(self._measurement_backend, "_af_demag", None)):
+            if isinstance(backend, AfDemagBackendAdapter):
+                backend.history_warning = self.af_history_warning.emit
+
     def _rebuild_diagnostic_backends(self, *, nocomm: bool) -> None:
         """Build the diagnostic backends, failing closed in hardware mode.
 
@@ -2745,9 +2751,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.config,
             susceptibility_backend=self._susceptibility_backend,
         )
-        for af_backend in (self._af_demag_backend, getattr(self._measurement_backend, "_af_demag", None)):
-            if isinstance(af_backend, AfDemagBackendAdapter):
-                af_backend.history_warning = self.af_history_warning.emit
+        self._wire_af_history_warnings()
         monitor = getattr(self, "_instrument_monitor", None)
         if monitor is not None:
             if monitor.recording is not None:
@@ -3194,6 +3198,7 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.warning(self, "AF Field Calibration", "The measured curve has no usable range within the station field limit.")
             return
         setattr(af, f"{coil}_calibration", curve)
+        setattr(af, f"{coil}_drive_calibration", [list(point) for point in result.points])
         setattr(af, f"{coil}_min_mT", curve[0][1])
         setattr(af, f"{coil}_max_mT", field_max)
         setattr(af, f"{coil}_calibrated", True)
@@ -4906,6 +4911,9 @@ def _apply_desktop_theme(app: QtWidgets.QApplication) -> None:
 
 
 def main() -> int:
+    from rapidpy_common.af_history import start_history_writer
+
+    start_history_writer()
     from rapidpy_common.updates import add_update_button, update_config
 
     app = QtWidgets.QApplication(sys.argv)

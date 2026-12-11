@@ -226,10 +226,11 @@ class NoCommBackend:
 
     simulated = True
 
-    def __init__(self) -> None:
+    def __init__(self, config=None) -> None:
         self._step_count = 0
         self._current_hole = 0
         self._flipped = False
+        self._config = config
 
     def read_squid(self) -> tuple[float, float, float]:
         x = 1.23e-6 * math.exp(-self._step_count * 0.15) * math.cos(math.radians(self._step_count * 12.5))
@@ -238,8 +239,35 @@ class NoCommBackend:
         return (x, y, z)
 
     def set_demag_step(self, label: str) -> None:
-        del label
+        if self._config is not None and self._config.af_demag.enabled:
+            self._simulate_af(label)
         self._step_count += 1
+
+    def _simulate_af(self, label):
+        from .af_treatment import plan_af_treatment, plan_calibrated_af_ramp
+        from .rockmag_legacy import plan_anisotropy_af, ANISOTROPY_AF_FAMILIES
+        from .rrm_treatment import parse_rrm_request
+        from rapidpy_common.af_readback_guard import accepted_guard, simulate_guarded_peak
+
+        cfg = self._config.af_demag
+        height = self._config.motion.sample_height
+        family, field, _bias = _parse_demag_label(label)
+        if family in {"AF", "AFZ", "AFMAX"}:
+            ramps = [item.ramp for item in plan_af_treatment(label, cfg, height).passes]
+        elif family in ANISOTROPY_AF_FAMILIES:
+            ramps = [item.ramp for item in plan_anisotropy_af(label, cfg, height, orientation_confirmed=True).passes]
+        elif family == "ARM":
+            peak = self._config.irm_arm.arm_peak_af if field is None else field
+            ramps = [plan_calibrated_af_ramp(label, peak, "axial", cfg)]
+        elif str(label).strip().upper().startswith("RRM"):
+            family, field, _speed, _bias = parse_rrm_request(label)
+            ramps = [plan_calibrated_af_ramp(label, field, "axial" if family == "RRMZ" else "transverse", cfg)]
+        else:
+            return
+        for ramp in ramps:
+            if ramp.field_mT > 0:
+                guard = accepted_guard(dataclasses.asdict(cfg), ramp.coil, ramp.frequency_hz)
+                simulate_guarded_peak(guard, ramp.ramp_peak_v)
 
     def restore_sequence_position(self, completed_steps: int) -> None:
         """Continue the synthetic decay from the retained sequence position."""
@@ -1510,13 +1538,19 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
     def _plan_af_treatment(self, label):
         from .af_treatment import plan_af_treatment
         from .rockmag_legacy import ANISOTROPY_AF_FAMILIES, plan_anisotropy_af
+        from rapidpy_common.af_readback_guard import accepted_guard
 
         cfg = self._config.af_demag
         if cfg.ramp_dac_chan != 1 or not 1 <= cfg.monitor_adc_chan <= 16:
             raise ValueError("Native AF requires DAC 1 for safe zero and a configured ADC in 1..16.")
         family = _parse_demag_label(label)[0]
         planner = plan_anisotropy_af if family in ANISOTROPY_AF_FAMILIES else plan_af_treatment
-        return planner(label, cfg, self._sample_height())
+        plan = planner(label, cfg, self._sample_height())
+        station = dataclasses.asdict(cfg)
+        for item in plan.passes:
+            if item.ramp.field_mT > 0:
+                accepted_guard(station, item.ramp.coil, item.ramp.frequency_hz)
+        return plan
 
     def _execute_af_treatment(self, label: str, *, peak_af_mT=None, bias_mT=None) -> None:
         from .af_treatment import AfTreatmentError, AfTreatmentService, AfTreatmentPlan
@@ -1557,7 +1591,9 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         reasons = []
         try:
             from .rrm_treatment import plan_rrm_treatment
+            from rapidpy_common.af_readback_guard import accepted_guard
             plan = plan_rrm_treatment(label, self._config, sample_height=self._sample_height())
+            accepted_guard(dataclasses.asdict(self._config.af_demag), plan.ramp.coil, plan.ramp.frequency_hz)
             if plan.bias_mT is not None:
                 bias = getattr(self, "_arm_bias", None)
                 if bias is None or not callable(getattr(bias, "set_bias_mT", None)) or bias.simulated or not bias.is_connected():
@@ -2315,7 +2351,7 @@ def build_measurement_backend(
     instead of substituting a simulator.
     """
     if config.general.nocomm:
-        return NoCommBackend()
+        return NoCommBackend(config)
     return QueueHardwareBackend(
         config,
         susceptibility_backend=susceptibility_backend,

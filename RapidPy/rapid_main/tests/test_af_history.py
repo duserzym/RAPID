@@ -42,6 +42,9 @@ class AfHistoryTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name) / "history"
         self.history = af_history.AfHistory(self.root)
+        enabled = patch.dict(os.environ, {"RAPID_AF_HISTORY_DISABLED": "0", "RAPID_AF_HISTORY_DIR": str(self.root)})
+        enabled.start()
+        self.addCleanup(enabled.stop)
 
     def test_waveform_is_lossless_signed_calibrated_and_exportable(self):
         calibration = af_history.coil_calibration("fixture", [[1., 10.], [2., 25.]])
@@ -50,7 +53,7 @@ class AfHistoryTests(unittest.TestCase):
         trace = self.history.load_waveform(firing_id)
         self.assertEqual(trace.raw_adc_counts, counts)
         self.assertEqual(trace.metadata["peak_sample_index"], 0)
-        self.assertEqual(trace.metadata["measured_peak_mT"], 145.)
+        self.assertEqual(trace.metadata["estimated_peak_mT"], 145.)
         self.assertEqual(trace.field_mT[0], -145.)
         self.assertEqual(trace.monitor_v[:3], [-10., 10. - 20. / 65536, 0.])
         self.assertEqual(trace.time_s[-1], (len(counts) - 1) * .00004)
@@ -97,7 +100,7 @@ os._exit(42)
 """)
         with child:
             self.assertEqual(child.wait(timeout=15), 42)
-        self.assertTrue((self.root / "2026-11.afh.sqlite3-journal").is_file())
+        self.assertTrue((self.root / "2026-11.afh.sqlite3-wal").is_file())
         self.assertEqual([row["id"] for row in self.history.list_firings()], [first_id])
         self.assertEqual(self.history.load_waveform(first_id).raw_adc_counts, [32768, 42, 101])
         self.history.append(_metadata(outcome="fault"))
@@ -145,6 +148,7 @@ for i in range(16):
                     method, request = controller.run_dense_loopback, fixture.request()
                     options = {}
                 else:
+                    controller.get_data_long.return_value = [32768] * 9 + [33100]
                     controller.get_fpar.side_effect = lambda index: {4: .1, 5: .5, 32: 1., 6: .0001, 7: 12.5}[index]
                     method = controller.run_ramp
                     request = AdwinRampRequest(1., 1., .5, 800., .5, "axial", io_rate_hz=10000.)
@@ -159,7 +163,7 @@ for i in range(16):
                 self.assertEqual(observation.metadata["specimen"], "X")
                 self.assertEqual(observation.metadata["gaussmeter_peak_mT"], 12.3)
                 self.assertEqual(controller.get_data_long.call_args_list,
-                                 [call(31, 1, 2), call(32, 1, 2)] if dense else [call(31, 1, 2)])
+                                 [call(31, 1, 2), call(32, 1, 2)] if dense else [call(31, 1, 10)])
 
     def test_peak_only_and_cancelled_firings_never_add_hardware_reads(self):
         fixture = dense_fakes.DenseCaptureContractsTests()
@@ -199,8 +203,8 @@ for i in range(16):
         observed_warning = Event()
         warning = Mock(side_effect=lambda _: observed_warning.set())
         writer = af_history._HistoryWriter()
+        self.root.touch()  # Force a real failure in the storage subprocess.
         with (patch.object(af_history, "_WRITER", writer), patch("rapidpy_common.adwin_af.time.sleep"),
-              patch.object(af_history.AfHistory, "append", side_effect=sqlite3.OperationalError("disk full")),
               self.assertLogs(af_history.__name__, "WARNING") as logged):
             try:
                 result = af_history.run_observed(controller, controller.run_dense_loopback, fixture.request(),
@@ -209,8 +213,49 @@ for i in range(16):
                 self.assertTrue(observed_warning.wait(5))
             finally:
                 writer.close()
-        self.assertIn("disk full", logged.output[0])
-        self.assertIn("disk full", warning.call_args.args[0])
+        self.assertIn("could not save", logged.output[0])
+        self.assertIn("FileExistsError", warning.call_args.args[0])
+
+    def test_loopback_diagnostics_and_coil_transfer_series(self):
+        dt, period = .0001, 100
+        sample_count = 1200
+        sine = [math.sin(2 * math.pi * i / period) for i in range(sample_count)]
+        drive = [32768 + round(10000 * value) for value in sine]
+        adc = [32768 + round(6000 * value + 600 * math.sin(6 * math.pi * i / period))
+               for i, value in enumerate(sine)]
+        coil_id = self.history.append(_metadata(timestep_s=dt, ramp={"sine_freq_hz": 100.},
+                                               gaussmeter_peak_mT=12.), adc, drive)
+        clipped = [min(65535, max(0, 32768 + round(40000 * value))) for value in sine]
+        loopback_id = self.history.append(_metadata(source="adwin_comms", coil="off", timestep_s=dt,
+                                                   ramp={"sine_freq_hz": 100.}), clipped, drive)
+        coil = self.history.load_waveform(coil_id)
+        self.assertEqual(coil.raw_dac_counts, drive)
+        self.assertEqual(coil.time_s, coil.drive_time_s)
+        self.assertAlmostEqual(coil.metadata["readback_diagnostics"]["thd"], .1, places=3)
+        self.assertEqual(coil.metadata["gaussmeter_peak_mT"], 12.)
+        self.assertEqual(self.history.transfer_series(coil="axial", limit=1)[0]["id"], coil_id)
+        preview = self.history.load_preview(loopback_id)
+        self.assertAlmostEqual(max(preview.drive_envelope_v), 10000 * 20 / 65536)
+        rows = self.history.list_firings(chain="ADwin loopback")
+        self.assertEqual([row["id"] for row in rows], [loopback_id])
+        self.assertTrue(rows[0]["readback_diagnostics"]["flat_top"])
+        self.assertTrue(rows[0]["readback_diagnostics"]["clipped"])
+
+    def test_version_one_shard_is_readable_and_migrates_on_append(self):
+        from contextlib import closing
+        self.root.mkdir()
+        firing_id = "2026-11-" + "a" * 32
+        metadata = _metadata(id=firing_id, measured_peak_mT=1.)
+        with closing(sqlite3.connect(self.root / "2026-11.afh.sqlite3")) as conn, conn:
+            for sql in af_history._SCHEMA:
+                conn.execute(sql)
+            conn.execute("PRAGMA user_version=1")
+            conn.execute("INSERT INTO firings VALUES (?, ?, ?, ?, ?, ?, ?)",
+                         (firing_id, metadata["utc"], "rapid_main", "axial", "ok", None, json.dumps(metadata)))
+        self.assertEqual(self.history.load_waveform(firing_id).metadata["estimated_peak_mT"], 1.)
+        second_id = self.history.append(_metadata(), [32768], [32769])
+        self.assertEqual(self.history.load_waveform(second_id).raw_dac_counts, [32769])
+        self.assertEqual(len(self.history.list_firings()), 2)
 
     def test_standalone_writer_only_applies_matching_station_calibration(self):
         config = self.root.parent / "config.json"
@@ -237,10 +282,11 @@ for i in range(16):
         self.assertIsNone(by_frequency[900.].field_mT)
         self.assertEqual(by_frequency[800.].field_mT, [v * 10. for v in by_frequency[800.].monitor_v])
 
-    def test_shared_directory_prefers_station_override_then_config(self):
+    def test_shared_directory_prefers_override_then_local_storage(self):
         config = self.root.parent / "config.json"
         config.write_text(json.dumps({"general": {"data_dir": str(self.root.parent)}}), encoding="utf-8")
-        with patch.dict(os.environ, {"RAPID_AF_HISTORY_DIR": "", "RAPID_CONFIG": str(config)}):
-            self.assertEqual(af_history.history_directory(), self.root.parent / "af_history")
+        with patch.dict(os.environ, {"RAPID_AF_HISTORY_DIR": "", "RAPID_CONFIG": str(config),
+                                     "LOCALAPPDATA": str(self.root), "XDG_STATE_HOME": str(self.root)}):
+            self.assertEqual(af_history.history_directory(), self.root / ("RAPID" if os.name == "nt" else "rapid") / "af_history")
             with patch.dict(os.environ, {"RAPID_AF_HISTORY_DIR": str(self.root)}):
                 self.assertEqual(af_history.history_directory(), self.root)

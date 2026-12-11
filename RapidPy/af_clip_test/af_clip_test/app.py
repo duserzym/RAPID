@@ -1485,6 +1485,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
 
 def main() -> int:
+    from rapidpy_common.af_history import start_history_writer
+
+    start_history_writer()
     app = QtWidgets.QApplication(sys.argv)
     apply_window_bounds_guard(app)
     apply_liquid_glass_theme(app)

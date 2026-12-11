@@ -29,7 +29,8 @@ from rapidpy_common.adwin_af import (  # noqa: E402
 from rapidpy_common.ui import apply_card_shadow, apply_liquid_glass_theme, apply_window_bounds_guard, set_app_icon  # noqa: E402
 from rapidpy_common.resources import asset_directory  # noqa: E402
 from rapidpy_common.af_diagnostic_safety import af_diagnostic_operation, recover_af_diagnostic  # noqa: E402
-from rapidpy_common.af_history import firing_context, run_observed  # noqa: E402
+from rapidpy_common.af_history import coil_calibration, firing_context, run_observed  # noqa: E402
+from rapidpy_common.af_readback_guard import accepted_guard, load_guard_station  # noqa: E402
 
 
 @dataclass(slots=True)
@@ -194,11 +195,28 @@ class AutoTuneWorker(QtCore.QObject):
                 axial_relay_bit=self._backend.axial_relay_bit,
                 trans_relay_bit=self._backend.trans_relay_bit,
             )
-            controller = AdwinAFController(board=board, limits=self._limits)
             duration_s = max(float(self._hold_ms) / 1000.0, 0.001)
             slope = self._ramp_peak_v / duration_s
 
+            if not (0 < self._low <= self._high and self._step > 0 and self._low + self._step > self._low):
+                raise ValueError("Sweep values must satisfy 0 < low <= high and step > 0.")
+            station = load_guard_station(board)
+            sweep = []
             freq = self._low
+            while freq <= self._high + 1e-9:
+                if self._abort:
+                    raise InterruptedError("Auto-tune cancelled before output initialization.")
+                guard = accepted_guard(station, self._coil, freq)
+                request = AdwinRampRequest(
+                    slope_up=slope, slope_down=slope, peak_monitor_voltage=self._monitor_peak_v,
+                    sine_freq_hz=freq, ramp_peak_voltage=self._ramp_peak_v, active_coil=self._coil,
+                    ramp_mode=3, hold_ms=self._hold_ms, ramp_down_mode=1, io_rate_hz=self._io_rate_hz,
+                    noise_level=5,
+                )
+                guard.register_limits(request, getattr(self._limits, "axial_ramp_max" if self._coil == "axial" else "trans_ramp_max"))
+                sweep.append((request, guard))
+                freq += self._step
+            controller = AdwinAFController(board=board, limits=self._limits)
             best_freq = self._low
             best_amp = -1.0
             points: list[SweepPoint] = []
@@ -207,27 +225,17 @@ class AutoTuneWorker(QtCore.QObject):
                          "step_hz": self._step, "hold_ms": self._hold_ms, "io_rate_hz": self._io_rate_hz,
                          "ramp_peak_v": self._ramp_peak_v, "monitor_peak_v": self._monitor_peak_v}
             with af_diagnostic_operation(controller, operation) as observations:
-                while freq <= self._high + 1e-9:
+                for request, guard in sweep:
                     if self._abort:
                         raise InterruptedError("Auto-tune stopped by operator.")
 
+                    freq = request.sine_freq_hz
                     self.progress.emit(f"Sweeping {freq:.4f} Hz…")
-                    request = AdwinRampRequest(
-                            slope_up=slope,
-                            slope_down=slope,
-                            peak_monitor_voltage=self._monitor_peak_v,
-                            sine_freq_hz=freq,
-                            ramp_peak_voltage=self._ramp_peak_v,
-                            active_coil=self._coil,
-                            ramp_mode=3,
-                            hold_ms=self._hold_ms,
-                            ramp_down_mode=1,
-                            io_rate_hz=self._io_rate_hz,
-                            noise_level=5,
-                        )
                     with firing_context(pass_index=len(points) + 1):
                         result = run_observed(controller, controller.run_ramp, request, source="af_tuner",
                                               operation="auto_tune", should_cancel=lambda: self._abort,
+                                              guard=guard, capture_waveform=True,
+                                              calibration=coil_calibration(guard.source, list(zip(guard.monitor_v, guard.field_mT))),
                                               warning=self._history_warning, firmware_version=self._firmware_version)
                     observations.append({"request": asdict(request), "result": asdict(result)})
                     points.append(
@@ -245,7 +253,6 @@ class AutoTuneWorker(QtCore.QObject):
                     if result.monitor_peak_v > best_amp:
                         best_amp = result.monitor_peak_v
                         best_freq = freq
-                    freq += self._step
 
             self.finished.emit(
                 AutoTuneResult(
@@ -1832,6 +1839,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
 
 def main() -> int:
+    from rapidpy_common.af_history import start_history_writer
+
+    start_history_writer()
     pg.setConfigOptions(antialias=False, foreground="#4d3a39")
     app = QtWidgets.QApplication(sys.argv)
     apply_window_bounds_guard(app)
