@@ -14,6 +14,7 @@ from rapid_main.queue_compiler import QueueSample, QueueOptions
 from rapid_main.data_model import SpecimenMeta
 from rapid_main.io.specimen_writer import write_header
 from tests import test_queue_startup as startup_fixture
+from tests.offline_window import offline_main_window
 
 
 RESOURCES = ('measurement', 'changer', 'af_demag', 'vacuum', 'squid', 'susceptibility')
@@ -129,7 +130,7 @@ class NativeQueueWindowTests(startup_fixture.QueueStartupFixture, unittest.TestC
 
     def setUp(self):
         super().setUp()
-        self.window = MainWindow()
+        self.window = offline_main_window()  # fake queue hardware is injected below
         self.window.config = self.backend._config
         self.window.config.general.operator = 'Operator'
         self.window._measurement_backend = self.backend

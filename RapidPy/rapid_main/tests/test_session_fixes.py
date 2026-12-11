@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from PySide6 import QtCore, QtWidgets
+from tests.offline_window import offline_main_window
 
 from rapid_main.device_ownership import DeviceOwnershipError, DeviceOwnershipManager, busy_message
 
@@ -87,7 +88,7 @@ class MainWindowFixTests(unittest.TestCase):
     def _window(self):
         from rapid_main.app import MainWindow
 
-        window = MainWindow()
+        window = offline_main_window(MainWindow)
         window._stack.set_animation_duration(0)
         window.show()
         _pump()

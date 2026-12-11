@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from PySide6 import QtWidgets
+from tests.offline_window import offline_main_window
 
 from rapidpy_common.notify import (
     CODE_GREEN,
@@ -200,7 +201,7 @@ class MainWindowNoticeTests(unittest.TestCase):
     def _window(self):
         from rapid_main.app import MainWindow
 
-        window = MainWindow()
+        window = offline_main_window(MainWindow)
         window._notifier = _RecordingNotifier()
         window.config.general.operator = "YZ"
         window.config.general.operator_email = "yz@umn.edu"
