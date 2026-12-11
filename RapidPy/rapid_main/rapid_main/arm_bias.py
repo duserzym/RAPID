@@ -4,6 +4,9 @@ import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import uuid
+
+from .twin.model import Channel, FieldKind, FieldPhase, ValueKind
+from .twin.producers import field_event, scope
 from .communication_log import CommunicationLogger
 from rapidpy_common.mcc_daq import MccDaq
 
@@ -44,7 +47,8 @@ def plan_arm_bias(bias_mT, cfg):
 class ArmBiasBackend:
     simulated = False
 
-    def __init__(self, cfg, *, controller=None):
+    def __init__(self, cfg, *, controller=None, twin_feed=None):
+        self._twin_feed = twin_feed
         plan_arm_bias(0, cfg)
         self.cfg = cfg
         self.controller = controller if controller is not None else MccDaq(cfg.arm_board)
@@ -91,14 +95,25 @@ class ArmBiasBackend:
 
     def set_bias_mT(self, bias_mT):
         voltage = plan_arm_bias(bias_mT, self.cfg)
+        with scope(self, Channel.ARM_BIAS, "bias") as operation_id:
+            field_event(self, "request", FieldKind.ARM_BIAS, FieldPhase.REQUESTED, operation_id,
+                        kind=ValueKind.REQUESTED, bias_mT=bias_mT)
+            return self._apply_bias(voltage, bias_mT, operation_id)
+
+    def _apply_bias(self, voltage, bias_mT, operation_id):
         try:
             self._set_bias_voltage(voltage)
         except Exception as exc:
+            field_event(self, "fault", FieldKind.ARM_BIAS, FieldPhase.FAULT, operation_id,
+                        ok=False, detail=str(exc))
             try:
                 self.clear_bias()
             except Exception as cleanup:
                 raise RuntimeError(f"{exc}; {cleanup}") from exc
             raise
+        field_event(self, "result", FieldKind.ARM_BIAS, FieldPhase.HOLD if voltage > 0 else FieldPhase.RESET,
+                    operation_id, kind=ValueKind.REQUESTED, bias_mT=bias_mT, ok=True,
+                    detail="Bias writes acknowledged")
 
     def _set_bias_voltage(self, voltage):
         self._voltage(0)
@@ -112,6 +127,12 @@ class ArmBiasBackend:
             self.clear_bias()
 
     def clear_bias(self):
+        with scope(self, Channel.ARM_BIAS, "bias_clear") as operation_id:
+            if operation_id is not None:
+                field_event(self, "clear_started", FieldKind.ARM_BIAS, FieldPhase.RESET, operation_id)
+            self._clear_bias(operation_id)
+
+    def _clear_bias(self, operation_id):
         errors = []
         for operation in (lambda: self._voltage(0), lambda: self._wait(.5, cancellable=False), lambda: self._gate(True)):
             try:
@@ -119,10 +140,18 @@ class ArmBiasBackend:
             except Exception as exc:
                 errors.append(str(exc))
         if errors:
+            field_event(self, "fault", FieldKind.ARM_BIAS, FieldPhase.FAULT, operation_id,
+                        ok=False, detail="; ".join(errors))
             raise RuntimeError("ARM bias cleanup failed: " + "; ".join(errors))
+        field_event(self, "clear_ack", FieldKind.ARM_BIAS, FieldPhase.RESET, operation_id,
+                    kind=ValueKind.REQUESTED, bias_mT=0., detail="DAC-zero and gate-off writes acknowledged")
 
     def clear_bias_verified(self):
         """Zero the DAC, disconnect the active-low gate and read that gate back."""
+        with scope(self, Channel.ARM_BIAS, "bias_off_verify") as operation_id:
+            return self._verify_bias_off(operation_id)
+
+    def _verify_bias_off(self, operation_id):
         errors, gate = [], None
         if not isinstance(self.controller, MccDaq) or self.controller.board != self.cfg.arm_board:
             raise ValueError('ARM off verification requires the original native MCC board.')
@@ -139,4 +168,7 @@ class ArmBiasBackend:
         record = ArmBiasOffRecord(uuid.uuid4().hex, asdict(self.cfg), gate, not errors,
                                   '; '.join(errors), datetime.now(timezone.utc).isoformat())
         self.last_off_record = record
+        field_event(self, "fault" if errors else "off", FieldKind.ARM_BIAS,
+                    FieldPhase.FAULT if errors else FieldPhase.OFF, operation_id, ok=not errors,
+                    output_off_verified=not errors, detail="; ".join(errors))
         return record

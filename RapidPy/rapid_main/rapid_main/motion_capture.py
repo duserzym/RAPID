@@ -26,6 +26,10 @@ Safety and evidence boundaries
 
 from __future__ import annotations
 
+from .twin.feed import capture_reading
+from .twin.model import ValueKind
+from .twin.producers import feed_for
+
 import json
 import math
 import os
@@ -132,7 +136,11 @@ class MotionCaptureRecorder:
         *,
         range_value: float = 1.0,
         join_timeout_s: float | None = None,
+        twin_feed=None,
+        twin_capture_context=None,
     ) -> None:
+        self._twin_feed = twin_feed
+        self._twin_capture_context = twin_capture_context
         self._client = client
         self._config = config
         self._range_value = float(range_value)
@@ -156,6 +164,7 @@ class MotionCaptureRecorder:
         if not self._config.wants(segment) or not self._block_id:
             yield _Segment(None)
             return
+        feed, capture_context = feed_for(self), self._twin_capture_context
         sequence = len(self._traces) + 1
         sampler = SquidStreamSampler(self._client, self._config.timing, range_value=self._range_value)
         capture = BackgroundSquidCapture(
@@ -180,6 +189,10 @@ class MotionCaptureRecorder:
             except SquidStreamError as exc:
                 raise MotionCaptureError(str(exc)) from exc
             self._traces.append(trace)
+            if feed is not None and capture_context is not None:
+                feed.emit("capture_complete", lambda stamp: capture_reading(
+                    stamp, trace, **capture_context,
+                ), kind=ValueKind.OBSERVED)
 
     def end_block(self, *, completed: bool) -> tuple[SquidTrace, ...]:
         traces = tuple(self._traces)

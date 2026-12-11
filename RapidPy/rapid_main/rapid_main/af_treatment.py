@@ -19,6 +19,8 @@ import uuid
 from typing import Callable
 
 from rapid_main.config import AfDemagConfig
+from .twin.model import Channel, ValueKind, WorkflowReading
+from .twin.producers import af_kind, emit, pin_epoch, scope
 from rapidpy_common.hardware_safety import HardwareSafetyError
 
 
@@ -342,7 +344,8 @@ def write_af_treatment_record(path: str | Path, record: AfTreatmentRecord) -> Pa
 class AfTreatmentService:
     def __init__(self, adapter, vertical, turning, *, should_cancel: Callable[[], bool] | None = None,
                  sleep: Callable[[float], None] = time.sleep, clock=None, bias_adapter=None, bias_mT=None,
-                 cooler_enabled=False):
+                 cooler_enabled=False, twin_feed=None):
+        self._twin_feed = twin_feed
         self.adapter, self.vertical, self.turning = adapter, vertical, turning
         self.should_cancel = should_cancel or (lambda: False)
         set_halt_check = getattr(adapter, "set_halt_check", None)
@@ -356,20 +359,36 @@ class AfTreatmentService:
             bias_adapter.should_cancel = self.should_cancel
             bias_adapter.sleep = self.sleep
 
+    @pin_epoch
     def execute(self, plan: AfTreatmentPlan, *, sample_id: str, run_id: str) -> AfTreatmentRecord:
         phases, safe_errors = [], []
         completed, error, motion_started = 0, "", False
         cooler = ExitStack()
         cooler_started = False
-        def phase(name, operation, *, motion=False):
+
+        def phase(name, operation, *, motion=False, channel=Channel.WORKFLOW):
+            with scope(self, channel, name, child=True) as operation_id:
+                emit(self, f"phase_enter:{name}", lambda stamp: WorkflowReading(
+                    stamp, run_id=run_id, sample_id=sample_id, label=plan.label, phase=name,
+                ), kind=ValueKind.REQUESTED, operation_id=operation_id)
+                return complete_phase(name, operation, motion, operation_id)
+
+        def complete_phase(name, operation, motion, operation_id):
             try:
                 result = operation()
                 if motion and (not result.ok or not math.isfinite(float(result.actual))):
                     raise RuntimeError(result.detail or f"Unverified motion: target={result.target}, actual={result.actual}")
                 phases.append(AfTreatmentPhase(name, True, self.clock().isoformat()))
+                emit(self, f"phase_exit:{name}", lambda stamp: WorkflowReading(
+                    stamp, run_id=run_id, sample_id=sample_id, label=plan.label, phase=name, confirmed=True,
+                ), operation_id=operation_id)
                 return result
             except Exception as exc:
                 phases.append(AfTreatmentPhase(name, False, self.clock().isoformat(), str(exc)))
+                emit(self, f"phase_exit:{name}", lambda stamp: WorkflowReading(
+                    stamp, run_id=run_id, sample_id=sample_id, label=plan.label,
+                    phase="error", confirmed=True, detail=f"{name}: {exc}",
+                ), operation_id=operation_id)
                 raise
         def cancelled():
             if self.should_cancel():
@@ -406,7 +425,8 @@ class AfTreatmentService:
                     remaining -= interval
                 cancelled()
                 if treatment_pass.ramp.field_mT > 0:
-                    phase(f"ramp_{index}", lambda p=treatment_pass: self.adapter.apply_calibrated_af(p.ramp))
+                    phase(f"ramp_{index}", lambda p=treatment_pass: self.adapter.apply_calibrated_af(p.ramp),
+                          channel=Channel[af_kind(treatment_pass.ramp.coil).name])
                 completed += 1
             cancelled()
             phase("rotate_reference", lambda: self.turning.rotate_to(360), motion=True)

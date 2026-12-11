@@ -469,6 +469,19 @@ class SequenceTimesConfig:
 # ─────────────────────────────────────────────────────────────────────────────
 
 @dataclass
+class TwinDisplayConfig:
+    """Optional survey and display conversions, independent of hardware control."""
+
+    profile_id: str = ""
+    mechanical: dict[str, float] = field(default_factory=dict)
+    station_dimensions: dict[str, list[float]] = field(default_factory=dict)
+    xy_counts_per_cm: list[float] = field(default_factory=list)
+    velocity_per_native: dict[str, float] = field(default_factory=dict)
+    acceleration_per_native: dict[str, float] = field(default_factory=dict)
+    changer_pitch_cm: float | None = None
+
+
+@dataclass
 class AppConfig:
     general:    GeneralConfig      = field(default_factory=GeneralConfig)
     squid:      SquidConfig        = field(default_factory=SquidConfig)
@@ -483,6 +496,7 @@ class AppConfig:
     calibration: CalibrationConfig = field(default_factory=CalibrationConfig)
     motion:     MotionPositionsConfig = field(default_factory=MotionPositionsConfig)
     sequence:   SequenceTimesConfig = field(default_factory=SequenceTimesConfig)
+    twin_display: TwinDisplayConfig = field(default_factory=TwinDisplayConfig)
 
     # ── Persistence ───────────────────────────────────────────────────────────
 
@@ -524,6 +538,11 @@ class AppConfig:
             filtered = {k: v for k, v in src.items() if k in known}
             return dc_class(**filtered)
 
+        profile = d.get("twin_display", {})
+        twin_display = _merge(TwinDisplayConfig, profile) if isinstance(profile, dict) else TwinDisplayConfig()
+        twin_keys = {item.name for item in dataclasses.fields(TwinDisplayConfig)}
+        twin_display._invalid_section = not isinstance(profile, dict) or bool(profile.keys() - twin_keys)
+
         return cls(
             general=    _merge(GeneralConfig,       d.get("general",     {})),
             squid=      _merge(SquidConfig,         d.get("squid",       {})),
@@ -538,6 +557,7 @@ class AppConfig:
             calibration=_merge(CalibrationConfig,   d.get("calibration", {})),
             motion=     _merge(MotionPositionsConfig, d.get("motion",    {})),
             sequence=   _merge(SequenceTimesConfig, d.get("sequence",    {})),
+            twin_display=twin_display,
         )
 
 
@@ -571,7 +591,7 @@ def read_config_backup(path: Path | str) -> AppConfig:
     config_payload = payload.get("config")
     if not isinstance(config_payload, dict):
         raise ValueError("Settings backup does not contain a configuration object.")
-    required_sections = {field.name for field in dataclasses.fields(AppConfig)}
+    required_sections = {field.name for field in dataclasses.fields(AppConfig)} - {"twin_display"}
     missing = sorted(required_sections - set(config_payload))
     if missing:
         raise ValueError("Settings backup is missing sections: " + ", ".join(missing))

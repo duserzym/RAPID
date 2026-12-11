@@ -1,14 +1,17 @@
 """The instrument view mirrors reads and logs them without opening a port."""
 
 import csv
+from functools import partial as partial_method
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from PySide6 import QtWidgets
 
-from rapid_main.instrument_monitor import InstrumentMonitor
+from rapid_main.instrument_monitor import InstrumentMonitor, legacy_companion_motion
 from rapid_main.magnetometer import AxisObservation, SquidObservation
 from rapid_main.offline_profile import offline_profile
 from rapidpy_common.hardware import MotorAxisConfig
@@ -162,3 +165,76 @@ class InstrumentMonitorTests(unittest.TestCase):
                 window.close()
                 window.deleteLater()
                 app.processEvents()
+
+
+class LegacyContractTests(unittest.TestCase):
+    def test_matches_legacy_motion_bytes(self):
+        from rapid_main.config import AppConfig
+        from rapid_main.panels.instrument_monitor import InstrumentMonitorPanel, InstrumentSchematic
+
+        def compact(value):
+            return json.dumps(value, separators=(",", ":")).encode()
+
+        absent = AppConfig()
+        partial = AppConfig()
+        partial.motion.sample_bottom = -100
+        partial.susceptibility.coil_position = -20
+        partial.motor_station.lift_floor_counts = -50
+        xy = AppConfig()
+        xy.motion.sample_bottom = -100
+        xy.motion.sample_top = -50
+        xy.motion.meas_pos = -300
+        xy.motor_station.lift_floor_counts = -350
+        xy.motor_station.use_xy_table = True
+        xy.motor_station.controller = {"turning_motor_full_rotation": 3600}
+        xy.motor_station.xy_positions = {"1": [-100, 400], "2": [100, 400], "invalid": [1]}
+        chain = AppConfig()
+        chain.motor_station.use_xy_table = False
+        chain.motor_station.hole_slot = 17
+        chain.motor_station.controller = {"turning_motor_full_rotation": -100}
+        fixtures = (
+            (absent, {"UpDown": -1, "Turning": 12},
+             b'{"lift_fraction":null,"turn_degrees":null,"tray_mode":"xy","tray_xy":null,"clearance_slot":46}'),
+            (partial, {"UpDown": -1000},
+             b'{"lift_fraction":0.11764705882352941,"turn_degrees":null,"tray_mode":"xy","tray_xy":null,"clearance_slot":46}'),
+            (xy, {"UpDown": -350, "Turning": 4500, "ChangerX": 150, "ChangerY": 600},
+             b'{"lift_fraction":1.0,"turn_degrees":270.0,"tray_mode":"xy","tray_xy":[1.0,0.0],"clearance_slot":46}'),
+            (chain, {"Turning": -125},
+             b'{"lift_fraction":null,"turn_degrees":270.0,"tray_mode":"chain","tray_xy":null,"clearance_slot":17}'),
+        )
+        for config, counts, expected in fixtures:
+            with self.subTest(tray_mode=config.motor_station.use_xy_table, counts=counts):
+                diagram = SimpleNamespace(_xy_positions=None, _xy_bounds=None,
+                                          tray_fraction=InstrumentSchematic.tray_fraction)
+                diagram.tray_bounds = partial_method(InstrumentSchematic.tray_bounds, diagram)
+                panel = SimpleNamespace(_config=lambda: config, _diagram=diagram)
+                existing = InstrumentMonitorPanel.companion_motion(panel, counts)
+                self.assertEqual(compact(existing), expected)
+                self.assertEqual(compact(legacy_companion_motion(config, counts)), expected)
+        xy.motor_station.xy_positions = {"1": [100, 100], "2": [200, 200]}
+        self.assertEqual(legacy_companion_motion(xy, {"ChangerX": 150, "ChangerY": -100})["tray_xy"], (0., -1.))
+
+    def test_baseline_csv_bytes_include_empty_channels_and_simulation_flag(self):
+        timestamp = "2026-11-28T00:00:00+00:00"
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "baseline.csv"
+            monitor = InstrumentMonitor()
+            recording = monitor.record(path)
+            observation = SquidObservation("zero-before", 0., (
+                AxisObservation("X", 1., .5, calibration=2.),
+                AxisObservation("Y", -1., .5, calibration=-4.),
+                AxisObservation("Z", 0., -.5, calibration=4.),
+            ), completed_iso=timestamp)
+            monitor.observation(observation, .5)
+            monitor.publish("measurement", simulated=True, timestamp=timestamp, moment=(1., 2., 3.))
+            monitor.publish("raw", simulated=False, timestamp=timestamp, volts=(.1, .2, .3))
+            recording.stop()
+            recording.thread.join(3)
+            self.assertFalse(recording.thread.is_alive())
+            self.assertFalse(recording.error)
+            self.assertEqual(path.read_bytes(), (
+                b"timestamp_utc,source,simulated,x_dvm_v,y_dvm_v,z_dvm_v,x_emu,y_emu,z_emu\r\n"
+                b"2026-11-28T00:00:00+00:00,zero-before,False,0.5,0.5,-0.5,-1.5,-1.0,1.0\r\n"
+                b"2026-11-28T00:00:00+00:00,measurement,True,,,,1.0,2.0,3.0\r\n"
+                b"2026-11-28T00:00:00+00:00,raw,False,0.1,0.2,0.3,,,\r\n"
+            ))

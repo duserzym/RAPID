@@ -4,6 +4,9 @@ import json
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import time
+
+from .twin.model import ChangerReading, ValueKind
+from .twin.producers import emit, pin_epoch
 import uuid
 
 from rapidpy_common.hardware_safety import HardwareSafetyError
@@ -32,7 +35,8 @@ class QueueTableMoveRecord:
 
 class _QueueTableMotion:
     def __init__(self, motor, axes, geometry, *, sleep=time.sleep, should_cancel=lambda: False,
-                 transfer_settings=None):
+                 transfer_settings=None, twin_feed=None):
+        self._twin_feed = twin_feed
         if not isinstance(motor, RoutedMotorSerialClient) or geometry.use_xy_table is not self.use_xy_table:
             raise HardwareSafetyError('Queue transfers require the native routed motor and matching changer mode.')
         if set(axes) != self.axis_keys:
@@ -90,11 +94,18 @@ class _QueueTableMotion:
         if self.motor.check_internal_status(self.axes['updown'], 4) != 1:
             raise HardwareSafetyError('The live top-reference switch must verify lift clearance before table transfer.')
 
-    def slot_from_samples(self, samples):
+    def slot_from_samples(self, samples, *, observed=True):
         positions = {key: samples[key][-1]['position_raw'] for key in self.axis_keys if key.startswith('changer_')}
-        return self.geometry.slot_from_positions(
+        slot = self.geometry.slot_from_positions(
             positions, alignment_offset=self.motor.config.sample_hole_alignment_offset)
+        if observed:
+            self._observe_slot(slot)
+        return slot
 
+    def _observe_slot(self, slot):
+        emit(self, "slot", lambda stamp: ChangerReading(stamp, observed_slot=slot))
+
+    @pin_epoch
     def move_to_slot(self, session, slot, *, reference_verified=False, field_outputs_off_verified=False,
                      sample_id='', run_id=''):
         self._validate(session)
@@ -107,6 +118,8 @@ class _QueueTableMotion:
                          field_outputs_proof=field_proof)
         child = session.child_store
         token = child.begin('motion', operation, self.profile, sample_id=sample_id, run_id=run_id)
+        emit(self, "request", lambda stamp: ChangerReading(stamp, requested_slot=slot,
+             transfer_phase="move_to_slot"), kind=ValueKind.REQUESTED)
         observations, error, target_verified = [], '', False
         try:
             initial, stop_error = self._stopped()
@@ -139,6 +152,11 @@ class _QueueTableMotion:
             error, cleanup_error, target_verified and not error and not cleanup_error, schema=self.move_schema)
         self.last_record = record
         child.finish(token, self.profile, record)
+        emit(self, "result", lambda stamp: ChangerReading(
+            stamp, requested_slot=slot, observed_slot=slot if record.safe_state_confirmed else None,
+            reference_verified=True if record.safe_state_confirmed else None,
+            transfer_phase="slot_verified" if record.safe_state_confirmed else "unverified",
+        ))
         if not record.safe_state_confirmed:
             raise HardwareSafetyError('Queue changer transfer remains unverified: ' + '; '.join(filter(None, (error, cleanup_error))))
         return record
@@ -147,7 +165,7 @@ class _QueueTableMotion:
         pass
 
     def _verify_target(self, operation, cleanup):
-        if self.slot_from_samples(cleanup) != operation['slot']:
+        if self.slot_from_samples(cleanup, observed=False) != operation['slot']:
             raise HardwareSafetyError('Stationary changer readbacks must match the requested registered slot.')
 
 
@@ -216,13 +234,16 @@ class QueueChainTableMotion(_QueueTableMotion):
                      target_counts=target, connection_id=self.motor._connection_id),
                 {'changer_x': target})
 
-    def slot_from_samples(self, samples):
+    def slot_from_samples(self, samples, *, observed=True):
         offset = self.motor.config.sample_hole_alignment_offset
         slots = {self.geometry.slot_from_positions({'changer_x': sample['position_raw']}, alignment_offset=offset)
                  for sample in samples['changer_x']}
         if len(slots) != 1:
             raise HardwareSafetyError('Stopped chain readbacks must identify the same calibrated slot.')
-        return slots.pop()
+        slot = slots.pop()
+        if observed:
+            self._observe_slot(slot)
+        return slot
 
     def _verify_start(self, operation, initial):
         samples = initial['changer_x']
