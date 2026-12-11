@@ -14,6 +14,7 @@ from serial.tools import list_ports
 
 from rapid_main.glass_theme import TOKENS, apply_main_glass_theme, set_semantic_status
 from rapid_main.susceptibility_transport import SusceptibilitySerialClient
+from rapidpy_common.bartington import probe_ms2
 from rapidpy_common.ui import apply_liquid_glass_theme, set_app_icon
 from .meter import (
     CGS_UNITS, SI_UNITS, Measurement, MeasurementCsv, MeterSettings,
@@ -123,7 +124,7 @@ class MeterWindow(QtWidgets.QWidget):
         self.port.activated.connect(self._save_port)
         self.meter_units.currentTextChanged.connect(self._meter_setting_changed)
         self.meter_range.currentTextChanged.connect(self._meter_setting_changed)
-        self._status("Disconnected. Select the meter’s COM port, then click Connect.")
+        self._status("Disconnected. Select the meter’s COM port and click Test MS2 to verify communication.")
         self._sync_controls()
 
     def _build(self) -> None:
@@ -146,11 +147,14 @@ class MeterWindow(QtWidgets.QWidget):
         self.import_button.clicked.connect(self._import_ini)
         self.connect_button = QtWidgets.QPushButton("Connect")
         self.connect_button.clicked.connect(self._toggle_connection)
+        self.test_button = QtWidgets.QPushButton("Test MS2")
+        self.test_button.clicked.connect(self._test_connection)
         row.addWidget(QtWidgets.QLabel("Serial port"))
         row.addWidget(self.port, 1)
         row.addWidget(QtWidgets.QLabel("Serial settings"))
         row.addWidget(self.framing)
         row.addWidget(self.import_button)
+        row.addWidget(self.test_button)
         row.addWidget(self.connect_button)
         connection.addLayout(row)
         self.status = QtWidgets.QLabel()
@@ -322,7 +326,7 @@ class MeterWindow(QtWidgets.QWidget):
         idle = not self._busy and not self._closing
         available = idle and not self._logging and not self._faulted and connected
         normal = available and not self._drift_step
-        for widget in (self.port, self.framing, self.import_button):
+        for widget in (self.port, self.framing, self.import_button, self.test_button):
             widget.setEnabled(idle and self._client is None)
         self.connect_button.setText("Disconnect" if self._client is not None else "Connect")
         self.connect_button.setEnabled(idle and not self._logging)
@@ -350,11 +354,13 @@ class MeterWindow(QtWidgets.QWidget):
         try:
             callback(future.result())
         except Exception as exc:
-            self._faulted = True
-            self._stop_logging()
-            self._clear_drift()
-            self.reading.setText("—")
-            message = f"{exc} Disconnect before retrying."
+            message = str(exc)
+            if self._client is not None:
+                self._faulted = True
+                self._stop_logging()
+                self._clear_drift()
+                self.reading.setText("—")
+                message += " Disconnect before retrying."
             self.console.appendPlainText(f"ERROR {message}")
             self._status(message, "error")
             if callback == self._disconnected:
@@ -362,6 +368,28 @@ class MeterWindow(QtWidgets.QWidget):
         self._sync_controls()
         if self._closing:
             self.close()
+
+    def _test_connection(self) -> None:
+        port = self.port.currentData()
+        framing = self.framing.text().upper().replace(" ", "")
+        self._submit(
+            f"Testing {port} in the three MS2 serial modes. This can take up to 51 seconds…",
+            lambda: probe_ms2(port, preferred=framing, raw_trace=self._trace),
+            self._connection_tested,
+        )
+
+    def _connection_tested(self, result) -> None:
+        port = self.port.currentData()
+        if result is None:
+            self._status(
+                f"No MS2 reading on {port}. Check the rear RS-232 cable and center the Measure/Zero toggle.",
+                "warning",
+            )
+            return
+        self.framing.setText(result.framing)
+        self._settings = replace(self._settings, port=port, framing=result.framing)
+        self._save_settings(self._settings)
+        self._status(f"MS2 replied on {port} at {result.framing}. Click Connect to start measuring.", "ready")
 
     def _toggle_connection(self) -> None:
         if self._client is not None:

@@ -34,10 +34,13 @@ class SusceptibilityTransportConfig:
     response_timeout_s: float = 35.0
     scale_factor: float = 1.0
     vb6_timing: bool = False
+    command_terminator: bytes = b"\r\n"
 
     def validate(self) -> None:
         if not str(self.port).strip():
             raise SusceptibilityTransportError("Susceptibility bridge serial port is not configured.")
+        if self.command_terminator not in {b"\r", b"\r\n"}:
+            raise SusceptibilityTransportError("Susceptibility command terminator must be CR or CRLF.")
         if int(self.baud) <= 0:
             raise SusceptibilityTransportError("Susceptibility bridge baud rate must be positive.")
         if str(self.parity).upper() not in {"N", "E", "O", "M", "S"}:
@@ -237,7 +240,7 @@ class SusceptibilitySerialClient:
     ) -> str:
         with self._lock:
             transport = self._require_connected()
-            payload = f"{command}\r\n".encode("ascii")
+            payload = command.encode("ascii") + self.config.command_terminator
             try:
                 transport.rts = False
                 for method_name in ("reset_output_buffer", "reset_input_buffer"):

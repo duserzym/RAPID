@@ -610,17 +610,17 @@
         facts: [
           ["Module", "RapidPy/susceptibility_meter"],
           ["Hardware", "Powered Bartington MS2, MS2B sensor, and RS-232 cable"],
-          ["Station default", "COM7 · 1200,N,8,2"]
+          ["Berkeley bench setup", "P4 · COM6 · 1200,N,8,2 (rear selector B)"]
         ],
         description: [
           "Inspect the raw serial command and reply bytes, and view calibrated moment susceptibility in SI and CGS. CSV logging supports single readings and continuous or timed runs.",
-          "The COM picker shows both numbering schemes for the station's PCI serial card. The app opens the port on Connect and sends commands when you start a measurement action."
+          "Select the Windows COM port and use Test MS2 to request a reading and save the serial settings when the meter replies."
         ],
         launch: "python RapidPy/susceptibility_meter/main.py",
         notes: [
           "Build and install with RapidPy/susceptibility_meter/build_windows.bat, then open RapidPy Susceptibility Meter from the RapidPy Start menu folder.",
           "Match the app's meter units and range to the physical switches. Use the station's VB6 INI to import serial and calibration settings if needed.",
-          "Serial operation has been exercised with fakes. Physical meter and calibration acceptance is pending."
+          "The station's P4-to-COM6 mapping was checked at the cable. Physical reading and calibration acceptance are pending."
         ],
         links: [
           ["App source folder", "RapidPy/susceptibility_meter", "https://github.com/duserzym/RAPID/tree/main/RapidPy/susceptibility_meter"],
@@ -645,11 +645,11 @@
         ],
         description: [
           "Enumerates visible COM ports, probes supported RAPID device protocols, and records machine-specific assignments.",
-          "Useful before changing hardware, adapters, or workstation setup."
+          "For a powered Bartington MS2 over RS-232, select its port and use Test MS2 on selected port to request a reading and confirm the serial settings. The MS2 test is a bench diagnostic."
         ],
         launch: "conda activate paleomag\npython RapidPy/com_port_mapper/main.py",
         notes: [
-          "Machine-role hints mirror the legacy VB6 defaults where possible.",
+          "Open RapidPy COM Port Mapper from the RapidPy Start menu folder. The MS2 test requires the meter's Measure/Zero toggle to be centered.",
           "No separate manual exists yet; the README is the current operating guide."
         ],
         links: [
