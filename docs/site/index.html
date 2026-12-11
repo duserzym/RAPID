@@ -1152,6 +1152,11 @@
           Alternating-field coil tuning panel — Python port of
           <code>frmAFTuner</code>. Manages ADwin-driven AF ramps,
           relay selection, and field calibration curves.
+          The shared backend records ADC and DAC waveforms after RAPID treatments and auto-tune points.
+          With no accepted drive calibration, commissioning allows acknowledged firings within configured DAC limits
+          and records readback for diagnosis and calibration. Calibrated firings use an abort-on-mismatch guard.
+          Both modes have been tested with fakes.
+          Bench qualification and interactive history plots are pending.
         </p>
         <ul class="module-specs">
           <li><span class="spec-key">VB6 src</span>frmAFTuner.frm</li>
@@ -1274,6 +1279,7 @@
         </p>
         <p>
           The integrated desktop pilot adds AF coil calibration and curve verification in Calibration Center.
+          Calibration firings use the AF readback guard or acknowledged commissioning and record the meter peak in firing history.
           The Instrument Twin card opens a passive full view of motion, field, vacuum, and SQUID observations.
           Both can be exercised in No-Comm with simulated data. Live AF calibration requires station qualification.
         </p>

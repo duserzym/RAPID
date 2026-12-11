@@ -22,6 +22,7 @@ from rapid_main.panels.transverse_scan import TransverseScanDialog
 from rapid_main.transverse import plan_transverse_scan
 from rapid_main.transverse_scan import NativeTransverseScan, SimulatedTransverseScan, TransverseScanPause
 from rapidpy_common.adwin_af import AdwinBoardConfig, AdwinCoilLimits, AdwinRampResult
+from rapidpy_common.af_readback_guard import AfReadbackGuard
 from rapidpy_common.gaussmeter import GaussmeterReading
 from rapidpy_common.hardware import HardwareError, MotorControllerConfig, MoveResult, convert_angle_to_pos
 from rapidpy_common.hardware_safety import HardwareSafetyError, HardwareSafetyStore
@@ -78,7 +79,7 @@ class NativeTransverseScanTests(unittest.TestCase):
             if self.af_failure:
                 raise RuntimeError("relay readback failure")
 
-        def ramp(request, *, should_cancel):
+        def ramp(request, *, should_cancel, guard):
             self.assertIsNotNone(self.store.pending())
             self.assertEqual(request.active_coil, "transverse")
             self.assertFalse(should_cancel())
@@ -105,10 +106,11 @@ class NativeTransverseScanTests(unittest.TestCase):
         operation = {"action": "autocal_af_verify", "coil": "AXIAL", "field_limit_mT": 200,
                      "run_id": "fixture-run", "plan_sha256": "fixture-hash"}
 
-        def fake_ramp(request, *, capture_monitor_peak, should_cancel):
+        def fake_ramp(request, *, capture_monitor_peak, should_cancel, guard):
             self.assertEqual(request.ramp_mode, 2)
             self.assertTrue(capture_monitor_peak)
             self.assertFalse(should_cancel())
+            self.assertIsInstance(guard, AfReadbackGuard)
             self.af_failure = True
             return expected
 
@@ -167,13 +169,11 @@ class NativeTransverseScanTests(unittest.TestCase):
     def test_field_calibration_uses_both_coils_without_rotating_the_probe(self):
         for coil in ("axial", "transverse"):
             with self.subTest(coil=coil):
-                self.config.af_demag.axial_calibrated = False
-                self.config.af_demag.transverse_calibrated = False
                 readings = iter([0., -12., 0., -20., 0., -39.])
                 self.meter.read.side_effect = lambda **_: GaussmeterReading(
                     next(readings), 0., 1, "G", "G", 1, "DC Peak", 3, None)
 
-                def ramp(request, *, should_cancel, capture_monitor_peak):
+                def ramp(request, *, should_cancel, capture_monitor_peak, guard):
                     self.assertTrue(capture_monitor_peak)
                     self.assertIsNotNone(self.store.pending())
                     self.assertEqual(request.active_coil, coil)
@@ -193,6 +193,13 @@ class NativeTransverseScanTests(unittest.TestCase):
                 self.assertTrue(record["safe_state_confirmed"])
                 self.assertEqual(record["operation"]["coil"], coil)
                 self.events.clear()
+
+    def test_field_calibration_refuses_to_start_without_commissioning_acknowledgement(self):
+        self.config.af_demag.axial_drive_calibration = []
+        with self.assertRaisesRegex(ValueError, "Readback guard in commissioning mode.*axial"):
+            self.station.calibrate("axial", .1, .3, 3, 14, **self.options)
+        self.assertFalse(self.events)
+        self.meter.connect.assert_not_called()
 
     def test_calibration_refuses_excess_drive_and_nonincreasing_field(self):
         with self.assertRaisesRegex(ValueError, "limit"):

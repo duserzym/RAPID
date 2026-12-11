@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from rapid_main.calibration_registry import CalibrationRegistryError
 from rapid_main.config import AppConfig
+from rapidpy_common.af_history import firing_context, meter_readback
 from rapidpy_common.gaussmeter import GaussmeterTimeoutError
 from rapidpy_common.hardware_safety import HardwareSafetyError
 
@@ -305,60 +306,64 @@ class SweepRunner:
         error = None
         monitor_for_cooling = None
         status = AttemptStatus.REJECTED
-        try:
-            settle = getattr(self.meter, "arm_settle_s", 0.)
-            if self.info.peak_mode == PeakMode.DC_PEAK:
-                # The 908A holds the previous peak until it is reset.
-                self.meter.arm_peak()
-                self.wait(max(1., settle), self.cancel)
-            baseline = self.read_fresh(self.clock.monotonic())
-            validate_sample(baseline, self.info, meter_range, baseline=True)
-            self.check_cancel()
-            if self.info.peak_mode != PeakMode.DC_PEAK:
-                self.meter.arm_peak()
-                self.wait(settle, self.cancel)
-            if not same_pose(station.stationary_pose(), self.pose):
-                raise HardwareSafetyError("The probe pose changed.")
-            before = self.temperature(station)
-            self.verify_temperature(before)
-            self.authority()
-            self.check_cancel()
-            self.progress(Activity.RAMPING, "Applying planned AF ramp", point=point.index, repeat=repeat)
-            self.cooling.mark(None)
-            fired = True
-            ramp = station.ramp(point, cancelled=self.cancel.is_set)
-            ended = self.clock.monotonic()
-            if qualification.read_after_off:
-                proof = self.prove_off(station)
-            after = self.temperature(station)
-            self.verify_temperature(after)
-            self.wait(getattr(self.meter, "post_ramp_s", .5), self.cancel)
-            self.progress(Activity.READING, "Reading the peak", point=point.index, repeat=repeat)
-            peak = self.read_fresh(ended)
-            status = classify_peak(self.plan, point, self.info, qualification, meter_range, baseline, peak,
-                                   ramp, self.drive_cap)
-            monitor_for_cooling = ramp.monitor_peak_v
-        except Exception as exc:
-            error = exc
-            if isinstance(exc, InterruptedError) and self.cancel.is_set():
-                status = AttemptStatus.INTERRUPTED
-            elif isinstance(exc, UnboundedOverload):
-                status = AttemptStatus.OVER_RANGE
-        finally:
-            if proof is None:
-                try:
+        with firing_context(operator=self.plan.operator, step=self.plan.request.procedure_id.value,
+                            run_id=self.journal.run_id, pass_index=point.index, **identity), meter_readback() as reading:
+            try:
+                settle = getattr(self.meter, "arm_settle_s", 0.)
+                if self.info.peak_mode == PeakMode.DC_PEAK:
+                    # The 908A holds the previous peak until it is reset.
+                    self.meter.arm_peak()
+                    self.wait(max(1., settle), self.cancel)
+                baseline = self.read_fresh(self.clock.monotonic())
+                validate_sample(baseline, self.info, meter_range, baseline=True)
+                self.check_cancel()
+                if self.info.peak_mode != PeakMode.DC_PEAK:
+                    self.meter.arm_peak()
+                    self.wait(settle, self.cancel)
+                if not same_pose(station.stationary_pose(), self.pose):
+                    raise HardwareSafetyError("The probe pose changed.")
+                before = self.temperature(station)
+                self.verify_temperature(before)
+                self.authority()
+                self.check_cancel()
+                self.progress(Activity.RAMPING, "Applying planned AF ramp", point=point.index, repeat=repeat)
+                self.cooling.mark(None)
+                fired = True
+                ramp = station.ramp(point, cancelled=self.cancel.is_set)
+                ended = self.clock.monotonic()
+                if qualification.read_after_off:
                     proof = self.prove_off(station)
-                except Exception as exc:
-                    self.cleanup_errors.append(f"Attempt field-off proof: {exc}")
-                    status = AttemptStatus.REJECTED
-                    error = error or exc
-            if fired and proof is not None:
-                try:
-                    self.cooling.mark(self.clock.utc_now())
-                except (OSError, ValueError) as exc:
-                    self.cleanup_errors.append(f"AF coil cooling checkpoint: {exc}")
-                    status = AttemptStatus.REJECTED
-                    error = error or exc
+                after = self.temperature(station)
+                self.verify_temperature(after)
+                self.wait(getattr(self.meter, "post_ramp_s", .5), self.cancel)
+                self.progress(Activity.READING, "Reading the peak", point=point.index, repeat=repeat)
+                peak = self.read_fresh(ended)
+                status = classify_peak(self.plan, point, self.info, qualification, meter_range, baseline, peak,
+                                       ramp, self.drive_cap)
+                if status != AttemptStatus.OVER_RANGE:
+                    reading.peak_mT = peak.signed_mT
+                monitor_for_cooling = ramp.monitor_peak_v
+            except Exception as exc:
+                error = exc
+                if isinstance(exc, InterruptedError) and self.cancel.is_set():
+                    status = AttemptStatus.INTERRUPTED
+                elif isinstance(exc, UnboundedOverload):
+                    status = AttemptStatus.OVER_RANGE
+            finally:
+                if proof is None:
+                    try:
+                        proof = self.prove_off(station)
+                    except Exception as exc:
+                        self.cleanup_errors.append(f"Attempt field-off proof: {exc}")
+                        status = AttemptStatus.REJECTED
+                        error = error or exc
+                if fired and proof is not None:
+                    try:
+                        self.cooling.mark(self.clock.utc_now())
+                    except (OSError, ValueError) as exc:
+                        self.cleanup_errors.append(f"AF coil cooling checkpoint: {exc}")
+                        status = AttemptStatus.REJECTED
+                        error = error or exc
         duration = cooling_seconds(self.plan, monitor_for_cooling) if fired else 0.
         attempt = RepeatAttempt(
             point.index, repeat, ordinal, started, self.clock.utc_now(), baseline, peak,

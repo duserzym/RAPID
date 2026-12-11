@@ -188,14 +188,21 @@ def af_run(feed, *, fails=False):
     cfg = configured_af()
     controller = fixture.controller()
     journal = Mock()
+    controller.get_data_long = Mock(side_effect=lambda number, start, count: [32768] * count)
     for name in ("boot_board", "set_af_relays", "clear_all_processes", "load_process", "set_fpar",
-                 "set_par", "get_par"):
+                 "set_par", "get_par", "get_data_long"):
         journal.attach_mock(getattr(controller, name), name)
     journal.attach_mock(controller._dll, "board")
     controller.test_version = Mock(return_value=91)
     journal.attach_mock(controller.test_version, "probe")
     controller.get_par.side_effect = lambda register: 7 if register == 4 else 20
-    controller.get_fpar = Mock(return_value=.5)
+
+    def read_fpar(register):
+        coil = controller.set_af_relays.call_args.args[0]
+        monitor, drive = (.5, .5) if coil == "axial" else (1., 1.25)
+        return {4: monitor, 5: drive}.get(register, .5)
+
+    controller.get_fpar = Mock(side_effect=read_fpar)
     journal.attach_mock(controller.get_fpar, "get_fpar")
     controller.set_af_relays.return_value = 0
     if fails:
@@ -210,6 +217,7 @@ def af_run(feed, *, fails=False):
     service = AfTreatmentService(backend, vertical, turning, clock=clock.now, sleep=clock.sleep, twin_feed=feed)
     time_api = SimpleNamespace(monotonic=clock.monotonic, sleep=clock.sleep)
     with patch("rapid_main.af_treatment.uuid.uuid4", return_value=UUID(int=1)), \
+            patch("rapidpy_common.af_history._WRITER"), \
             patch("rapidpy_common.adwin_af.time", time_api):
         try:
             record = service.execute(plan_af_treatment("AF50", cfg, 3000), sample_id="S1", run_id="R1")
@@ -387,7 +395,15 @@ class TwinTransparencyTests(unittest.TestCase):
     def test_adwin_registers_and_af_evidence_on_success_and_failure(self):
         for fails in (False, True):
             with self.subTest(ramp_failure=fails):
-                self.assert_transparent(lambda feeds: af_run(feeds.get(Source.AF), fails=fails), (Source.AF,))
+                traffic, _, record, error, _ = self.assert_transparent(
+                    lambda feeds: af_run(feeds.get(Source.AF), fails=fails), (Source.AF,))
+                reads = [entry for entry in traffic if entry[0] == "get_data_long"]
+                if fails:
+                    self.assertEqual(reads, [])
+                    self.assertIsNotNone(error)
+                else:
+                    self.assertEqual(reads, [call.get_data_long(31, 1, 18), call.get_data_long(32, 1, 18)] * 3)
+                    self.assertEqual(record.completed_passes, 3)
 
     def test_irm_and_arm_outputs_and_recovery(self):
         for fails in (False, True):

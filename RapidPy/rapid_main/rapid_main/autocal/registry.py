@@ -3,10 +3,12 @@ from collections import defaultdict
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from pathlib import Path
+from statistics import mean
 
 from rapid_main.calibration_registry import CalibrationRegistryError
 from rapid_main.config import AppConfig
 from rapidpy_common.adwin_af import AdwinRampResult
+from rapidpy_common.af_readback_guard import accepted_guard
 
 from .af import canonical_json, digest, effective_config, finite, reduce_point, station_profile
 from .evidence import CURVE_SCHEMA, INTENT_SCHEMA, Journal, decoded, file_digest, read_object, write_object
@@ -27,6 +29,7 @@ def _validate_committed_points(journal, plan, manifest, points):
     ceiling = af[f"{plan.coil.value.lower()}_ramp_max_v"] / (2 if plan.coil == Coil.TRANSVERSE else 1)
     prepared = {}
     attempts = defaultdict(list)
+    drive_curve = []
     for row in journal.rows:
         kind, data, session = row["kind"], row["payload"], row["session_id"]
         if kind == "meter_prepared":
@@ -75,6 +78,10 @@ def _validate_committed_points(journal, plan, manifest, points):
             matched = points[point.pair_index - 1] if point.pair_index else None
             if committed != reduce_point(plan, point, meter_range, repeats, matched):
                 _refuse("AF point statistics differ from the qualified repeat evidence.")
+            if point.sweep == Sweep.UP:
+                drive_curve.append([mean(repeat.ramp_peak_v for repeat in repeats),
+                                    committed.monitor_mean_v, committed.field_mean_mT])
+    return drive_curve
 
 
 def validate_artifact(payload, source):
@@ -109,7 +116,7 @@ def validate_artifact(payload, source):
         if attempt.status.value == "ACCEPTED" and (not attempt.outputs_off_verified or attempt.peak is None):
             _refuse("AF artifact includes accepted repeats without safe acquisition evidence.")
     try:
-        _validate_committed_points(journal, plan, manifest, points)
+        drive_curve = _validate_committed_points(journal, plan, manifest, points)
     except (ValueError, KeyError, TypeError, IndexError) as exc:
         raise CalibrationRegistryError(f"Invalid AF point evidence: {exc}") from exc
     meter = decoded(MeterInfo, final.get("meter"))
@@ -128,7 +135,7 @@ def validate_artifact(payload, source):
             or proposal["min_mT"] != knots[0][1]
             or not proposal["min_mT"] < proposal["max_mT"] <= min(plan.field_limit_mT, knots[-1][1])):
         _refuse("AF proposal knots and limits must be finite, positive and increasing.")
-    return manifest, plan
+    return manifest, plan, drive_curve
 
 
 def validate_approval(payload, source, *, activate, acknowledge_warn, notes):
@@ -173,13 +180,14 @@ def validate_activation(registry, record, *, config_path, operator, reason, now)
     except FileNotFoundError as exc:
         raise CalibrationRegistryError("AF activation requires a persisted apply intent.") from exc
     payload = read_snapshot(registry, record)
-    _, plan = validate_artifact(payload, Path(record.source_artifact_path))
+    _, plan, drive_curve = validate_artifact(payload, Path(record.source_artifact_path))
     disk = load_config(config_path)
     if (intent.get("schema") != INTENT_SCHEMA or intent.get("record_id") != record.record_id
             or intent.get("procedure_id") != record.procedure_id or intent.get("coil") != plan.coil
             or intent.get("operator") != operator or intent.get("reason") != reason
             or intent.get("new_config_sha256") != digest(asdict(disk))
             or not applied_matches(disk, record, payload["proposal"])
+            or getattr(disk.af_demag, f"{plan.coil.value.lower()}_drive_calibration") != drive_curve
             or registry.state_for(record.record_id, now=now).status not in {"inactive", "active"}):
         _refuse("AF activation requires matching saved settings, intent and eligible registry record.")
 
@@ -199,7 +207,7 @@ class AfRegistry:
             if not self.registry.state_for(record_id, now=self.now()).active:
                 return None
             payload = read_snapshot(self.registry, record)
-            _, plan = validate_artifact(payload, Path(record.source_artifact_path))
+            _, plan, _ = validate_artifact(payload, Path(record.source_artifact_path))
             if plan.coil != coil or not applied_matches(config, record, payload["proposal"]):
                 return None
             return f"Registry {record_id}"
@@ -212,7 +220,7 @@ class AfRegistry:
         record = self.registry.get(plan.active.registry_id)
         payload = read_snapshot(self.registry, record)
         source = Path(record.source_artifact_path)
-        _, original = validate_artifact(payload, source)
+        _, original, _ = validate_artifact(payload, source)
         if plan.station_sha256 != original.station_sha256:
             return None
         journal = Journal(source.parent.parent, payload["run_id"])
@@ -247,7 +255,7 @@ class AfRegistry:
         for record in records:
             payload = read_snapshot(self.registry, record)
             state = self.registry.state_for(record.record_id, now=self.now())
-            _, plan = validate_artifact(payload, Path(record.source_artifact_path))
+            _, plan, _ = validate_artifact(payload, Path(record.source_artifact_path))
             index.append((payload["run_id"], record.record_id))
             if plan.coil != coil:
                 _refuse("AF registry record coil does not match its procedure.")
@@ -306,7 +314,7 @@ class AfRegistry:
         if rollback != previously_applied:
             _refuse("The selected record does not match the requested apply or rollback action.")
         payload = read_snapshot(self.registry, record)
-        _, plan = validate_artifact(payload, Path(record.source_artifact_path))
+        _, plan, drive_curve = validate_artifact(payload, Path(record.source_artifact_path))
         saved = load_config(self.config_path)
         current_hash = digest(asdict(saved))
         proposal = payload["proposal"]
@@ -320,8 +328,11 @@ class AfRegistry:
         for field, value in (
             ("hardware_field_cap_mT", cap), ("calibration", proposal["knots"]), ("calibrated", True),
             ("min_mT", proposal["min_mT"]), ("max_mT", proposal["max_mT"]), ("calibration_record_id", record_id),
+            ("drive_calibration", drive_curve),
         ):
             setattr(af, f"{name}_{field}", value)
+        # Validate the measured drive/monitor/field transfer before any settings are staged.
+        accepted_guard(asdict(af), name, getattr(af, f"{name}_frequency_hz"))
         write_object(self.intent_path, {
             "schema": INTENT_SCHEMA, "record_id": record_id, "procedure_id": record.procedure_id, "coil": plan.coil,
             "operator": operator, "reason": reason.strip(), "created_utc": self.clock.utc_now(),

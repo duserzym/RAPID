@@ -34,13 +34,14 @@ class _ScanThread(QtCore.QThread):
 class TransverseScanDialog(QtWidgets.QDialog):
     shutdown_blocked = QtCore.Signal(str)
 
-    def __init__(self, parent, station, acquire, *, simulated):
+    def __init__(self, parent, station, acquire, *, simulated, admit_firing=None):
         super().__init__(parent)
         self._main_window = parent
         self.setWindowTitle("Transverse Probe Scan")
         self.resize(600, 520)
         self.station = station
         self.acquire = acquire
+        self._admit_firing = admit_firing
         self.simulated = simulated
         self.result = None
         self.worker = None
@@ -174,6 +175,8 @@ class TransverseScanDialog(QtWidgets.QDialog):
         if self.active:
             return
         try:
+            if action == "scan" and self._admit_firing is not None:
+                self._admit_firing("transverse")
             self.lease = self.acquire(recovery=action == "recovery")
         except Exception as exc:
             self.message.setText(str(exc))

@@ -1,7 +1,8 @@
 import unittest
+from statistics import mean
 
 from rapid_main.af_treatment import plan_calibrated_af_ramp
-from rapid_main.autocal import CalibrationRegistryError, Coil, MeterChoice, PreconditionCode, ProcedureId, Quality, SweepRequest
+from rapid_main.autocal import CalibrationRegistryError, Coil, MeterChoice, PreconditionCode, ProcedureId, Quality, Sweep, SweepRequest
 from rapid_main.autocal.evidence import parse_json, write_object
 from rapid_main.autocal.simulation import SimulatedPeakMeter
 
@@ -48,6 +49,11 @@ class RegistryTests(ServiceFixture):
         proposed = self.service.prepare_apply(approved.record_id, reason="fixture apply")
         self.assertEqual(proposed.af_demag.axial_hardware_field_cap_mT, 10)
         self.assertEqual(proposed.af_demag.calibration_source, original.af_demag.calibration_source)
+        self.assertEqual(proposed.af_demag.axial_drive_calibration, [
+            [mean(attempt.ramp_peak_v for attempt in report.attempts if attempt.point_index == point.point_index),
+             point.monitor_mean_v, point.field_mean_mT]
+            for point in report.points if point.sweep == Sweep.UP
+        ])
         self.assertEqual(self.service.reconcile_apply(original), "cancelled")
         self.activate(approved)
         treatment = plan_calibrated_af_ramp("AF", 3, "axial", self.config.af_demag)
@@ -64,6 +70,7 @@ class RegistryTests(ServiceFixture):
         self.assertIn("ineligible", self.service.af_admission_reason("axial"))
         self.activate(approved, rollback=True)
         self.assertEqual(self.config.af_demag.axial_max_mT, proposed.af_demag.axial_max_mT)
+        self.assertEqual(self.config.af_demag.axial_drive_calibration, proposed.af_demag.axial_drive_calibration)
         self.assertFalse(self.service.af_admission_reason("axial"))
         self.assertNotEqual(self.service.records(Coil.AXIAL).run_to_record, ())
 

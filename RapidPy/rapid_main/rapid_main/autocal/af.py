@@ -6,6 +6,7 @@ import math
 from statistics import mean, stdev
 
 from rapid_main.af_treatment import plan_af_calibration_ramp, plan_calibrated_af_ramp
+from rapid_main.config import AfDemagConfig
 from rapid_main.transverse_scan import calibration_drive_points
 
 from .model import (
@@ -36,8 +37,16 @@ def effective_config(config, coil, cap):
     }}
     effective["hardware_field_cap_mT"] = cap
     other = "transverse" if coil.value == "AXIAL" else "axial"
-    for field in ("calibration", "calibrated", "min_mT", "max_mT", "calibration_record_id"):
+    for field in ("calibration", "calibrated", "min_mT", "max_mT", "calibration_record_id",
+                  "drive_calibration", "drive_calibration_by_hz"):
         del effective[f"{other}_{field}"]
+    # Preserve hashes of plans and evidence created before drive guards were added.
+    name = coil.value.lower()
+    defaults = AfDemagConfig()
+    for key in (f"{name}_drive_calibration", f"{name}_drive_calibration_by_hz", "guard_enabled",
+                "guard_drive_margin", "guard_settle_s", "guard_tolerance"):
+        if effective[key] == getattr(defaults, key):
+            del effective[key]
     return {"af_demag": effective, "motor_station": asdict(config.motor_station)}
 
 
@@ -46,6 +55,8 @@ def hardware_config(config, coil, cap):
     af = effective["af_demag"]
     for name in ("calibration", "calibrated", "min_mT", "max_mT", "calibration_record_id"):
         del af[f"{coil.value.lower()}_{name}"]
+    af.pop(f"{coil.value.lower()}_drive_calibration", None)
+    af.pop(f"{coil.value.lower()}_drive_calibration_by_hz", None)
     return effective
 
 

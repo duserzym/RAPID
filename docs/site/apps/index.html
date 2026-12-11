@@ -557,7 +557,8 @@
         ],
         description: [
           "Intended as a pre-flight hardware validation app before running AF demagnetisation routines.",
-          "Supports high-density captures and exportable plots for troubleshooting DAC/ADC timing and digital lines."
+          "Supports high-density captures and exportable plots for troubleshooting DAC/ADC timing and digital lines.",
+          "Firing history tags coils-off sine captures as ADwin loopback for comparison with amplifier and coil readback. The history integration has been tested with fakes."
         ],
         launch: "conda activate paleomag\npython RapidPy/adwin_comms/main.py",
         notes: [
@@ -566,8 +567,9 @@
         ],
         links: [
           ["App source folder", "RapidPy/adwin_comms", "https://github.com/duserzym/RAPID/tree/main/RapidPy/adwin_comms"],
-          ["README", "RapidPy/adwin_comms/README.md", "https://github.com/duserzym/RAPID/blob/main/RapidPy/adwin_comms/README.md"],
-          ["User manual", "docs/adwin-comms-user-manual.md", "https://github.com/duserzym/RAPID/blob/main/docs/adwin-comms-user-manual.md"]
+          ["Dependencies", "RapidPy/adwin_comms/requirements.txt", "https://github.com/duserzym/RAPID/blob/main/RapidPy/adwin_comms/requirements.txt"],
+          ["User manual", "docs/adwin-comms-user-manual.md", "https://github.com/duserzym/RAPID/blob/main/docs/adwin-comms-user-manual.md"],
+          ["Firing history and fault isolation", "docs/design/af-firing-history.md", "https://github.com/duserzym/RAPID/blob/main/docs/design/af-firing-history.md"]
         ]
       },
       "usb234-output-test": {
@@ -643,15 +645,19 @@
         ],
         description: [
           "Tracks the VB6 AF tuner workflow while modernising communications, visualization, and operator guidance.",
-          "Currently focused on hardware parity, coil routing clarity, and safer tuning feedback."
+          "Currently focused on hardware parity, coil routing clarity, and safer tuning feedback.",
+          "The firing history backend captures monitor ADC and commanded DAC waveforms after RAPID treatments and auto-tune points. For a coil and frequency without an accepted drive calibration, acknowledge the commissioning warning to fire within the configured ADwin DAC limits and record readback. Ratio drift warns after the ramp. Calibrated operation can abort on a readback mismatch. Commissioning and the guard have been tested with fakes. Bench qualification and the tuner History view are pending."
         ],
         launch: "conda activate paleomag\npython RapidPy/af_tuner/main.py",
         notes: [
           "Uses the shared ADwin backend and shared RapidPy theming.",
-          "A dedicated long-form manual is still in progress."
+          "From the RAPID checkout, run python RapidPy/rapidpy_common/af_history.py list to browse records, or use the export subcommand for CSV. The reader uses standard Python and opens no hardware.",
+          "Auto-tuning requires matching ADwin station wiring and configured coil DAC limits. Acknowledge commissioning once per app session, and pair recorded firings with 908A peaks to build a transfer for operator review.",
+          "On Windows, history defaults to %LOCALAPPDATA%/RAPID/af_history. Set RAPID_AF_HISTORY_DIR to use another local folder. RAPID_AF_HISTORY_DISABLED=1 skips routine recording; commissioning still records."
         ],
         links: [
           ["App source folder", "RapidPy/af_tuner", "https://github.com/duserzym/RAPID/tree/main/RapidPy/af_tuner"],
+          ["Firing history design and reader", "docs/design/af-firing-history.md", "https://github.com/duserzym/RAPID/blob/main/docs/design/af-firing-history.md"],
           ["README", "RapidPy/af_tuner/README.md", "https://github.com/duserzym/RAPID/blob/main/RapidPy/af_tuner/README.md"]
         ]
       },
@@ -738,6 +744,7 @@
           "The action verifies MCC valve and pump OFF and can clear an interrupted vacuum stage. The queue still requires station recovery. PCI-DAS6030 bench verification is pending. With an empty rod and the station idle, use Diagnostics → Read Configured DAQ Channel to check AUX bits 5, 6 and 2 (DO-0-CH5, DO-0-CH6 and DO-0-CH2).",
           "Desktop pilot in the integration source. In rapid-main, open Calibration Center → Automated calibration, or Diagnostics → AF Field Calibration. Choose AF coil curve or Verify AF curve, select axial or transverse, and review the plan before confirming the probe. No-Comm runs use simulated data. Applying an approved live curve saves settings and closes RAPID.",
           "Live AF calibration requires signed-in operation, accepted ADwin and motor station settings, a mounted Hall probe, cooling, and a qualified peak meter. USB peak acquisition awaits station qualification. Live verification also requires the SHA-256 of the qualified ADwin process in af_demag.calibration_capture_sha256.",
+          "The pilot records calibration and verification firings in AF history with the qualified peak meter reading. Live sweeps require the readback guard or an acknowledged commissioning session. Applying an approved curve installs the measured drive, monitor, and field calibration for the guard. The integration is tested with fakes.",
           "Select the Instrument Twin card to open the full view. It uses existing instrument observations and accepted station geometry. The desktop Companion bridge supplies optional twin telemetry and can stop a local sweep when desktop control is enabled. Phone twin rendering and desktop hardware qualification are separate milestones.",
           "A dedicated manual is still pending."
         ],
@@ -746,6 +753,7 @@
           ["README", "RapidPy/system_shell/README.md", "https://github.com/duserzym/RAPID/blob/main/RapidPy/system_shell/README.md"],
           ["MCC vacuum release and DAQ readback", "Operator instructions for rapid-main", "https://github.com/duserzym/RAPID/blob/main/docs/queue-vacuum-binding.md"],
           ["Automated calibration design", "AF station requirements and workflow", "https://github.com/duserzym/RAPID/blob/main/docs/design/automated-calibration.md"],
+          ["AF firing history and readback guard", "Commissioning and recorded evidence", "https://github.com/duserzym/RAPID/blob/main/docs/design/af-firing-history.md"],
           ["Instrument Twin design", "Passive desktop view and Companion payload", "https://github.com/duserzym/RAPID/blob/main/docs/design/digital-twin.md"]
         ]
       },

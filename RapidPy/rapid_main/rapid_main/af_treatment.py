@@ -19,6 +19,7 @@ import uuid
 from typing import Callable
 
 from rapid_main.config import AfDemagConfig
+from rapidpy_common.af_history import firing_context
 from .twin.model import Channel, ValueKind, WorkflowReading
 from .twin.producers import af_kind, emit, pin_epoch, scope
 from rapidpy_common.hardware_safety import HardwareSafetyError
@@ -425,8 +426,10 @@ class AfTreatmentService:
                     remaining -= interval
                 cancelled()
                 if treatment_pass.ramp.field_mT > 0:
-                    phase(f"ramp_{index}", lambda p=treatment_pass: self.adapter.apply_calibrated_af(p.ramp),
-                          channel=Channel[af_kind(treatment_pass.ramp.coil).name])
+                    with firing_context(step=plan.label, pass_index=index + 1, angle_deg=treatment_pass.angle_deg,
+                                        bias_mT=self.bias_mT):
+                        phase(f"ramp_{index}", lambda p=treatment_pass: self.adapter.apply_calibrated_af(p.ramp),
+                              channel=Channel[af_kind(treatment_pass.ramp.coil).name])
                 completed += 1
             cancelled()
             phase("rotate_reference", lambda: self.turning.rotate_to(360), motion=True)

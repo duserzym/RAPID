@@ -11,6 +11,7 @@ import time
 import uuid
 
 from rapidpy_common.af_diagnostic_safety import publish_diagnostic_record, station_profile
+from rapidpy_common.af_history import firing_context, meter_readback
 from rapidpy_common.gaussmeter import GaussmeterClient
 from rapidpy_common.hardware import HardwareError, convert_pos_to_angle
 from rapidpy_common.hardware_safety import HardwareSafetyError
@@ -310,6 +311,7 @@ class NativeTransverseScan:
         ramp = plan_calibrated_af_ramp("Transverse probe scan", plan.field_mT, "transverse", self.config.af_demag)
         if ramp.monitor_peak_v <= 0 or ramp.ramp_peak_v <= 0:
             raise ValueError("The requested field does not produce a nonzero calibrated ramp.")
+        self.af.admit_ramp_guard(ramp.coil, ramp.frequency_hz)
         reserved_ports = set(self.config.motor_station.ports.values())
         reserved_ports.update(getattr(device, "port", "") for device in (
             self.config.squid, self.config.susceptibility, self.config.vacuum,
@@ -351,20 +353,23 @@ class NativeTransverseScan:
                     self.wait(1., cancelled)
                     baseline = _read_peak(meter)
                     observations.append({"requested_deg": angle, "actual_deg": actual, "baseline": baseline})
-                    self.af.set_halt_check(cancelled)
-                    try:
-                        _check_cancel(cancelled)
-                        self.af.apply_calibrated_af(ramp)
-                        ramp_result = asdict(self.af._last_result)
-                        observations.append({"af_ramp": ramp_result})
-                        self.wait(.5, cancelled)
-                        peak = _read_peak(meter)
-                        observations.append({"requested_deg": angle, "actual_deg": actual, "dc_peak": peak})
-                        if peak["range_index"] != baseline["range_index"] or peak["units_index"] != baseline["units_index"]:
-                            raise HardwareError("The 908A range or units changed during a peak acquisition.")
-                    finally:
-                        self.af.set_halt_check(None)
-                        field_off = self._field_off(observations)
+                    with firing_context(operator=self.config.general.operator, step="Transverse probe scan",
+                                        pass_index=index, angle_deg=actual, operation_token=token), meter_readback() as reading:
+                        self.af.set_halt_check(cancelled)
+                        try:
+                            _check_cancel(cancelled)
+                            self.af.apply_calibrated_af(ramp)
+                            ramp_result = asdict(self.af._last_result)
+                            observations.append({"af_ramp": ramp_result})
+                            self.wait(.5, cancelled)
+                            peak = _read_peak(meter)
+                            observations.append({"requested_deg": angle, "actual_deg": actual, "dc_peak": peak})
+                            if peak["range_index"] != baseline["range_index"] or peak["units_index"] != baseline["units_index"]:
+                                raise HardwareError("The 908A range or units changed during a peak acquisition.")
+                            reading.peak_mT = peak["peak_mT"]
+                        finally:
+                            self.af.set_halt_check(None)
+                            field_off = self._field_off(observations)
                     sample = TransverseSample(angle, actual, peak["peak_mT"])
                     _append_reading(readings, {
                         **asdict(sample), "baseline": baseline, "dc_peak": peak, "af_ramp": ramp_result,
@@ -390,7 +395,7 @@ class NativeTransverseScan:
     def calibrate(self, coil, minimum_v, maximum_v, count, meter_port, *, cancelled, progress):
         drives = calibration_drive_points(coil, minimum_v, maximum_v, count)
         for drive in drives:
-            plan_af_calibration_ramp(coil, drive, self.config.af_demag)
+            self.af.validate_ramp_guard(plan_af_calibration_ramp(coil, drive, self.config.af_demag))
         reserved = {*self.config.motor_station.ports.values(), self.config.squid.port,
                     self.config.susceptibility.port, self.config.vacuum.port}
         if not 1 <= meter_port <= 256 or f"COM{meter_port}" in {port.strip().upper() for port in reserved}:
@@ -398,7 +403,6 @@ class NativeTransverseScan:
         meter = self.meter_factory(port=meter_port, mode=1)
 
         def run(observations, token):
-            del token
             position = self._stationary(observations)
             _check_cancel(cancelled)
             meter.connect(timeout_s=5.)
@@ -417,29 +421,33 @@ class NativeTransverseScan:
                 baseline = _read_peak(meter)
                 trial = {"drive_v": drive, "baseline": baseline}
                 observations.append(trial)
-                try:
-                    _check_cancel(cancelled)
-                    result = self.af.run_field_calibration_point(coil, drive, cancelled=cancelled)
-                    trial["adwin"] = asdict(result)
-                    self.wait(.5, cancelled)
-                    peak = _read_peak(meter)
-                    trial["peak"] = peak
-                finally:
-                    self._field_off(observations)
-                if any(peak[key] != baseline[key] for key in ("range_index", "units_index")):
-                    raise HardwareError("The 908A range or units changed during calibration.")
+                with firing_context(operator=self.config.general.operator, step="AF field calibration",
+                                    pass_index=index, operation_token=token), meter_readback() as reading:
+                    try:
+                        _check_cancel(cancelled)
+                        result = self.af.run_field_calibration_point(coil, drive, cancelled=cancelled)
+                        trial["adwin"] = asdict(result)
+                        self.wait(.5, cancelled)
+                        peak = _read_peak(meter)
+                        trial["peak"] = peak
+                    finally:
+                        self._field_off(observations)
+                    if any(peak[key] != baseline[key] for key in ("range_index", "units_index")):
+                        raise HardwareError("The 908A range or units changed during calibration.")
+                    reading.peak_mT = peak["peak_mT"]
                 field = abs(peak["peak_mT"])
                 if field_max > 0 and field > field_max:
                     raise HardwareError("Measured field exceeded the configured coil limit. Reduce the sweep drive range.")
                 monitor = result.monitor_peak_v
                 sign = math.copysign(1, peak["peak_mT"])
+                actual_drive = result.ramp_peak_v
                 if (not 0 < monitor < monitor_max or field <= 5 * abs(baseline["peak_mT"])
                         or not math.isclose(result.ramp_peak_v, drive, rel_tol=.08, abs_tol=.002)
                         or (polarity is not None and polarity != sign)
-                        or (points and (monitor <= points[-1][1] or field <= points[-1][2]))):
+                        or (points and (actual_drive <= points[-1][0] or monitor <= points[-1][1] or field <= points[-1][2]))):
                     raise HardwareError("Calibration peak did not increase cleanly above baseline. Check probe alignment, cooling and meter range.")
                 polarity = sign
-                points.append((drive, monitor, field))
+                points.append((actual_drive, monitor, field))
             _check_cancel(cancelled)
             return tuple(points)
 

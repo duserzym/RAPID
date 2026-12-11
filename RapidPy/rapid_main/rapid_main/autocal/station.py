@@ -6,6 +6,7 @@ from typing import Callable
 
 from rapidpy_common.adwin_af import AdwinRampResult
 from rapidpy_common.adwin_af import AdwinRampCancelled
+from rapidpy_common.af_history import firing_context
 from rapidpy_common.hardware_safety import HardwareSafetyError
 
 from .model import FixedDriveRamp
@@ -54,19 +55,21 @@ class NativeStationSession:
 
     def ramp(self, point, *, cancelled) -> AdwinRampResult:
         af = self.scan.af
-        try:
-            if isinstance(point.ramp, FixedDriveRamp):
-                return af.run_field_calibration_point(point.ramp.active_coil, point.target_drive_v,
-                                                      cancelled=cancelled, expected_request=point.ramp.request())
-            previous_halt = af._halt_check
-            af.set_halt_check(cancelled)
+        with firing_context(operation_token=self.station_token):
             try:
-                return af.apply_calibrated_af_result(
-                    point.ramp, capture_monitor_peak=True, station_token=self.station_token)
-            finally:
-                af.set_halt_check(previous_halt)
-        except AdwinRampCancelled as exc:
-            raise InterruptedError(str(exc)) from exc
+                if isinstance(point.ramp, FixedDriveRamp):
+                    return af.run_field_calibration_point(point.ramp.active_coil, point.target_drive_v,
+                                                          cancelled=cancelled, expected_request=point.ramp.request())
+                previous_halt = af._halt_check
+                af.set_halt_check(cancelled)
+                try:
+                    return af.apply_calibrated_af_result(
+                        point.ramp, capture_monitor_peak=True, station_token=self.station_token,
+                        history_operation="field_calibration_verify")
+                finally:
+                    af.set_halt_check(previous_halt)
+            except AdwinRampCancelled as exc:
+                raise InterruptedError(str(exc)) from exc
 
     def temperature_c(self):
         return self.thermal.temperature_c() if self.thermal is not None else None

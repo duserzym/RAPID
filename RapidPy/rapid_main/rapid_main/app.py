@@ -44,6 +44,7 @@ from .hardware_contracts import (
     config_fingerprint,
 )
 from .diagnostic_services import (
+    AfDemagBackendAdapter,
     build_af_demag_backend,
     build_backend_or_unavailable,
     build_dcmotor_backend,
@@ -492,6 +493,8 @@ class _AdaptivePanelStack(QtWidgets.QStackedWidget):
 
 
 class MainWindow(QtWidgets.QMainWindow):
+    af_history_warning = QtCore.Signal(str)
+    af_commissioning_notice = QtCore.Signal(str)
 
     def __init__(self) -> None:
         super().__init__()
@@ -530,12 +533,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self._shutdown_timer.setSingleShot(True)
         self._shutdown_timer.timeout.connect(self._retry_shutdown)
         self._external_process_leases: dict[int, tuple[object, list[object], QtCore.QTimer]] = {}
+        from rapidpy_common.af_readback_guard import AfCommissioningSession
+        self._af_commissioning = AfCommissioningSession(self.af_commissioning_notice.emit)
         self._publish_autocal_snapshot()
         self._autocal = CalibrationService(
             lambda: self._autocal_snapshot,
             station_factory=self._make_autocal_station,
             lease=self._acquire_autocal_station,
             blocker=self._autocal_owner_blocker,
+            admit_ramps=self._admit_autocal_ramps,
         )
         self._autocal.reconcile_apply(self.config)
         self._twin_now = monotonic
@@ -551,6 +557,7 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         self._bind_measurement_af_admission()
         self._bind_twin_feeds()
+        self._wire_af_history_warnings()
 
         # Runtime estimator — initialised from config step times
         self._estimator = RuntimeEstimator(self.config.sequence.as_estimator_dict())
@@ -611,6 +618,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._glass_elevation_timer.timeout.connect(lambda: install_glass_elevation(self))
         self._glass_elevation_timer.start(0)
         self._build_statusbar()
+        self.af_history_warning.connect(self.set_status)
+        self.af_commissioning_notice.connect(self._show_af_commissioning)
         self._build_menu()
         self._restore_layout_state()
 
@@ -1095,6 +1104,10 @@ class MainWindow(QtWidgets.QMainWindow):
         sb.addWidget(self._sb_sample, 1)
         sb.addWidget(_vline(), 0)
         sb.addWidget(self._sb_runtime, 2)
+        self._sb_af_commissioning = QtWidgets.QLabel()
+        self._sb_af_commissioning.setWordWrap(True)
+        self._sb_af_commissioning.hide()
+        sb.addPermanentWidget(self._sb_af_commissioning, 3)
         sb.addPermanentWidget(self._sb_time)
 
     def _update_runtime_display(
@@ -2934,6 +2947,56 @@ class MainWindow(QtWidgets.QMainWindow):
             QtCore.QDateTime.currentDateTime().toString("hh:mm:ss AP")
         )
 
+    def _wire_af_history_warnings(self) -> None:
+        for backend in (self._af_demag_backend, getattr(self._measurement_backend, "_af_demag", None)):
+            if isinstance(backend, AfDemagBackendAdapter):
+                backend.history_warning = self.af_history_warning.emit
+                backend.commissioning = self._af_commissioning
+
+    @QtCore.Slot(str)
+    def _show_af_commissioning(self, message):
+        previous = self._sb_af_commissioning.text()
+        self._sb_af_commissioning.setText(f"{previous}\n{message}" if previous else message)
+        self._sb_af_commissioning.show()
+
+    def _confirm_af_commissioning(self, message):
+        buttons = QtWidgets.QMessageBox.StandardButton
+        return QtWidgets.QMessageBox.question(
+            self, "AF admission", message + "\n\nAcknowledge commissioning for this app session?",
+            buttons.Yes | buttons.No, buttons.No,
+        ) == buttons.Yes
+
+    def admit_treatment_plan(self, labels):
+        backend = self._measurement_backend
+        if not isinstance(backend, QueueHardwareBackend):
+            return True
+        declined = False
+
+        def confirm(message):
+            nonlocal declined
+            if not declined:
+                declined = not self._confirm_af_commissioning(message)
+            return not declined
+
+        # The worker revalidates its eligible steps under the existing preflight.
+        backend.validate_treatment_plan(tuple(labels), confirm_commissioning=confirm)
+        return not declined
+
+    def _admit_diagnostic_af(self, coil):
+        cfg = self.config.af_demag
+        self._af_demag_backend.admit_ramp_guard(coil, getattr(cfg, f"{coil}_frequency_hz"),
+                                               self._confirm_af_commissioning)
+
+    def _admit_autocal_ramps(self, plan, *, interactive):
+        backend = self._af_demag_backend
+        if not isinstance(backend, AfDemagBackendAdapter):
+            raise ValueError("A connected ADwin AF adapter is required for live automated calibration.")
+        confirm = self._confirm_af_commissioning if interactive else None
+        for point in plan.points:
+            request = (backend.calibrated_ramp_request(point.ramp) if plan.request.procedure_id.verifies
+                       else point.ramp.request())
+            backend.validate_ramp_guard(request, confirm=confirm)
+
     def _rebuild_diagnostic_backends(self, *, nocomm: bool) -> None:
         """Build the diagnostic backends, failing closed in hardware mode.
 
@@ -3032,6 +3095,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 susceptibility_backend=self._susceptibility_backend,
             )
             self._bind_measurement_af_admission()
+            self._wire_af_history_warnings()
             self._autocal.refresh_station_state()
             monitor = getattr(self, "_instrument_monitor", None)
             if monitor is not None:
@@ -3259,7 +3323,8 @@ class MainWindow(QtWidgets.QMainWindow):
             manual_arm = None
             if not self.config.general.nocomm:
                 manual_arm = ManualArmTreatment(self._measurement_backend, Path(self.config.general.data_dir) / "manual_treatments")
-            dialog = IrmArmDialog(self, backend=manual_arm or self._irm_arm_backend, manual_arm=manual_arm)
+            dialog = IrmArmDialog(self, backend=manual_arm or self._irm_arm_backend, manual_arm=manual_arm,
+                                  admit_treatments=self.admit_treatment_plan)
             dialog.setWindowIcon(self.windowIcon())
             dialog.exec()
         except (DeviceOwnershipError, RuntimeError) as exc:
@@ -3363,8 +3428,10 @@ class MainWindow(QtWidgets.QMainWindow):
 
             if (manual or zero) and not simulated:
                 from .dialogs.transverse_legacy import LegacyTransverseScanDialog
-                return LegacyTransverseScanDialog(parent, station, acquire, manual=manual, zero=zero)
-            return TransverseScanDialog(parent, station, acquire, simulated=simulated)
+                return LegacyTransverseScanDialog(parent, station, acquire, manual=manual, zero=zero,
+                                                  admit_firing=self._admit_diagnostic_af)
+            return TransverseScanDialog(parent, station, acquire, simulated=simulated,
+                                        admit_firing=None if simulated else self._admit_diagnostic_af)
 
         self._run_owned_dialog("transverse_probe", HELPER, create, modal=False)
 
@@ -3418,6 +3485,9 @@ class MainWindow(QtWidgets.QMainWindow):
                        if recovery else "Confirm the coils are clear and ready for axial and transverse maximum-field ramps.")
             if QtWidgets.QMessageBox.question(self, label, message) != QtWidgets.QMessageBox.StandardButton.Yes:
                 return
+            if not recovery:
+                for coil in ("axial", "transverse"):
+                    self._admit_diagnostic_af(coil)
             resources = ("measurement", "changer", "af_demag", "vacuum", "irm")
             acquire = self._ownership.acquire_many if recovery else self.acquire_devices
             lease = acquire(resources, "clean_coils", allow_reentrant=False)
@@ -5208,6 +5278,9 @@ def _apply_desktop_theme(app: QtWidgets.QApplication) -> None:
 
 
 def main() -> int:
+    from rapidpy_common.af_history import start_history_writer
+
+    start_history_writer()
     from rapidpy_common.updates import add_update_button, update_config
 
     app = QtWidgets.QApplication(sys.argv)

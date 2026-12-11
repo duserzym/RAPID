@@ -142,12 +142,25 @@ class AfTunerWorkerSafetyTests(AfDiagnosticFixture, unittest.TestCase):
                                                                                  2, 2, 0, 1, .001, 12.5, 0, 2)
 
     def sweep(self):
+        from tests.af_fakes import configured_af
+        station = asdict(configured_af(axial_frequency_hz=800.,
+                                       axial_drive_calibration_by_hz={"810": [[1., .6, 100.], [2., 1.2, 200.]]}))
+        guard_station = patch.object(self.tuner, "load_guard_station", return_value=station)
+        guard_station.start()
+        self.addCleanup(guard_station.stop)
         return self.tuner.AutoTuneWorker(self.tuner.BackendConfig(), AdwinCoilLimits(), 800., 810., 10.,
                                           100, 10000., .5, .5, "axial")
 
-    def capture(self):
+    def capture(self, *, commissioning=None, calibrated=True):
+        from tests.af_fakes import configured_af
+        station = asdict(configured_af(axial_frequency_hz=800.))
+        if not calibrated:
+            station["axial_drive_calibration"] = []
+        guard_station = patch.object(self.tuner, "load_guard_station", return_value=station)
+        guard_station.start()
+        self.addCleanup(guard_station.stop)
         return self.tuner.DenseCaptureWorker(self.tuner.BackendConfig(), AdwinCoilLimits(), "axial", 800., .5,
-                                             100, 10000., 1., 1., 10, "test capture")
+                                             100, 10000., 1., 1., 10, "test capture", commissioning=commissioning)
 
     def observe(self, worker):
         self.failures, self.finished = [], []
@@ -157,7 +170,7 @@ class AfTunerWorkerSafetyTests(AfDiagnosticFixture, unittest.TestCase):
     def test_sweep_holds_lease_for_all_ramps_and_emits_after_cleanup(self):
         worker = self.sweep()
         self.observe(worker)
-        def ramp(request, *, should_cancel):
+        def ramp(request, *, should_cancel, guard):
             self.assertFalse(should_cancel())
             self.assertEqual(self.store.pending()["plan"]["action"], "auto_tune_sweep")
             with self.assertRaises(HardwareSafetyError):
@@ -175,7 +188,7 @@ class AfTunerWorkerSafetyTests(AfDiagnosticFixture, unittest.TestCase):
     def test_sweep_cancel_inside_ramp_checks_cleanup_and_emits_no_success(self):
         worker = self.sweep()
         self.observe(worker)
-        def ramp(_request, *, should_cancel):
+        def ramp(_request, *, should_cancel, guard):
             worker.abort()
             self.assertTrue(should_cancel())
             raise InterruptedError("operator stop")
@@ -198,6 +211,25 @@ class AfTunerWorkerSafetyTests(AfDiagnosticFixture, unittest.TestCase):
         self.assertEqual(self.finished, [None])
         self.controller.recover_safe_field.assert_called_once()
         self.assertEqual(self.store.read()["record"]["observations"][0]["capture"]["dac_v"], [0., .5])
+
+    def test_commissioning_capture_requires_session_acknowledgement_before_connection(self):
+        from rapidpy_common.af_readback_guard import AfCommissioningSession
+
+        notice, confirm = Mock(), Mock(return_value=True)
+        session = AfCommissioningSession(notice)
+        worker = self.capture(commissioning=session, calibrated=False)
+        self.observe(worker)
+        worker.run()
+        self.assertIn("Readback guard in commissioning mode", self.failures[0])
+        self.controller.run_dense_loopback.assert_not_called()
+        self.assertIsNone(self.store.pending())
+        worker.prepare(confirm)
+        worker.prepare(confirm)
+        confirm.assert_called_once()
+        notice.assert_called_once()
+        worker.run()
+        self.assertEqual(self.finished, [None])
+        self.assertEqual(self.controller.run_dense_loopback.call_args.kwargs["guard"].mode, "commissioning")
 
     def test_capture_cleanup_failure_emits_no_ready_or_success(self):
         worker = self.capture()
@@ -327,6 +359,22 @@ class AfTunerUiSafetyTests(AfDiagnosticFixture, unittest.TestCase):
             self.assertEqual(self.window._compact_tabs.count(), 2 if compact else 0)
             self.assertIs(self.window._controls_scroll, controls)
             self.assertIs(self.window._plot_card, plot)
+
+    def test_commissioning_warning_appears_beside_the_connection_chip(self):
+        from rapidpy_common.af_readback_guard import commissioning_warning
+
+        window = self.window
+        chip = window._commissioning_status
+        self.assertTrue(chip.isHidden())
+        message = commissioning_warning("axial")
+        window._commissioning.announce(message)
+        window._commissioning.acknowledge()
+        self.application.processEvents()
+        self.assertEqual(chip.text(), message)
+        self.assertEqual(chip.property("status"), "warning")
+        self.assertTrue(chip.isVisible())
+        header_row = chip.parentWidget().layout().itemAt(0).layout()
+        self.assertEqual(header_row.indexOf(chip), header_row.indexOf(window._header_conn_chip) + 1)
 
     def test_recovery_button_is_visible_within_compact_controls_viewport(self):
         self.window._fit_to_screen(self.screen(800, 800))

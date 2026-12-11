@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Builds every RapidPy Windows app, then installs the successful builds.
@@ -10,13 +10,16 @@
 [CmdletBinding()]
 param(
     [string]$Python,
-    [switch]$NoDesktop
+    [switch]$NoDesktop,
+    [string[]]$Skip = @()
 )
 
 # Windows PowerShell 5.1 can surface PyInstaller's stderr as error records.
 $ErrorActionPreference = 'Continue'
 $repo = Split-Path -Parent $PSScriptRoot
 $apps = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'windows_apps.psd1')
+# powershell -File passes 'a,b,c' as one string; accept commas either way.
+$Skip = @($Skip | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 if (-not $Python) {
     $venv = Join-Path $repo '.venv\Scripts\python.exe'
     $Python = if (Test-Path -LiteralPath $venv) { $venv } else { 'python.exe' }
@@ -32,6 +35,7 @@ try {
     $env:RAPIDPY_BUILD_PYTHON = $Python
     $env:RAPIDPY_SKIP_INSTALL = '1'
     foreach ($name in $apps.Keys | Sort-Object) {
+        if ($Skip -contains $name) { Write-Host "Skipping $name"; continue }
         Write-Host "Building $name"
         $batch = Join-Path $repo "RapidPy\$name\build_windows.bat"
         try {
@@ -49,6 +53,8 @@ try {
             }
             if ($LASTEXITCODE -ne 0) { throw "Build exited with code $LASTEXITCODE." }
             $built += $name
+            # Install each app as soon as it builds so it appears in Start and on the desktop right away.
+            & (Join-Path $PSScriptRoot 'install_windows_apps.ps1') -App $name -NoDesktop:$NoDesktop
         } catch {
             $failed += $name
             Write-Warning "$($name): $($_.Exception.Message)"
@@ -61,7 +67,4 @@ try {
     $env:RAPIDPY_STANDALONE_APP = $savedStandalone
 }
 
-if ($built.Count) {
-    & (Join-Path $PSScriptRoot 'install_windows_apps.ps1') -App $built -NoDesktop:$NoDesktop
-}
 if ($failed.Count) { throw "Windows build failed for: $($failed -join ', ')" }

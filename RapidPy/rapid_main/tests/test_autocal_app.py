@@ -22,6 +22,8 @@ from rapid_main.release_smoke import _check_instrument_monitor
 from rapid_main.update_gate import busy_reason
 from rapidpy_common.hardware import HardwareError
 
+from test_autocal_af import configured, curve_request
+
 
 class AutocalAppTests(unittest.TestCase):
     @classmethod
@@ -71,6 +73,26 @@ class AutocalAppTests(unittest.TestCase):
         panel = window._calibration_panel._autocal_panel
         self.assertTrue(passed, panel.prepare_notice_label.text())
         self.assertEqual(AppConfig.load(), self.config)
+
+    def test_live_mount_challenge_requires_commissioning_acknowledgement_before_firing(self):
+        window = self.window()
+        config = configured()
+        config.general.nocomm = False
+        window.config = config
+        window._publish_autocal_snapshot()
+        board = Mock()
+        board.test_version.return_value = 91
+        window._af_demag_backend = AfDemagBackendAdapter(config.af_demag, controller=board)
+        window._wire_af_history_warnings()
+        plan = window._autocal.preview(curve_request())
+        with patch.object(window, "_confirm_af_commissioning", return_value=False) as confirm:
+            with self.assertRaisesRegex(ValueError, "commissioning mode"):
+                window._autocal.mount_challenge(plan)
+            confirm.assert_called_once()
+        with patch.object(window, "_confirm_af_commissioning", return_value=True) as confirm:
+            self.assertTrue(window._autocal.mount_challenge(plan))
+            confirm.assert_called_once()
+        board.run_ramp.assert_not_called()
 
     def test_matching_recovery_uses_owned_token_and_refuses_competitors(self):
         window = self.window()

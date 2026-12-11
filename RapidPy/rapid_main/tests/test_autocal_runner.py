@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from rapid_main.autocal import (
     Activity, AttemptStatus, CalibrationPreconditionError, CalibrationService, MeterChoice,
@@ -16,6 +16,8 @@ from rapid_main.autocal.evidence import Journal, parse_json, sync_write
 from rapid_main.autocal.meter import DetectedUsbMeter, HirstPeakMeter, MeterQualification
 from rapid_main.autocal.simulation import SimulatedPeakMeter, SimulatedSafety, SimulatedStation, VirtualClock
 from rapid_main.autocal.station import ThermalGuard
+from rapidpy_common import af_history
+from rapidpy_common.adwin_af import AdwinBoardConfig
 from rapidpy_common.gaussmeter import GaussmeterReading, GaussmeterTimeoutError
 
 from test_autocal_af import configured, curve_request
@@ -106,6 +108,38 @@ class ServiceFixture(unittest.TestCase):
 
 
 class RunnerTests(ServiceFixture):
+    def test_history_pairs_each_firing_with_the_existing_meter_peak(self):
+        controller = Mock(board=AdwinBoardConfig())
+        original_ramp = self.station.ramp
+
+        def observed_ramp(point, *, cancelled):
+            def fire(_request):
+                af_history.mark_firing_start(controller)
+                return original_ramp(point, cancelled=cancelled)
+
+            return af_history.run_observed(controller, fire, point.ramp.request(), source="rapid_main",
+                                           operation="field_calibration")
+
+        def instrumented_meter():
+            meter = self.live_meter()
+            meter.read_fresh = Mock(wraps=meter.read_fresh)
+            return meter
+
+        self.station.ramp = observed_ramp
+        self.make_meter = instrumented_meter
+        with patch.object(af_history, "_WRITER") as writer:
+            report = self.run_sweep()
+        self.assertEqual(report.state, RunState.COMPLETE)
+        # The sweep reads one setup sample, then baseline and peak per repeat.
+        self.assertEqual(self.meters[0].read_fresh.call_count, 1 + 2 * len(report.attempts))
+        self.assertEqual(writer.submit.call_count, len(report.attempts))
+        for call, attempt in zip(writer.submit.call_args_list, report.attempts):
+            metadata = call.args[0].metadata
+            self.assertEqual(metadata["run_id"], report.run_id)
+            self.assertEqual(metadata["point_index"], attempt.point_index)
+            self.assertEqual(metadata["repeat_index"], attempt.repeat_index)
+            self.assertEqual(metadata["gaussmeter_peak_mT"], attempt.peak.signed_mT)
+
     def test_hirst_resets_and_settles_before_each_peak_hold_baseline(self):
         clock = self.clock
         read_delays = []

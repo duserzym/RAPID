@@ -155,7 +155,7 @@ class TwinFeedTests(unittest.TestCase):
         cancelled = lambda: False
         adapter.run_field_calibration_point("axial", .25, cancelled=cancelled)
         board.run_ramp.assert_called_with(board.run_ramp.call_args.args[0], should_cancel=cancelled,
-                                          capture_monitor_peak=True)
+                                          capture_monitor_peak=True, guard=adapter.admit_ramp_guard("axial", 100))
         trial = [row for row in self.store.snapshot().fields if row.ramp and row.ramp.mode == 3][-1]
         self.assertIsNone(trial.target_mT)
         self.assertIsNone(trial.ramp.monitor_target_v)

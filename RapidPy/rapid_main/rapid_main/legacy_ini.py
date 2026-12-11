@@ -396,6 +396,8 @@ def import_vb6_ini(config: AppConfig, path: str | Path) -> LegacyIniImportReport
     else:
         af.calibration_source = str(ini_path.resolve())
         for coil, section, prefix in (("axial", "AFAxial", "AFAxial"), ("transverse", "AFTrans", "AFTrans")):
+            setattr(af, f"{coil}_drive_calibration", [])
+            setattr(af, f"{coil}_drive_calibration_by_hz", {})
             raw_count = _value(parser, section, prefix + "Count")
             if raw_count is not None:
                 try:

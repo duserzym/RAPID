@@ -56,11 +56,12 @@ class CalibrationService:
     """
 
     def __init__(self, snapshot, *, station_factory=None, meter_factory=None,
-                 lease=None, blocker=None, pending=None, clock=None, simulation_clock=None,
+                 lease=None, blocker=None, admit_ramps=None, pending=None, clock=None, simulation_clock=None,
                  config_path=None, registry=None, simulation_profile="clean", limits=QualityLimits()):
         self._snapshot = snapshot
         self._station_factory, self._meter_factory = station_factory, meter_factory
         self._lease, self._blocker = lease, blocker or (lambda operation, token: "")
+        self._admit_ramps = admit_ramps
         self._pending = pending or HardwareSafetyStore(default_safety_path()).pending
         self._clock = clock or PacedClock()
         self._simulation_clock = simulation_clock or clock or PacedClock(pace=.03)
@@ -268,6 +269,14 @@ class CalibrationService:
             if self._operation != Operation.NONE:
                 self._refuse(PreconditionCode.STATION_BUSY, "An automated calibration operation is already active.")
             self._check_authority(Operation.RUN, snapshot, None)
+        if snapshot.mode == Mode.LIVE and self._admit_ramps is not None:
+            self._admit_ramps(plan, interactive=True)
+        with self._lock:
+            snapshot = self._current()
+            self._check_plan(plan, snapshot)
+            if self._operation != Operation.NONE:
+                self._refuse(PreconditionCode.STATION_BUSY, "An automated calibration operation is already active.")
+            self._check_authority(Operation.RUN, snapshot, None)
             if resume_id is not None and resume_id not in self.resumable(plan):
                 self._refuse(PreconditionCode.RESUME_INELIGIBLE, "The selected run cannot be resumed.")
             issue = self._clock.monotonic()
@@ -340,6 +349,8 @@ class CalibrationService:
                 snapshot = self._current()
                 self._check_authority(Operation.RUN, snapshot, token)
                 self._check_plan(plan, snapshot)
+                if snapshot.mode == Mode.LIVE and self._admit_ramps is not None:
+                    self._admit_ramps(plan, interactive=False)
                 confirmation = self._consume(plan, confirmation, resume_id, clock)
                 station = self._station(snapshot, clock)
                 self._check_thermal(snapshot, station)

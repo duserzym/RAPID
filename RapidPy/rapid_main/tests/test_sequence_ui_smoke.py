@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 from PySide6 import QtCore, QtWidgets
@@ -11,6 +13,7 @@ from rapid_main.app import (
     _MIN_SIDEBAR_WIDTH,
     _clamp_main_window_size,
 )
+from rapid_main.offline_profile import offline_profile
 from rapid_main.thermal import compile_thermal_routine
 
 
@@ -30,6 +33,10 @@ class _TestAppMixin:
 
 
 class SequenceLayoutSmokeTest(_TestAppMixin, unittest.TestCase):
+    def setUp(self) -> None:
+        directory = self.enterContext(TemporaryDirectory())
+        self.enterContext(offline_profile(Path(directory)))
+
     def test_main_window_installs_recorded_thermal_plan_as_manual_external_sequence(self) -> None:
         mw = MainWindow()
         plan = compile_thermal_routine([100.0, 200.0], name="External oven sequence")
@@ -74,10 +81,17 @@ class SequenceLayoutSmokeTest(_TestAppMixin, unittest.TestCase):
         for width, height in ((1280, 720), (1920, 1080)):
             with self.subTest(size=f"{width}x{height}"):
                 mw = MainWindow()
+                self.addCleanup(mw.deleteLater)
+                # The offscreen Qt screen can be smaller than both test sizes.
+                screen = QtCore.QRect(0, 0, width, height)
+                mw._current_screen = lambda screen=screen: screen
+                mw._fit_window_to_current_screen()
+                mw._stack.set_layout({1: {"leaf": "sequence"}})
                 mw.resize(width, height)
                 mw._nav_select(2)  # Sequence panel
                 mw.show()
                 QtWidgets.QApplication.processEvents()
+                self.assertEqual((mw.width(), mw.height()), _clamp_main_window_size(screen, (width, height)))
 
                 sequence = mw._sequence
                 spins = sequence.findChildren(QtWidgets.QDoubleSpinBox)
@@ -102,8 +116,6 @@ class SequenceLayoutSmokeTest(_TestAppMixin, unittest.TestCase):
                         area.horizontalScrollBar().isVisible(),
                         f"Horizontal scrollbar should stay hidden for {type(area).__name__}",
                     )
-
-                mw.deleteLater()
 
     def test_stacked_panel_hints_are_clamped_for_startup_safety(self) -> None:
         mw = MainWindow()
