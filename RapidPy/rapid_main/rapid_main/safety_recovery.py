@@ -29,6 +29,9 @@ def pending_recovery_message(*, state=None, store=None):
         if owner.candidates:
             names = " or ".join(APPS[candidate][0] for candidate in owner.candidates)
             return f"The unfinished operation could belong to {names}. Check which app started it."
+        if state.get("family") == "af_diagnostic":
+            return ("An unfinished ADwin helper diagnostic must be recovered in the helper app "
+                    "that started it, using its original board settings.")
         return "Check which app started the unfinished operation before trying recovery."
     if owner.app_id == "rapid_main":
         control = _CONTROLS.get(owner.panel, owner.panel)
