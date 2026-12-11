@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import os
 import tempfile
 from dataclasses import dataclass, field, asdict
@@ -235,6 +236,27 @@ class AfDemagConfig:
     bin_folder: str = ""
     boot_file: str = ""
     process_file: str = ""
+    axial_hardware_field_cap_mT: float | None = None
+    transverse_hardware_field_cap_mT: float | None = None
+    axial_calibration_record_id: str | None = None
+    transverse_calibration_record_id: str | None = None
+    calibration_cool_min_s: float = 5.0
+    calibration_cool_max_s: float = 30.0
+
+    def hardware_field_cap(self, coil: str) -> float:
+        explicit = getattr(self, f"{coil}_hardware_field_cap_mT")
+        cap = getattr(self, f"{coil}_max_mT") if explicit is None else explicit
+        if (type(cap) not in (float, int) or not math.isfinite(cap) or cap < 0
+                or (explicit is not None and cap == 0)):
+            raise ValueError(f"Invalid {coil} AF hardware field cap.")
+        return float(cap)
+
+    def calibration_cooling(self) -> tuple[float, float]:
+        low, high = self.calibration_cool_min_s, self.calibration_cool_max_s
+        if (any(type(v) not in (int, float) or not math.isfinite(v) for v in (low, high))
+                or not 5 <= low <= high <= 300):
+            raise ValueError("AF cooling pauses must satisfy 5 <= minimum <= maximum <= 300 seconds.")
+        return float(low), float(high)
 
 
 @dataclass
@@ -542,6 +564,8 @@ def read_config_backup(path: Path | str) -> AppConfig:
     if missing:
         raise ValueError("Settings backup is missing sections: " + ", ".join(missing))
     try:
-        return AppConfig._from_dict(config_payload)
+        config = AppConfig._from_dict(config_payload)
+        config.af_demag.calibration_cooling()
+        return config
     except (AttributeError, TypeError, ValueError) as exc:
         raise ValueError(f"Settings backup contains invalid values: {exc}") from exc
