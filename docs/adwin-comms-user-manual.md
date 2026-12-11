@@ -176,7 +176,7 @@ Set-Location E:\Github\RAPID\RapidPy\adwin_comms
 python main.py
 ```
 
-On startup, the app attempts an automatic background connection to the ADwin board. It does not block the UI while doing this.
+On startup, wait for **Board ready · Outputs verified off**. The tester checks the configured board and recovers its outputs in the background.
 
 Settings are persisted to:
 
@@ -205,22 +205,18 @@ At launch, the app:
 
 - locates `adwin64.dll` automatically,
 - searches for likely BTL file locations,
-- attempts a background connection,
+- checks the configured board and verifies its outputs in the background,
 - updates the status label without freezing the UI.
 
 The app does not rely only on raw return values from ADwin calls. It also checks the ADwin error channel so failures such as “device number is not known” are surfaced correctly.
 
 ### 6.2 Boot logic
 
-When you click Connect / Boot:
+At startup, the tester probes the configured device number before changing any outputs. A successful version check and valid relay readback identify a running board, including a version result of zero. If the version check reports ADwin error 2 or explicitly says the board is unbooted, the tester makes one boot attempt with the configured BTL, usually `C:\ADwin\ADwin9.btl` or the path found in the ADwin registry. The tester then stops running processes, zeros both DAC outputs, and checks that all relays are off. A recovered tester operation is timestamped below **Connect / Boot** and in the log.
 
-- the app first tries to talk to the configured device number,
-- if needed, it boots the board with the selected `.btl` file,
-- it accepts two successful outcomes:
-  - a normal version response, or
-  - `Connected (I/O ready)` when digital I/O is proven to work even if `Test_Version()` remains `0` on this machine.
+**Recover Outputs Off** runs the same checks and can boot an unbooted board to recover an interrupted tester operation. **Connect / Boot** normally probes the board. Select **Force reboot** to reload the configured BTL on demand.
 
-That second case matches the observed working behavior of the RAPID ADwin hardware and the legacy VB6 logic more closely than a strict version-only gate.
+On close, the tester stops active diagnostics and verifies outputs off even if no manual outputs are held. If verification fails or the check takes too long, the window stays open and offers **Retry** or **Close anyway (outputs NOT verified)**. **Close anyway** logs the warning and exits after a brief wait for any active board call. The next launch runs startup recovery.
 
 ### 6.3 Device-number diagnostics
 
@@ -291,23 +287,23 @@ Controls on this card:
 - Board #: ADwin device number. Usually `1`.
 - BTL file: full path to the firmware boot file.
 - Browse: choose the BTL file manually.
-- Connect / Boot: connect to a live board or boot firmware if needed.
+- Connect / Boot checks whether the configured board responds.
 - Force reboot: force a reflash even if the board already appears live.
 - Run Self-Test: start the automated hardware checks.
 
 Status label meanings:
 
-- `● Not connected`: no successful connection yet.
-- `● Connecting…`: background connection in progress.
-- `● Connected (vN)`: version response available.
-- `● Connected (I/O ready)`: digital I/O verified even though version stayed 0.
+- **Board ready** means the board is responding.
+- **Outputs verified off** means the tester completed its output checks.
+- **Recovered unfinished operation at HH:MM** records when the tester cleared its saved operation.
+- **Action needed** gives the next step when the board or outputs could not be verified.
 
 Recommended normal workflow:
 
 1. Leave Board # at `1` unless diagnostics prove otherwise.
 2. Leave the BTL file on the known ADwin path unless the installation is non-standard.
-3. Click Connect / Boot.
-4. Use Force reboot only for recovery or after firmware-related changes.
+3. Wait for **Board ready · Outputs verified off**.
+4. Use **Force reboot** when you need to reload firmware on a responding board.
 
 ## 8.2 Relay Test (Digital Outputs)
 
@@ -319,7 +315,9 @@ Behavior:
 - active buttons display ON state styling,
 - the Digout label shows the current six-bit word,
 - Read State queries the board and syncs the UI,
-- All OFF clears the entire digital word to zero.
+- **Recover Outputs Off** zeros both DACs and clears all relays.
+
+Each relay toggle updates its own bit. Manual relay and DAC commands preserve the other manually held outputs. Setting the last held output to zero verifies and releases all outputs. Self-Test and Sine Loopback verify that held outputs are off before starting.
 
 Use this card to verify relay mapping and physical relay-box LEDs.
 
@@ -466,8 +464,8 @@ The pin numbers are from ADwin's Pin Assignments document, pages 3–4, and the 
 3. Verify `ADwin9.btl` exists.
 4. Confirm the device number in Adconfig.
 5. Start the ADwin Communication Tester.
-6. Confirm the status reaches `Connected (vN)` or `Connected (I/O ready)`.
-7. If it does not, run Device # Diagnostics before changing anything else.
+6. Confirm the status reaches **Board ready · Outputs verified off**.
+7. Follow the **Action needed** message if the check fails.
 
 ## 9.2 Relay verification
 
@@ -475,7 +473,7 @@ The pin numbers are from ADwin's Pin Assignments document, pages 3–4, and the 
 2. Toggle one relay at a time.
 3. Watch the relay box LEDs.
 4. Use Read State to verify the returned digital word.
-5. End with All OFF.
+5. End with **Recover Outputs Off**.
 
 ## 9.3 Direct analog loopback spot check
 
@@ -574,7 +572,7 @@ On this RAPID system, it is possible for:
 - digital I/O to work,
 - and `Test_Version()` still to report `0`.
 
-The app therefore accepts `Connected (I/O ready)` as a valid working state.
+A zero version can still accompany **Board ready · Outputs verified off** after a successful boot and output check.
 
 ---
 
@@ -592,7 +590,7 @@ Fix:
 
 - reinstall the ADwin software package,
 - verify `C:\Windows\adwin64.dll` exists,
-- restart the app.
+- click **Retry**.
 
 ## 12.2 The board is present in hardware but the app cannot find it
 
@@ -605,16 +603,11 @@ Check, in order:
 
 If Windows 11 changed the device number during upgrade or reinstall, correct it in Adconfig and test again.
 
-## 12.3 Connect / Boot reports `Connected (I/O ready)` instead of a version
+For error **11** or **3000**, check USB cable and power, confirm **Board #** matches ADconfig, then click **Retry**.
 
-That is acceptable on this system if digital I/O is functioning.
+## 12.3 ADwin error 2 during the version check
 
-It means:
-
-- the board booted,
-- the DLL can talk to it,
-- digital I/O checks succeeded,
-- but `Test_Version()` did not return a stable nonzero code on this machine.
+After a power cycle, the version check can time out until firmware is loaded. The tester tries the configured BTL once at startup and verifies outputs afterward. If it still shows **Action needed**, check USB cable, power, and the BTL path, then click **Recover now**.
 
 ## 12.4 Dense capture says Process file missing
 
@@ -658,6 +651,10 @@ Use the upgrade recipe guidance:
 - re-open Adconfig,
 - verify the device number and boot configuration,
 - retry from the RapidPy app only after the board is visible again in the ADwin tools.
+
+## 12.8 An unfinished hardware treatment requires verified recovery
+
+Use **Recover Outputs Off** with the original board number and BTL for an unfinished tester operation. The tester clears the operation only after verifying outputs off. If the banner directs you to RAPID main, recover the operation there before retrying in the tester.
 
 ---
 
