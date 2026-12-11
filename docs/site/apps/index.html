@@ -642,15 +642,18 @@
         ],
         description: [
           "Tracks the VB6 AF tuner workflow while modernising communications, visualization, and operator guidance.",
-          "Currently focused on hardware parity, coil routing clarity, and safer tuning feedback."
+          "Currently focused on hardware parity, coil routing clarity, and safer tuning feedback.",
+          "The firing history backend has been tested with simulated captures. It saves shared firing summaries and the monitor ADC waveforms that already reach the host. The tuner History view is planned."
         ],
         launch: "conda activate paleomag\npython RapidPy/af_tuner/main.py",
         notes: [
           "Uses the shared ADwin backend and shared RapidPy theming.",
-          "A dedicated long-form manual is still in progress."
+          "From the RAPID checkout, run python RapidPy/rapidpy_common/af_history.py list to browse records, or use the export subcommand for CSV. The reader uses standard Python and opens no hardware.",
+          "Live recordings use the existing ADwin station setup. Set RAPID_AF_HISTORY_DIR to the same local directory for each app if the station data directory needs an override."
         ],
         links: [
           ["App source folder", "RapidPy/af_tuner", "https://github.com/duserzym/RAPID/tree/main/RapidPy/af_tuner"],
+          ["Firing history design and reader", "docs/design/af-firing-history.md", "https://github.com/duserzym/RAPID/blob/main/docs/design/af-firing-history.md"],
           ["README", "RapidPy/af_tuner/README.md", "https://github.com/duserzym/RAPID/blob/main/RapidPy/af_tuner/README.md"]
         ]
       },

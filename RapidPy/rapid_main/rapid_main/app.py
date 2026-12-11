@@ -39,6 +39,7 @@ from .hardware_contracts import (
     config_fingerprint,
 )
 from .diagnostic_services import (
+    AfDemagBackendAdapter,
     build_af_demag_backend,
     build_backend_or_unavailable,
     build_dcmotor_backend,
@@ -480,6 +481,7 @@ class _AdaptivePanelStack(QtWidgets.QStackedWidget):
 
 
 class MainWindow(QtWidgets.QMainWindow):
+    af_history_warning = QtCore.Signal(str)
 
     def __init__(self) -> None:
         super().__init__()
@@ -584,6 +586,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._glass_elevation_timer.timeout.connect(lambda: install_glass_elevation(self))
         self._glass_elevation_timer.start(0)
         self._build_statusbar()
+        self.af_history_warning.connect(self.set_status)
         self._build_menu()
         self._restore_layout_state()
 
@@ -2742,6 +2745,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.config,
             susceptibility_backend=self._susceptibility_backend,
         )
+        for af_backend in (self._af_demag_backend, getattr(self._measurement_backend, "_af_demag", None)):
+            if isinstance(af_backend, AfDemagBackendAdapter):
+                af_backend.history_warning = self.af_history_warning.emit
         monitor = getattr(self, "_instrument_monitor", None)
         if monitor is not None:
             if monitor.recording is not None:

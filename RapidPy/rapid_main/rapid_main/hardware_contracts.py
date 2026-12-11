@@ -20,6 +20,7 @@ from rapid_main import software_version
 from rapid_main.communication_log import CommunicationLogger
 from rapid_main.config import AppConfig
 from rapid_main.queue_compiler import validate_average_count
+from rapidpy_common.af_history import firing_context
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from rapid_main.holder_measurement import HolderMeasurementOutcome
@@ -1542,7 +1543,8 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
                     raise InterruptedError("AF treatment cancelled before cooling.")
                 cooling = getattr(self._af_demag, "cooling", None)
                 scope = cooling() if callable(cooling) and any(item.ramp.field_mT > 0 for item in plan.passes) else nullcontext()
-                with scope:
+                with scope, firing_context(operator=getattr(self, "_operator", None), specimen=self._sample_name,
+                                           run_id=self._run_id, operation_token=token):
                     record = service.execute(plan, sample_id=self._sample_name or "sample", run_id=self._run_id)
             except AfTreatmentError as exc:
                 self._af_treatment_records.append(exc.record)
@@ -1585,7 +1587,9 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
                                       MotorTurningController(self._client, self._axes["turning"]), **options)
         with self._safety_operation("rrm", plan) as token:
             try:
-                record = service.execute(plan, sample_id=self._sample_name or "sample", run_id=self._run_id)
+                with firing_context(operator=getattr(self, "_operator", None), specimen=self._sample_name,
+                                    run_id=self._run_id, step=label, bias_mT=plan.bias_mT, operation_token=token):
+                    record = service.execute(plan, sample_id=self._sample_name or "sample", run_id=self._run_id)
             except AfTreatmentError as exc:
                 self._af_treatment_records.append(exc.record)
                 self._finish_safety_operation(token, exc.record)

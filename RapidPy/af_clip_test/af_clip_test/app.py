@@ -27,6 +27,7 @@ from rapidpy_common.adwin_af import (  # noqa: E402
     AdwinDenseCaptureResult,
     AdwinError,
 )
+from rapidpy_common.af_history import firing_context, run_observed  # noqa: E402
 from rapidpy_common.ui import (  # noqa: E402
     apply_card_shadow,
     apply_liquid_glass_theme,
@@ -215,6 +216,7 @@ class AutoClipWorker(QtCore.QObject):
         coil: str,
         config: ClipTestConfig,
         parent: QtCore.QObject | None = None,
+        *, history_warning=None, firmware_version=None,
     ) -> None:
         super().__init__(parent)
         self._backend = _copy_config(backend)
@@ -222,6 +224,8 @@ class AutoClipWorker(QtCore.QObject):
         self._coil = coil
         self._config = _copy_config(config)
         self._stop = False
+        self._history_warning = history_warning
+        self._firmware_version = firmware_version
 
     def stop(self) -> None:
         self._stop = True
@@ -278,7 +282,10 @@ class AutoClipWorker(QtCore.QObject):
                                 active_coil=self._coil,
                                 diagnostic_ceiling_v=self._config.max_amp_v,
                             )
-                        capture = controller.run_dense_loopback(request, should_stop=lambda: self._stop)
+                        with firing_context(sweep_direction=pass_name, pass_index=index):
+                            capture = run_observed(controller, controller.run_dense_loopback, request, source="af_clip_test",
+                                                   operation="clipping_scan", should_stop=lambda: self._stop,
+                                                   warning=self._history_warning, firmware_version=self._firmware_version)
                         observations.append({"pass": pass_name, "request": asdict(request), "capture": asdict(capture)})
                         monitor_amp_v, residual_rms_v = _fit_sine_metrics(
                             capture.adc_v,
@@ -320,6 +327,8 @@ class AutoClipWorker(QtCore.QObject):
 
 
 class MainWindow(QtWidgets.QMainWindow):
+    history_warning = QtCore.Signal(str)
+
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("RapidPy AF Clip Test")
@@ -348,6 +357,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._last_result: ClipScanResult | None = None
 
         self._build_ui()
+        self.history_warning.connect(self._append)
         self._load_into_widgets()
         self._set_coil_locked(False, announce=False)
         self._set_backend_status("Not connected", "#6c5a53")
@@ -1283,6 +1293,8 @@ class MainWindow(QtWidgets.QMainWindow):
             limits=self._runtime_limits(),
             coil=self._active_coil_name(),
             config=self._clip_test_config,
+            history_warning=self.history_warning.emit,
+            firmware_version=self._last_version,
         )
         thread = QtCore.QThread(self)
         worker.moveToThread(thread)

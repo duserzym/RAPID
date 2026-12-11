@@ -29,6 +29,7 @@ from rapidpy_common.adwin_af import (  # noqa: E402
 from rapidpy_common.ui import apply_card_shadow, apply_liquid_glass_theme, apply_window_bounds_guard, set_app_icon  # noqa: E402
 from rapidpy_common.resources import asset_directory  # noqa: E402
 from rapidpy_common.af_diagnostic_safety import af_diagnostic_operation, recover_af_diagnostic  # noqa: E402
+from rapidpy_common.af_history import firing_context, run_observed  # noqa: E402
 
 
 @dataclass(slots=True)
@@ -161,6 +162,7 @@ class AutoTuneWorker(QtCore.QObject):
         monitor_peak_v: float,
         coil: str,
         parent: QtCore.QObject | None = None,
+        *, history_warning=None, firmware_version=None,
     ) -> None:
         super().__init__(parent)
         self._backend = _copy_config(backend)
@@ -174,6 +176,8 @@ class AutoTuneWorker(QtCore.QObject):
         self._monitor_peak_v = monitor_peak_v
         self._coil = coil
         self._abort = False
+        self._history_warning = history_warning
+        self._firmware_version = firmware_version
 
     @QtCore.Slot()
     def run(self) -> None:
@@ -221,7 +225,10 @@ class AutoTuneWorker(QtCore.QObject):
                             io_rate_hz=self._io_rate_hz,
                             noise_level=5,
                         )
-                    result = controller.run_ramp(request, should_cancel=lambda: self._abort)
+                    with firing_context(pass_index=len(points) + 1):
+                        result = run_observed(controller, controller.run_ramp, request, source="af_tuner",
+                                              operation="auto_tune", should_cancel=lambda: self._abort,
+                                              warning=self._history_warning, firmware_version=self._firmware_version)
                     observations.append({"request": asdict(request), "result": asdict(result)})
                     points.append(
                         SweepPoint(
@@ -274,6 +281,7 @@ class DenseCaptureWorker(QtCore.QObject):
         ramp_down_periods: int,
         label: str,
         parent: QtCore.QObject | None = None,
+        *, history_warning=None, firmware_version=None,
     ) -> None:
         super().__init__(parent)
         self._backend = _copy_config(backend)
@@ -288,6 +296,8 @@ class DenseCaptureWorker(QtCore.QObject):
         self._ramp_down_periods = ramp_down_periods
         self._label = label
         self._stop = False
+        self._history_warning = history_warning
+        self._firmware_version = firmware_version
 
     @QtCore.Slot()
     def run(self) -> None:
@@ -324,7 +334,10 @@ class DenseCaptureWorker(QtCore.QObject):
                     active_coil=self._coil,
                 )
             with af_diagnostic_operation(controller, {"action": "dense_capture", "coil": self._coil, "request": asdict(request)}) as observations:
-                capture = controller.run_dense_loopback(request, should_stop=lambda: self._stop)
+                with firing_context(step=self._label):
+                    capture = run_observed(controller, controller.run_dense_loopback, request, source="af_tuner",
+                                           operation="dense_capture", should_stop=lambda: self._stop,
+                                           warning=self._history_warning, firmware_version=self._firmware_version)
                 observations.append({"capture": asdict(capture)})
             self.capture_ready.emit(
                 CaptureEnvelope(
@@ -343,6 +356,8 @@ class DenseCaptureWorker(QtCore.QObject):
 
 
 class MainWindow(QtWidgets.QMainWindow):
+    history_warning = QtCore.Signal(str)
+
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("RapidPy AF Tuner")
@@ -373,6 +388,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._last_export_kind = "waveform"
 
         self._build_ui()
+        self.history_warning.connect(self._append)
         self._load_into_widgets()
         self._set_coil_locked(False, announce=False)
         self._set_backend_status("Not connected", "#6c5a53")
@@ -1508,6 +1524,8 @@ class MainWindow(QtWidgets.QMainWindow):
             ramp_peak_v=self.new_ramp.value(),
             monitor_peak_v=self.new_monitor.value(),
             coil=self._active_coil_name(),
+            history_warning=self.history_warning.emit,
+            firmware_version=self._last_version,
         )
         thread = QtCore.QThread(self)
         worker.moveToThread(thread)
@@ -1569,6 +1587,8 @@ class MainWindow(QtWidgets.QMainWindow):
             ramp_down_slope_vps=self.clip_ramp_down.value(),
             ramp_down_periods=self.clip_down_periods.value(),
             label=label,
+            history_warning=self.history_warning.emit,
+            firmware_version=self._last_version,
         )
         thread = QtCore.QThread(self)
         worker.moveToThread(thread)
