@@ -264,3 +264,27 @@ FRONTEND accepts a stable injected reader and clock without starting any device 
 - **T-O1 · Mechanical survey.** Can the lab supply measured shield/dewar/quartz/rod dimensions, pickup response width/radius, and axial/transverse AF, susceptibility and IRM/ARM coil centers and dimensions for the station cutaway? Which drawing or survey should be recorded as its source?
 - **T-O2 · Changer and kinematics.** Which changer and slot/chain pitch are installed, what are the accepted X/Y scales and origin or chain index reference, and are native per-axis velocity/acceleration conversions available for the installed controller firmware? Observed positions still render with the reported uncertainty while these are missing.
 - **T-O3 · IRM pulse display.** What pulse duration and shape does the new box deliver at the installed coil, if known from a scope trace or validated hardware reference? Until then the trace is explicitly illustrative and carries no physical pulse duration.
+
+## Second review addendum (2026-12-10, binding; overrides any conflicting text above)
+
+1. **Build step 6 is split.** 6a (FRONTEND): delete `InstrumentSchematic` and the panel's own
+   refresh timer from `panels/instrument_monitor.py` and mount the twin card. 6b (BACKEND, after
+   6a): retire the old schematic test from `tests/test_instrument_monitor.py`. When FRONTEND changes
+   a panel accessor in step 4 or 6a, FRONTEND also updates the affected assertions in
+   `tests/test_twin_view.py` only; the baseline, source-cup and readout tests in
+   `tests/test_instrument_monitor.py` stay BACKEND-owned, so FRONTEND must keep the accessors those
+   tests call (`stop_recording`, `idle_watch`, `baseline_status`, `baseline_action`,
+   `set_baseline_recording`, `companion_motion`) with unchanged signatures and return shapes.
+2. **Unknown keys in `instrument.twin`.** Decoders on every platform IGNORE unknown keys at any
+   depth. A frame is rejected only when `schema` is not 1, a required key is missing, or a known key
+   has the wrong JSON type (a quoted number is the wrong type). The contract tests assert that a
+   state frame with an extra unknown key still decodes.
+3. **Tray layout on the wire.** Geometry carries `tray_layout`: `"DEFAULT_10X10"`, `"CHAIN"` or
+   `"UNKNOWN"`. Mobile draws the 10x10 grid with hole 46 only for `"DEFAULT_10X10"`, the chain
+   window for `"CHAIN"`, and a plain slot number for `"UNKNOWN"`.
+4. **One specimen position.** `TwinView` carries `specimen_z_cm: float | None`, computed once in
+   `render_state`. The desktop painter and the companion encoder both read that field; neither
+   recomputes it.
+5. **Shared `rapidpy_common/adwin_af.py`.** The calibration build edits this file first (see the
+   calibration addendum). The twin's step 3 may only ADD an optional observer argument there, after
+   calibration step 2 is committed.

@@ -224,3 +224,18 @@ Future procedure stubs (design only) are ARM bias field vs. output with a qualif
 - The declining legacy max can trip a later sweep if that sweep exceeds the new value. A lower proposal does not automatically fail the next sweep. The separate hardware cap removes the coupling.
 - The VB6 range-change caller waits 1/1/3 s around reset and the form null wrapper. The wrapper itself waits an extra 1 s before and 3 s after the module null. The new profile specifies 1/1/3 s minimums around the direct driver null.
 - The ADwin 90 s default bounds its polling loop. Driver setup and field-off proof have separate latency, so 90 s is not a deadline for verified field-off.
+
+## Second review addendum (2026-12-10, binding; overrides any conflicting text above)
+
+1. **Monitor capture in verification.** `rapidpy_common/adwin_af.py` rejects
+   `capture_monitor_peak=True` unless `ramp_mode == 3`. Calibration step 2 (BACKEND) owns a change
+   to that file: allow monitor-peak capture for `ramp_mode` 2 and 3 only (VB6 `ADwin/sineout.bas`
+   captures when the mode is above 1), every other mode still raises before `boot_board`, with a
+   test for each mode. `adwin_af.py` is added to the BACKEND ownership table for this step.
+2. **Test placement.** The part of A5 that asserts "applying a proposal pins the hardware cap" is
+   tested in step 3 (where apply lands), not step 1. The part of A1 that asserts the queue, install,
+   shutdown and Companion gates is tested in step 5, not step 3.
+3. **Owner of the app-facing members.** `open_automated_calibration()`, `autocal_active()`,
+   `stop_autocal()` and `autocal_companion_status()` are methods of `CalibrationCenterPanel` in
+   `panels/calibration.py` (FRONTEND). `panels/automated_calibration.py` holds the new surface
+   widget that `CalibrationCenterPanel` embeds and delegates to.
