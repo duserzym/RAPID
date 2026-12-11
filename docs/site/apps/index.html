@@ -736,12 +736,17 @@
         notes: [
           "For integrated diagnostics, install RapidPy and launch rapid-main. In Hardware mode with the station INI and MCC Universal Library for Windows, open Diagnostics → Vacuum and choose Release / all vacuum outputs OFF. Secure any specimen independently before release.",
           "The action verifies MCC valve and pump OFF and can clear an interrupted vacuum stage. The queue still requires station recovery. PCI-DAS6030 bench verification is pending. With an empty rod and the station idle, use Diagnostics → Read Configured DAQ Channel to check AUX bits 5, 6 and 2 (DO-0-CH5, DO-0-CH6 and DO-0-CH2).",
+          "Desktop pilot in the integration source. In rapid-main, open Calibration Center → Automated calibration, or Diagnostics → AF Field Calibration. Choose AF coil curve or Verify AF curve, select axial or transverse, and review the plan before confirming the probe. No-Comm runs use simulated data. Applying an approved live curve saves settings and closes RAPID.",
+          "Live AF calibration requires signed-in operation, accepted ADwin and motor station settings, a mounted Hall probe, cooling, and a qualified peak meter. USB peak acquisition awaits station qualification. Live verification also requires the SHA-256 of the qualified ADwin process in af_demag.calibration_capture_sha256.",
+          "Select the Instrument Twin card to open the full view. It uses existing instrument observations and accepted station geometry. The desktop Companion bridge supplies optional twin telemetry and can stop a local sweep when desktop control is enabled. Phone twin rendering and desktop hardware qualification are separate milestones.",
           "A dedicated manual is still pending."
         ],
         links: [
           ["App source folder", "RapidPy/system_shell", "https://github.com/duserzym/RAPID/tree/main/RapidPy/system_shell"],
           ["README", "RapidPy/system_shell/README.md", "https://github.com/duserzym/RAPID/blob/main/RapidPy/system_shell/README.md"],
-          ["MCC vacuum release and DAQ readback", "Operator instructions for rapid-main", "https://github.com/duserzym/RAPID/blob/main/docs/queue-vacuum-binding.md"]
+          ["MCC vacuum release and DAQ readback", "Operator instructions for rapid-main", "https://github.com/duserzym/RAPID/blob/main/docs/queue-vacuum-binding.md"],
+          ["Automated calibration design", "AF station requirements and workflow", "https://github.com/duserzym/RAPID/blob/main/docs/design/automated-calibration.md"],
+          ["Instrument Twin design", "Passive desktop view and Companion payload", "https://github.com/duserzym/RAPID/blob/main/docs/design/digital-twin.md"]
         ]
       },
       "data-viewer": {

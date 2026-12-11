@@ -38,9 +38,10 @@ def same_pose(first, second):
 
 
 class NativeStationSession:
-    def __init__(self, scan, observations, *, thermal=None):
+    def __init__(self, scan, observations, *, thermal=None, station_token=None):
         self.scan, self.observations = scan, observations
         self.thermal = thermal
+        self.station_token = station_token
         self.reference = scan.client._connection_id
 
     def field_off(self):
@@ -60,7 +61,8 @@ class NativeStationSession:
             previous_halt = af._halt_check
             af.set_halt_check(cancelled)
             try:
-                return af.apply_calibrated_af_result(point.ramp, capture_monitor_peak=True)
+                return af.apply_calibrated_af_result(
+                    point.ramp, capture_monitor_peak=True, station_token=self.station_token)
             finally:
                 af.set_halt_check(previous_halt)
         except AdwinRampCancelled as exc:
@@ -98,12 +100,15 @@ class NativeStation:
     def run(self, operation, body, *, before_finish):
         if operation["action"] not in AUTOCAL_ACTIONS:
             raise ValueError("Unsupported automatic calibration station operation.")
-        if operation["action"] == "autocal_af_verify" and not self.calibrated_capture_qualified:
-            raise HardwareSafetyError("The station's calibrated-mode ADC capture contract has not been qualified.")
+        if operation["action"] == "autocal_af_verify":
+            qualified = self.calibrated_capture_qualified
+            if (qualified() if callable(qualified) else qualified) is not True:
+                raise HardwareSafetyError("The station's calibrated-mode ADC capture contract has not been qualified.")
         return self.scan._transaction(
             operation, actions=AUTOCAL_ACTIONS, before_finish=before_finish,
             profile_extension=self._profile_extension,
-            run=lambda observations, token: body(NativeStationSession(self.scan, observations, thermal=self.thermal)),
+            run=lambda observations, token: body(NativeStationSession(
+                self.scan, observations, thermal=self.thermal, station_token=token)),
         )
 
     def recover(self, *, before_finish):

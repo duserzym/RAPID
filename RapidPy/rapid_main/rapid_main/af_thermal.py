@@ -75,15 +75,31 @@ class AfThermalProtection:
                     raise RuntimeError("Verify the original cooler off before releasing ownership.")
                 self._cooler_run_owner = None
 
+    def _temperature_inputs(self):
+        cfg = self.config
+        inputs = [_binding(binding) for binding in cfg.temperature_inputs]
+        slope, offset, hot = cfg.temperature_slope, cfg.temperature_offset, cfg.temperature_hot
+        if inputs and (not all(map(math.isfinite, (slope, offset, hot))) or slope <= 0 or offset <= 0 or hot <= 5):
+            raise ValueError("AF temperature conversion or hot threshold is invalid.")
+        return inputs, slope, offset, hot
+
+    def _read_temperatures(self, inputs, slope, offset):
+        temperatures = tuple(self._daq(board).analog_input(channel, voltage_range) * slope - offset
+                             for board, channel, voltage_range in inputs)
+        if any(not math.isfinite(value) or abs(offset + value) < 20 for value in temperatures):
+            raise RuntimeError(f"Invalid AF temperature sensor reading {temperatures}. Check sensor power and wiring.")
+        return temperatures
+
+    def read_temperature_c(self):
+        inputs, slope, offset, _ = self._temperature_inputs()
+        return max(self._read_temperatures(inputs, slope, offset), default=None)
+
     def wait_before_ramp(self, cancelled=None):
         """Wait at the VB6 one-second cadence with five-degree hysteresis."""
         cfg = self.config
-        inputs = [_binding(binding) for binding in cfg.temperature_inputs]
+        inputs, slope, offset, hot = self._temperature_inputs()
         if not inputs:
             return
-        slope, offset, hot = cfg.temperature_slope, cfg.temperature_offset, cfg.temperature_hot
-        if not all(map(math.isfinite, (slope, offset, hot))) or slope <= 0 or offset <= 0 or hot <= 5:
-            raise ValueError("AF temperature conversion or hot threshold is invalid.")
 
         def check_cancelled():
             if cancelled is not None and cancelled():
@@ -91,11 +107,7 @@ class AfThermalProtection:
 
         def read_temperatures():
             check_cancelled()
-            temperatures = tuple(self._daq(board).analog_input(channel, voltage_range) * slope - offset
-                                 for board, channel, voltage_range in inputs)
-            if any(not math.isfinite(value) or abs(offset + value) < 20 for value in temperatures):
-                raise RuntimeError(f"Invalid AF temperature sensor reading {temperatures}. Check sensor power and wiring.")
-            return temperatures
+            return self._read_temperatures(inputs, slope, offset)
 
         temperatures = read_temperatures()
         if max(temperatures) >= hot:

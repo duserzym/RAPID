@@ -1028,8 +1028,19 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         self.apply_calibrated_af_result(ramp)
         return self._status
 
+    def set_af_admission(self, predicate):
+        self._af_admission = predicate
+
+    def require_af_admission(self, coil, *, station_token=None):
+        admission = getattr(self, "_af_admission", None)
+        if admission is not None:
+            reason = admission(coil, station_token=station_token)
+            if reason:
+                raise HardwareError(reason)
+
     @pin_epoch
-    def apply_calibrated_af_result(self, ramp, *, capture_monitor_peak: bool = False) -> AdwinRampResult:
+    def apply_calibrated_af_result(self, ramp, *, capture_monitor_peak: bool = False,
+                                   station_token=None) -> AdwinRampResult:
         if self._controller is None or AdwinRampRequest is None:
             raise HardwareError("AF ADwin backend is not connected.")
         from .af_treatment import plan_calibrated_af_ramp
@@ -1037,10 +1048,12 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         if verified != ramp:
             raise HardwareError("AF calibration changed after treatment planning; rebuild the plan.")
         return self._apply_verified_ramp(
-            ramp, cancelled=self._halt_check, capture_monitor_peak=capture_monitor_peak,
+            ramp, cancelled=self._halt_check, capture_monitor_peak=capture_monitor_peak, station_token=station_token,
         )
 
-    def _apply_verified_ramp(self, ramp, *, cancelled, capture_monitor_peak: bool = False) -> AdwinRampResult:
+    def _apply_verified_ramp(self, ramp, *, cancelled, capture_monitor_peak: bool = False,
+                             station_token=None) -> AdwinRampResult:
+        self.require_af_admission(ramp.coil, station_token=station_token)
         request = AdwinRampRequest(
             slope_up=ramp.slope_up_vps,
             slope_down=ramp.slope_down_vps,

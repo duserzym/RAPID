@@ -1,0 +1,1 @@
+rapid-companion://pair?v=1&url=wss%3A%2F%2Frapid-station.example.org%3A8443%2Frapid%2Fv1&key=rapid-companion-fixture-pairing

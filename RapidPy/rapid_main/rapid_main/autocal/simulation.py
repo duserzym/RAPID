@@ -8,9 +8,28 @@ from uuid import uuid4
 
 from rapidpy_common.adwin_af import AdwinRampResult
 from rapidpy_common.hardware_safety import HardwareSafetyError
+from rapid_main.config import AfDemagConfig, MotorStationConfig
 
 from .meter import MeterQualification
 from .model import MeterInfo, MeterRange, PeakMode, PeakSample
+
+
+def seed_practice_station(config):
+    """Prepare an isolated AF profile for No-Comm with no installed station calibration."""
+    af = AfDemagConfig(
+        enabled=True, coil_position=-1000, calibration_source="No-Comm practice profile",
+        axial_relay_bit=1, transverse_relay_bit=2, io_rate_hz=1000, hold_peak_periods=5,
+        ramp_up_min_ms=100, ramp_up_max_ms=200, ramp_down_min_periods=5,
+        ramp_down_max_periods=30, ramp_down_periods_per_v=20,
+    )
+    for coil in ("axial", "transverse"):
+        settings = dict(frequency_hz=50, ramp_up_vps=3, monitor_max_v=1, ramp_max_v=1,
+                        hardware_field_cap_mT=10, min_mT=1, max_mT=5, calibrated=True,
+                        calibration=[[.1, 1.], [.5, 5.]])
+        for field, value in settings.items():
+            setattr(af, f"{coil}_{field}", value)
+    config.af_demag = af
+    config.motor_station = MotorStationConfig(lift_counts_per_cm=100)
 
 
 class VirtualClock:

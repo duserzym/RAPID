@@ -24,6 +24,9 @@ def busy_reason(window) -> str | None:
         return "Stop the active measurement before updating."
     if getattr(window, "_has_active_automation", lambda: False)():
         return "Wait for RAPID automation to finish before updating."
+    calibration_reason = getattr(window, "_calibration_admission_reason", lambda: "")()
+    if calibration_reason:
+        return calibration_reason
     if getattr(window, "_owned_dialog_leases", {}):
         return "Close the open hardware dialog before updating."
     if (any(_running(child) for child in getattr(window, "_update_external_processes", ()))

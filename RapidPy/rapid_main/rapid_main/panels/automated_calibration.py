@@ -1040,6 +1040,9 @@ class AutomatedCalibrationPanel(QtWidgets.QWidget):
             self.stop_btn.setEnabled(False)
             self._set_sweep_status("Stopping and verifying field is off…", "warning")
 
+    def can_stop_sweep(self) -> bool:
+        return self._worker is not None and self._worker.kind == "run" and not self._stop_requested
+
     def companion_status(self) -> dict[str, object] | None:
         """Publish instrument.af_calibration snapshot on the GUI thread."""
         # Active sweep continues publishing even when panel is hidden
@@ -1929,7 +1932,8 @@ class AutomatedCalibrationPanel(QtWidgets.QWidget):
 
     def _refresh_station_state(self) -> None:
         try:
-            self._station_state = self._service.station_state()
+            refresh = getattr(self._service, "refresh_station_state", self._service.station_state)
+            self._station_state = refresh()
         except Exception as exc:
             self._station_state = StationState(True, Operation.NONE, False, False, str(exc))
 

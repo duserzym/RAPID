@@ -10,10 +10,16 @@ QR pairing link, so the iPhone/iPad app is tested against exactly what the deskt
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
+from itertools import count
 import json
 import sys
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID
+
+if sys.platform == "win32":
+    import ctypes
+    ctypes.windll.kernel32.SetErrorMode(0x8003)
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "RapidPy" / "rapid_main"))
@@ -22,19 +28,25 @@ sys.path.insert(0, str(ROOT / "RapidPy"))
 from PySide6 import QtCore, QtNetwork, QtTest, QtWebSockets  # noqa: E402
 
 from rapid_main.companion import PATH, CompanionBridge, pairing_link  # noqa: E402
+from rapid_main.twin.companion_payload import encode_twin  # noqa: E402
+from rapid_main.twin.model import Axis, Provenance, Source, Stamp, VacuumReading, ValueKind  # noqa: E402
+from rapid_main.twin.physics import render_state  # noqa: E402
+from rapid_main.twin.simulation import make_twin_view  # noqa: E402
 
 
 class _Station:
     def __init__(self) -> None:
         self.phase = "measuring"
+        self.mode = "hardware"
         self.telemetry = False
         self.logging = False
+        self.twin = None
 
     def read(self):
         allowed = {"measuring": ["pause", "halt"], "paused": ["resume", "halt"]}
         state = {
             "station": "IRM RAPID",
-            "mode": "hardware",
+            "mode": self.mode,
             "phase": self.phase,
             "sample": "BC-12A",
             "step": "Step 3 of 8",
@@ -65,6 +77,8 @@ class _Station:
                 state["instrument"]["af_calibration"] = {"coil": "transverse", "state": "review", "simulated": False,
                                                          "point": 3, "total": 3,
                                                          "points": [[0.1, 0.2, 2.], [0.2, 0.4, 4.], [0.3, 0.6, 6.]]}
+            if self.twin is not None:
+                state["instrument"]["twin"] = self.twin
         return 1, state
 
     def dispatch(self, action: str) -> None:
@@ -86,12 +100,20 @@ def record(output: Path) -> list[Path]:
     app = QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
     station = _Station()
     bridge = CompanionBridge(station.read, station.dispatch, app)
+    bridge.token = "rapid-companion-fixture-pairing"
     bridge.start(0)
-    socket = QtWebSockets.QWebSocket()
-    raw: list[str] = []
-    socket.textMessageReceived.connect(raw.append)
-    socket.open(QtCore.QUrl(f"ws://127.0.0.1:{bridge.port}{PATH}"))
-    _until(lambda: socket.state() == QtNetwork.QAbstractSocket.SocketState.ConnectedState)
+    bridge._timer.stop()
+    requests = count(1)
+
+    def connect():
+        peer = QtWebSockets.QWebSocket()
+        frames: list[str] = []
+        peer.textMessageReceived.connect(frames.append)
+        peer.open(QtCore.QUrl(f"ws://127.0.0.1:{bridge.port}{PATH}"))
+        _until(lambda: peer.state() == QtNetwork.QAbstractSocket.SocketState.ConnectedState)
+        return peer, frames
+
+    socket, raw = connect()
 
     def send(**fields) -> None:
         socket.sendTextMessage(json.dumps(dict(v=1, **fields)))
@@ -111,7 +133,7 @@ def record(output: Path) -> list[Path]:
     revision = latest("snapshot")["snapshot"]["revision"]
 
     def command(action: str, at: int) -> str:
-        request = str(uuid4())
+        request = str(UUID(int=next(requests)))
         send(type="command", id=request, action=action, revision=at)
         _until(lambda: any(json.loads(t).get("id") == request for t in raw))
         return next(t for t in raw if json.loads(t).get("id") == request)
@@ -130,6 +152,55 @@ def record(output: Path) -> list[Path]:
     bridge.publish()
     _until(lambda: latest("snapshot")["snapshot"]["instrument"]["af_calibration"] is not None)
     cases["snapshot-calibration"] = next(t for t in reversed(raw) if json.loads(t)["type"] == "snapshot")
+
+    def hello():
+        socket.sendTextMessage(json.dumps(dict(v=1, type="hello", token=bridge.token)))
+        _until(lambda: raw)
+        return raw[-1]
+
+    def publish():
+        before = len(raw)
+        bridge.publish()
+        _until(lambda: len(raw) > before)
+        return raw[-1]
+
+    def project(view):
+        payload = encode_twin(view)
+        if payload is None:
+            raise ValueError("Twin fixture could not be encoded")
+        return payload
+
+    live = make_twin_view("live")
+    station.phase = "measuring"
+    station.twin = project(live)
+    socket.abort()
+    socket, raw = connect()
+    cases["snapshot-twin-initial"] = hello()
+    tick = replace(live, axes=tuple(
+        replace(axis, position=-20.5, age_s=.4) if axis.axis is Axis.LIFT else axis for axis in live.axes))
+    station.twin = project(tick)
+    station.twin["axes"][0]["future_axis_detail"] = {"example": True}
+    cases["snapshot-twin-tick"] = publish()
+    changed = replace(tick.snapshot.geometry, revision=2)
+    station.twin = project(replace(tick, snapshot=replace(tick.snapshot, geometry=changed)))
+    cases["snapshot-twin-geometry-change"] = publish()
+    socket.abort()
+    socket, raw = connect()
+    cases["snapshot-twin-reconnect"] = hello()
+
+    simulated = make_twin_view("simulated_stale")
+    station.mode = "simulation"
+    station.twin = project(replace(simulated, snapshot=replace(simulated.snapshot, epoch=2)))
+    cases["snapshot-twin-simulated"] = publish()
+    empty = make_twin_view("no_data")
+    stamp = Stamp(3, Source.VACUUM, "fixture", 1, 9.75, Provenance.LIVE, ValueKind.OBSERVED)
+    vacuum = VacuumReading(stamp, connected=True, pump_on=True, pressure_telemetry_available=False)
+    station.mode = "hardware"
+    station.twin = project(render_state(replace(empty.snapshot, epoch=3, vacuum=vacuum), now_s=10.))
+    cases["snapshot-twin-no-data"] = publish()
+    cases["ack-twin-command"] = command("stop_baseline", latest("snapshot")["snapshot"]["revision"])
+    station.twin = dict(station.twin, schema=2)
+    cases["snapshot-twin-unsupported"] = publish()
 
     link = pairing_link("rapid-station.example.org:8443", bridge.token)
     socket.abort()

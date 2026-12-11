@@ -50,7 +50,7 @@ def make_twin_view(case: str = "live", *, now_s: float = 10.0) -> TwinView:
     from .physics import render_state
     from .store import TwinStore
 
-    if case not in {"live", "simulated", "no_data", "stale", "uncalibrated"}:
+    if case not in {"live", "simulated", "simulated_stale", "no_data", "stale", "uncalibrated"}:
         raise ValueError(f"Unknown twin fixture {case!r}")
     config = AppConfig()
     station, motion, profile = config.motor_station, config.motion, config.twin_display
@@ -74,7 +74,7 @@ def make_twin_view(case: str = "live", *, now_s: float = 10.0) -> TwinView:
     config.irm_arm.arm_enabled = True
     config.susceptibility.enabled = True
     config.susceptibility.coil_position = -1500
-    if case != "uncalibrated":
+    if case not in {"uncalibrated", "simulated_stale"}:
         station.calibration_source = "Fixture survey"
         station.controller = asdict(MotorControllerConfig())
         station.lift_counts_per_cm = 100
@@ -89,12 +89,12 @@ def make_twin_view(case: str = "live", *, now_s: float = 10.0) -> TwinView:
         profile.velocity_per_native = dict.fromkeys(("LIFT", "TURN", "X", "Y"), .001)
         profile.acceleration_per_native = dict.fromkeys(("LIFT", "TURN", "X", "Y"), .001)
 
-    mode = Mode.SIMULATED if case == "simulated" else Mode.LIVE
+    mode = Mode.SIMULATED if case in {"simulated", "simulated_stale"} else Mode.LIVE
     provenance = Provenance[mode.name]
     store = TwinStore(geometry_from_config(config, revision=1), mode)
     if case == "no_data":
         return render_state(replace(store.snapshot(), revision=1), now_s=now_s)
-    timestamp = now_s - (5. if case == "stale" else .25)
+    timestamp = now_s - (5. if case in {"stale", "simulated_stale"} else .25)
     operation_id = "1:fixture:1"
 
     def stamp(sequence, *, kind=ValueKind.OBSERVED):

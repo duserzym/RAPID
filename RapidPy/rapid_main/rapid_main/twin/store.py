@@ -255,11 +255,19 @@ class _Epoch:
         if isinstance(event, WorkflowReading) and current is not None:
             if current.confirmed and current.phase.lower() == "error" and not event.confirmed:
                 return {}
+            if event_kind == "workflow_context" and current.confirmed and current.sample_id == event.sample_id:
+                if event.phase == current.phase:
+                    return {attribute: replace(current, cup=event.cup, queue_index=event.queue_index,
+                                               queue_count=event.queue_count)}
+                if event.phase == "idle" and current.phase in {"complete", "halted"}:
+                    return {}
             returned = event.confirmed and event.phase.lower() in ("returned", "complete", "idle")
             if returned:
                 event = replace(event, sample_height_counts=None)
-            elif current.sample_id == event.sample_id and event.sample_height_counts is None:
-                event = replace(event, sample_height_counts=current.sample_height_counts)
+            elif current.sample_id == event.sample_id:
+                event = replace(event, sample_height_counts=(current.sample_height_counts
+                                if event.sample_height_counts is None else event.sample_height_counts),
+                                cup=(current.cup if event_kind != "workflow_context" and event.cup is None else event.cup))
         if isinstance(event, ChangerReading) and current is not None:
             failed_move = event_kind == "result" and event.transfer_phase == "unverified"
             event = replace(

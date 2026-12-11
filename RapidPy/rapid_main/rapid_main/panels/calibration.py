@@ -44,6 +44,7 @@ class CalibrationCenterPanel(QtWidgets.QWidget):
 
     thermal_plan_recorded = QtCore.Signal(object)
     rod_scan_recovery_required = QtCore.Signal(str)
+    autocal_sweep_started = QtCore.Signal()
 
     PROCEDURES = {
         "gaussmeter_baseline": {
@@ -591,6 +592,9 @@ class CalibrationCenterPanel(QtWidgets.QWidget):
         if self._autocal_panel is not None:
             self._autocal_panel.stop_sweep()
 
+    def autocal_can_stop(self) -> bool:
+        return self._autocal_panel is not None and self._autocal_panel.can_stop_sweep()
+
     def autocal_companion_status(self) -> dict[str, object] | None:
         if self._autocal_panel is None:
             return None
@@ -598,6 +602,8 @@ class CalibrationCenterPanel(QtWidgets.QWidget):
 
     def _on_autocal_active_changed(self, active: bool) -> None:
         self._procedure.setEnabled(not active and not self.rod_scan_active)
+        if active and self.autocal_can_stop():
+            self.autocal_sweep_started.emit()
 
     def set_mode(self, mode: str) -> None:
         for idx in range(self._mode.count()):

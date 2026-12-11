@@ -964,7 +964,8 @@ class MeasurementWorker(QtCore.QThread):
     def _observe_workflow(self, phase, *, confirmed=True, detail=""):
         emit(self, phase, lambda stamp: WorkflowReading(
             stamp, run_id=self._run_id, sample_id=self._meta.name,
-            step_index=self._twin_step, step_count=len(self._labels), phase=phase, confirmed=confirmed,
+            step_index=self._twin_step + 1 if self._twin_step is not None else None,
+            step_count=len(self._labels), phase=phase, confirmed=confirmed,
             label=self._labels[self._twin_step] if self._twin_step is not None else None,
             detail=detail,
         ), kind=ValueKind.OBSERVED if confirmed else ValueKind.REQUESTED)

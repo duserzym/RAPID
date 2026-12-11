@@ -83,6 +83,11 @@ class TwinFeed:
     def available(self) -> bool:
         return self._drops is not None and self._store._state.snapshot.epoch == self.epoch
 
+    def retire(self) -> None:
+        """Invalidate a producer binding while retaining the last accepted state."""
+        with self._store._lock:
+            self._drops = None
+
     def same_epoch_as(self, other: TwinFeed) -> bool:
         return self._store is other._store and self.epoch == other.epoch
 
@@ -94,8 +99,10 @@ class TwinFeed:
         if not self.available:
             return False
         store = self._store
+        drops = self._drops
         if not store._lock.acquire(blocking=False):
-            self._drops.append(_DROP)
+            if drops is not None:
+                drops.append(_DROP)
             return False
         try:
             if not self.available:
@@ -104,7 +111,7 @@ class TwinFeed:
                           self._now(), self._provenance, kind)
             return store._publish_locked(build(stamp), event_kind, operation_id, stamp)
         except Exception:
-            self._drops.append(_DROP)
+            drops.append(_DROP)
             return False
         finally:
             store._lock.release()

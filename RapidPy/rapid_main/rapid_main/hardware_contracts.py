@@ -247,7 +247,7 @@ class NoCommBackend:
     def set_demag_step(self, label: str) -> None:
         self._step_count += 1
         emit(self, "simulated_step", lambda stamp: WorkflowReading(
-            stamp, step_index=self._step_count - 1, label=label, phase="treated", confirmed=True,
+            stamp, step_index=self._step_count, label=label, phase="treated", confirmed=True,
         ))
 
     def restore_sequence_position(self, completed_steps: int) -> None:
@@ -603,6 +603,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         # protection and alternate channels are inactive.
         af = profile["af_demag"]
         af.pop("enable_analysis", None)
+        af.pop("calibration_capture_sha256", None)
         if not af["temperature_inputs"]:
             for key in ("temperature_inputs", "temperature_slope", "temperature_offset", "temperature_hot"):
                 af.pop(key)
@@ -1566,7 +1567,22 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         planner = plan_anisotropy_af if family in ANISOTROPY_AF_FAMILIES else plan_af_treatment
         if sample_height is None:
             sample_height = self._sample_height()
-        return planner(label, cfg, sample_height)
+        plan = planner(label, cfg, sample_height)
+        for treatment in plan.passes:
+            self._require_af_admission(treatment.ramp.coil)
+        return plan
+
+    def _require_af_admission(self, coil):
+        predicate = getattr(self, "_af_admission", None)
+        reason = predicate(coil) if predicate is not None else ""
+        if reason:
+            raise HardwareError(reason)
+
+    def set_af_admission(self, predicate):
+        self._af_admission = predicate
+        setter = getattr(type(self._af_demag), "set_af_admission", None)
+        if setter is not None:
+            setter(self._af_demag, predicate)
 
     def _execute_af_treatment(self, label: str, *, peak_af_mT=None, bias_mT=None) -> None:
         from .af_treatment import AfTreatmentError, AfTreatmentService, AfTreatmentPlan
@@ -1609,6 +1625,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         try:
             from .rrm_treatment import plan_rrm_treatment
             plan = plan_rrm_treatment(label, self._config, sample_height=self._sample_height())
+            self._require_af_admission(plan.ramp.coil)
             if plan.bias_mT is not None:
                 bias = getattr(self, "_arm_bias", None)
                 if bias is None or not callable(getattr(bias, "set_bias_mT", None)) or bias.simulated or not bias.is_connected():
@@ -1630,6 +1647,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         from .af_treatment import AfTreatmentError
         from .squid_transport import MotorTurningController, MotorVerticalController
         plan = plan_rrm_treatment(label, self._config, sample_height=self._sample_height())
+        self._require_af_admission(plan.ramp.coil)
         startup = getattr(self, '_queue_startup', None)
         if startup is not None:
             startup.cooler.require_on()

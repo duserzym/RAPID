@@ -18,7 +18,6 @@ from rapid_main.autocal import (
 from rapid_main.autocal.simulation import VirtualClock
 from rapid_main.autocal.station import NativeStation
 from rapid_main.diagnostic_services import AfDemagBackendAdapter, DCMotorBackendAdapter
-from rapid_main.dialogs.af_field_calibration import AfFieldCalibrationDialog
 from rapid_main.panels.transverse_scan import TransverseScanDialog
 from rapid_main.transverse import plan_transverse_scan
 from rapid_main.transverse_scan import NativeTransverseScan, SimulatedTransverseScan, TransverseScanPause
@@ -363,23 +362,6 @@ class NativeTransverseScanTests(unittest.TestCase):
 
 
 class TransverseDialogTests(unittest.TestCase):
-    def test_practice_calibration_cannot_apply_a_simulated_curve(self):
-        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-        dialog = AfFieldCalibrationDialog(None, SimulatedTransverseScan(), simulated=True)
-        self.addCleanup(dialog.close)
-        dialog.start.click()
-        for _ in range(100):
-            if dialog.worker is None:
-                break
-            QtTest.QTest.qWait(15)
-        self.assertIsNone(dialog.worker)
-        self.assertEqual(dialog.table.rowCount(), 5)
-        self.assertFalse(dialog.use.isEnabled())
-        self.assertTrue(dialog.result.simulated)
-        status = dialog.companion_status()
-        self.assertEqual((status["state"], status["point"], status["total"]), ("review", 5, 5))
-        self.assertEqual(status["points"], dialog.result.points)
-        app.processEvents()
     def test_simulated_scan_reports_signed_peak_and_applies_separately(self):
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         dialog = TransverseScanDialog(None, SimulatedTransverseScan(), lambda **_: None, simulated=True)

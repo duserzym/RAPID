@@ -1,7 +1,6 @@
 """The instrument view mirrors reads and logs them without opening a port."""
 
 import csv
-from functools import partial as partial_method
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -30,7 +29,7 @@ class InstrumentMonitorTests(unittest.TestCase):
             window.show()
             try:
                 panel = window._instrument_panel
-                tray = panel._diagram.source_cup
+                tray = panel.source_cup_widget
                 window._queue_active = True
                 window._queue_current_command = QueueCommand("Meas", 47, "site", "Specimen A")
                 for phase in ("positioning", "measuring", "paused", "returning"):
@@ -38,7 +37,6 @@ class InstrumentMonitorTests(unittest.TestCase):
                     panel.refresh()
                     self.assertEqual(tray.accessibleDescription(), f"Cup 47 · Specimen A · {phase.capitalize()}")
                 self.assertTrue(tray.isVisible())
-                self.assertLess(tray._frame, 10)
                 image = tray.grab().toImage()
                 scale = image.devicePixelRatio()
                 expected = (tray._centers[47] * scale).toPoint()
@@ -65,42 +63,6 @@ class InstrumentMonitorTests(unittest.TestCase):
                 window.close()
                 window.deleteLater()
                 app.processEvents()
-
-    def test_cutaway_uses_station_levels_and_animates_practice_motion(self):
-        from rapid_main.config import AppConfig
-        from rapid_main.panels.instrument_monitor import InstrumentSchematic
-
-        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-        diagram = InstrumentSchematic()
-        config = AppConfig()
-        config.motion.sample_bottom = -5000
-        config.motion.sample_top = -2000
-        config.susceptibility.coil_position = -22700
-        config.af_demag.coil_position = -42500
-        config.motion.meas_pos = -97500
-        config.motor_station.lift_floor_counts = -148955
-        config.general.nocomm = False
-        diagram.show_state("measuring", "NRM", {"UpDown": config.motion.measurement_position()}, config)
-        levels = diagram._layout[3]
-        self.assertEqual(diagram._height(-42500, levels), diagram._AF)
-        self.assertEqual(diagram._height(config.motion.measurement_position(), levels), diagram._SQUID)
-        self.assertIsNone(diagram._preview)
-        self.assertIsNone(diagram._height(None, levels))
-
-        config.general.nocomm = True
-        with patch("rapid_main.panels.instrument_monitor.time.monotonic", side_effect=(1., 1.225, 1.8)):
-            diagram.show_state("measuring", "NRM", {}, config)
-            self.assertEqual(diagram._preview[0], diagram._TRAY)
-            diagram.show_state("measuring", "NRM", {}, config)
-            self.assertLess(diagram._TRAY, diagram._preview[0])
-            self.assertLess(diagram._preview[0], diagram._SQUID)
-            diagram.show_state("measuring", "NRM", {}, config)
-            self.assertEqual(diagram._preview[0], diagram._SQUID)
-            self.assertGreater(diagram._preview[1], 0)
-        self.assertIn("Simulation", diagram.accessibleDescription())
-        self.assertFalse(diagram.grab().isNull())
-        diagram.deleteLater()
-        app.processEvents()
 
     def test_records_axis_volts_and_calibrated_moment_without_replacing_existing_log(self):
         with TemporaryDirectory() as directory:
@@ -153,7 +115,7 @@ class InstrumentMonitorTests(unittest.TestCase):
                 window.set_flow_state("treating")
                 panel.refresh()
                 self.assertIn("Moment emu", panel._values.text())
-                self.assertEqual(panel._diagram._layout[0], "treating")
+                self.assertEqual(panel.presenter.view.snapshot.workflow.phase, "treating")
                 self.assertTrue(panel.isVisible())
                 panel._record.click()
                 recording.thread.join(3)
@@ -170,7 +132,7 @@ class InstrumentMonitorTests(unittest.TestCase):
 class LegacyContractTests(unittest.TestCase):
     def test_matches_legacy_motion_bytes(self):
         from rapid_main.config import AppConfig
-        from rapid_main.panels.instrument_monitor import InstrumentMonitorPanel, InstrumentSchematic
+        from rapid_main.panels.instrument_monitor import InstrumentMonitorPanel
 
         def compact(value):
             return json.dumps(value, separators=(",", ":")).encode()
@@ -204,10 +166,7 @@ class LegacyContractTests(unittest.TestCase):
         )
         for config, counts, expected in fixtures:
             with self.subTest(tray_mode=config.motor_station.use_xy_table, counts=counts):
-                diagram = SimpleNamespace(_xy_positions=None, _xy_bounds=None,
-                                          tray_fraction=InstrumentSchematic.tray_fraction)
-                diagram.tray_bounds = partial_method(InstrumentSchematic.tray_bounds, diagram)
-                panel = SimpleNamespace(_config=lambda: config, _diagram=diagram)
+                panel = SimpleNamespace(_config=lambda: config)
                 existing = InstrumentMonitorPanel.companion_motion(panel, counts)
                 self.assertEqual(compact(existing), expected)
                 self.assertEqual(compact(legacy_companion_motion(config, counts)), expected)

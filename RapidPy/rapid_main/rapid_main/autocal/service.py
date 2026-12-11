@@ -1,7 +1,7 @@
 """Qt-free automated calibration facade and application composition boundary."""
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 import secrets
 from threading import RLock
@@ -12,8 +12,8 @@ from rapid_main.config import AppConfig
 from rapidpy_common.hardware import HardwareError
 from rapidpy_common.hardware_safety import HardwareSafetyError, HardwareSafetyStore, default_safety_path
 
-from .af import check_predicted_field, effective_config, finite, station_profile
-from .evidence import CoilCooling, Journal, decoded, file_digest, read_object, write_object
+from .af import check_predicted_field, digest, effective_config, finite, station_profile
+from .evidence import INTENT_SCHEMA, CoilCooling, Journal, decoded, file_digest, read_object, write_object
 from .meter import check_port, open_peak_meter
 from .model import (
     Activity, CalibrationPreconditionError, Coil, MeterChoice, MeterInfo, Mode, Operation, PreconditionCode,
@@ -134,16 +134,60 @@ class CalibrationService:
         with self._lock:
             return self._cached
 
-    def af_admission_reason(self, coil):
+    @contextmanager
+    def ownership_gate(self):
+        """Serialize app admission with a worker claiming a calibration operation."""
+        with self._lock:
+            yield self._operation
+
+    def apply_intent_reason(self, restored=None):
+        if not self._registry.intent_path.exists():
+            return ""
+        if restored is not None and not self._apply_block:
+            try:
+                intent = read_object(self._registry.intent_path)
+                if (intent.get("schema") == INTENT_SCHEMA
+                        and intent.get("new_config_sha256") == digest(asdict(restored))):
+                    return ""
+            except (OSError, ValueError, CalibrationRegistryError):
+                pass
+        return self._apply_block or "AF settings are awaiting apply reconciliation."
+
+    def station_admission_reason(self):
+        """Keep other app owners out during calibration or its durable recovery."""
+        if self._operation != Operation.NONE:
+            return "An automated calibration operation is in progress."
+        reason = self.apply_intent_reason()
+        if reason:
+            return reason
+        return self.recovery_admission_reason()
+
+    def recovery_admission_reason(self):
+        try:
+            pending = self._pending_for(self._current())
+            if pending and self._matches_recovery(pending):
+                return "Verify safe state in Automated calibration before proceeding."
+        except (HardwareSafetyError, OSError, CalibrationRegistryError) as exc:
+            return str(exc)
+        return ""
+
+    def af_admission_reason(self, coil, *, station_token=None):
         """Composition hook for native calibrated AF. Field-off recovery is separate."""
         snapshot = self._current()
-        if self._registry.intent_path.exists():
-            return self._apply_block or "AF settings are awaiting apply reconciliation."
+        reason = self.apply_intent_reason()
+        if reason:
+            return reason
         try:
             pending = self._pending_for(snapshot)
         except (HardwareSafetyError, OSError) as exc:
             return str(exc)
-        if pending:
+        # Native treatment and transverse scan also establish their own safety
+        # records. Their original operation guards own those records.
+        if pending and self._matches_recovery(pending) and not (
+            station_token is not None and pending.get("token") == station_token
+            and self._operation == Operation.RUN and pending["plan"].get("action") == "autocal_af_verify"
+            and str(pending["plan"].get("coil", "")).lower() == str(coil).lower()
+        ):
             return "Verify station safe state before calibrated AF."
         return self._registry.applied_reason(snapshot.config, Coil(str(coil).upper()))
 
@@ -178,7 +222,7 @@ class CalibrationService:
 
     @staticmethod
     def _matches_recovery(pending):
-        return pending["family"] == "station_diagnostic" and pending["plan"].get("action") in AUTOCAL_ACTIONS
+        return pending.get("family") == "station_diagnostic" and pending["plan"].get("action") in AUTOCAL_ACTIONS
 
     @contextmanager
     def _claim(self, operation, *, allow_intent=False):
@@ -523,10 +567,15 @@ class CalibrationService:
         if not self._registry.intent_path.exists():
             return "none"
         try:
-            with self._claim(Operation.LIFECYCLE, allow_intent=True):
+            # Reconciliation reads persisted settings and the registry only.
+            # It also runs after a cancelled close caused by a competing owner.
+            with self._lock:
+                if self._operation != Operation.NONE:
+                    self._refuse(PreconditionCode.STATION_BUSY, "Calibration has not settled.")
                 with self._registry.lock():
                     outcome = self._registry.reconcile(persisted_config)
                 self._apply_block = ""
+                self.refresh_station_state()
             return outcome
         except (OSError, HardwareSafetyError, CalibrationRegistryError, ValueError, TypeError, KeyError) as exc:
             self._apply_block = f"AF apply reconciliation is blocked. {exc}"

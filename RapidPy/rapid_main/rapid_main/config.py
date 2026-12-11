@@ -252,6 +252,7 @@ class AfDemagConfig:
     transverse_calibration_record_id: str | None = None
     calibration_cool_min_s: float = 5.0
     calibration_cool_max_s: float = 30.0
+    calibration_capture_sha256: str = ""  # Qualified mode-2 ADC capture process binary.
 
     def hardware_field_cap(self, coil: str) -> float:
         explicit = getattr(self, f"{coil}_hardware_field_cap_mT")

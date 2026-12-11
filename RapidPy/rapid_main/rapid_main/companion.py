@@ -15,6 +15,8 @@ from uuid import UUID
 
 from PySide6 import QtCore, QtNetwork, QtWebSockets
 
+from .twin.companion_payload import MAX_TWIN_BYTES
+
 PORT = 8765
 PATH = "/rapid/v1"
 VERSION = 1
@@ -93,6 +95,7 @@ class CompanionBridge(QtCore.QObject):
         self._command_context = None
         self._dispatching = False
         self._peers: dict[QtWebSockets.QWebSocket, float | None] = {}
+        self._peer_geometry: dict[QtWebSockets.QWebSocket, tuple[int, int]] = {}
         self._server = QtWebSockets.QWebSocketServer(
             "RAPID Companion", QtWebSockets.QWebSocketServer.SslMode.NonSecureMode, self
         )
@@ -123,6 +126,7 @@ class CompanionBridge(QtCore.QObject):
             self._discard(peer)
 
     def _discard(self, peer: QtWebSockets.QWebSocket) -> None:
+        self._peer_geometry.pop(peer, None)
         if peer in self._peers:
             del self._peers[peer]
             peer.abort()
@@ -152,6 +156,15 @@ class CompanionBridge(QtCore.QObject):
             self._command_context = (run_epoch, context)
             self._revision += 1
         allowed = state["allowed_commands"] if self.control_enabled and not self._dispatching else []
+        instrument = state.get("instrument")
+        if isinstance(instrument, dict) and instrument.get("twin") is not None:
+            try:
+                wire = json.dumps(instrument["twin"], separators=(",", ":"), allow_nan=False)
+                bounded = len(wire.encode("utf-8")) <= MAX_TWIN_BYTES
+            except (ValueError, TypeError, OverflowError, RecursionError):
+                bounded = False
+            if not bounded:
+                state = dict(state, instrument=dict(instrument, twin=None))
         return dict(
             state, revision=self._revision, control_enabled=self.control_enabled, allowed_commands=allowed
         )
@@ -160,10 +173,33 @@ class CompanionBridge(QtCore.QObject):
     def _encode(message_type: str, **fields) -> str:
         return json.dumps(dict(v=VERSION, type=message_type, **fields), separators=(",", ":"))
 
-    def _send(self, peer: QtWebSockets.QWebSocket, payload: str) -> None:
-        if peer in self._peers:
-            if peer.bytesToWrite() > 65536 or peer.sendTextMessage(payload) <= 0:
-                self._discard(peer)
+    def _send(self, peer: QtWebSockets.QWebSocket, payload: str) -> bool:
+        if peer not in self._peers:
+            return False
+        if peer.bytesToWrite() > 65536 or peer.sendTextMessage(payload) <= 0:
+            self._discard(peer)
+            return False
+        return True
+
+    def _send_snapshot(self, peer, message_type, snapshot, **fields):
+        instrument = snapshot.get("instrument") or {}
+        twin = instrument.get("twin")
+        key = None
+        if isinstance(twin, dict) and twin.get("schema") == 1:
+            epoch, revision = twin.get("epoch"), twin.get("geometry_revision")
+            if type(epoch) is int and type(revision) is int:
+                key = epoch, revision
+        if key is not None and "geometry" in twin:
+            if self._peer_geometry.get(peer) == key:
+                state_only = {name: value for name, value in twin.items() if name != "geometry"}
+                snapshot = dict(snapshot, instrument=dict(instrument, twin=state_only))
+        else:
+            key = None
+        if self._send(peer, self._encode(message_type, **fields, snapshot=snapshot)):
+            if key is None:
+                self._peer_geometry.pop(peer, None)
+            else:
+                self._peer_geometry[peer] = key
 
     def publish(self) -> None:
         now = time.monotonic()
@@ -174,9 +210,9 @@ class CompanionBridge(QtCore.QObject):
             elif now >= deadline:
                 self._discard(peer)
         if clients:
-            payload = self._encode("snapshot", snapshot=self._snapshot())
+            snapshot = self._snapshot()
             for peer in clients:
-                self._send(peer, payload)
+                self._send_snapshot(peer, "snapshot", snapshot)
 
     def _receive(self, peer: QtWebSockets.QWebSocket, text: str) -> None:
         if peer not in self._peers:
@@ -193,7 +229,7 @@ class CompanionBridge(QtCore.QObject):
                         or not secrets.compare_digest(self.token, token)):
                     raise ValueError("Unauthorized")
                 self._peers[peer] = None
-                self._send(peer, self._encode("snapshot", snapshot=self._snapshot()))
+                self._send_snapshot(peer, "snapshot", self._snapshot())
                 return
             if message.get("type") != "command" or type(message.get("revision")) is not int:
                 raise ValueError("Invalid command")
@@ -223,5 +259,5 @@ class CompanionBridge(QtCore.QObject):
             finally:
                 self._dispatching = False
             snapshot = self._snapshot()
-        self._send(peer, self._encode("ack", id=request_id, accepted=accepted, message=detail, snapshot=snapshot))
+        self._send_snapshot(peer, "ack", snapshot, id=request_id, accepted=accepted, message=detail)
         self.publish()
