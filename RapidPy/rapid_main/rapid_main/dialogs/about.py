@@ -5,6 +5,16 @@ import platform
 from PySide6 import QtCore, QtGui, QtWidgets
 
 
+def start_system_information() -> bool:
+    if platform.system() != "Windows":
+        return False
+    executable = QtCore.QStandardPaths.findExecutable("msinfo32.exe")
+    if not executable:
+        return False
+    started, _pid = QtCore.QProcess.startDetached(executable, [])
+    return started
+
+
 class AboutDialog(QtWidgets.QDialog):
     """About box — replaces VB6 frmAbout."""
 
@@ -101,6 +111,14 @@ class AboutDialog(QtWidgets.QDialog):
         self._ok_btn.clicked.connect(self.accept)
 
         btn_row.addWidget(self._github_btn)
+        if platform.system() == "Windows":
+            system_info = QtWidgets.QPushButton("System Information")
+            system_info.clicked.connect(self._open_system_information)
+            btn_row.addWidget(system_info)
         btn_row.addStretch()
         btn_row.addWidget(self._ok_btn)
         vl.addLayout(btn_row)
+
+    def _open_system_information(self) -> None:
+        if not start_system_information():
+            QtWidgets.QMessageBox.warning(self, "System Information", "Windows System Information is unavailable.")

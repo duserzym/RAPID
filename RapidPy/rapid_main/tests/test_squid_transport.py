@@ -614,7 +614,7 @@ class RawSquidClientAtomicCommandTests(unittest.TestCase):
         ])
         self.assertTrue(transport.rts)
         self.assertEqual(transport.input_resets, 6)
-        self.assertEqual(sleep.call_args_list, [call(.10), call(.12)])
+        self.assertEqual(sleep.call_args_list, [call(1.0), call(.10), call(.12)])
 
     def test_vrm_rejects_partial_numeric_reply(self) -> None:
         from vrm_logger.squid_serial import SquidCommunicationError, SquidSerialClient

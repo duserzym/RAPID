@@ -6,7 +6,7 @@ serves as the core abstraction boundary for later real-backend adapters.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import dataclasses
 import hashlib
 import json
@@ -308,7 +308,11 @@ def _parse_demag_label(label: str) -> tuple[str, float | None, float | None]:
         where ``bias_mT`` is populated only for labels like ``ARM100_0.5``.
     """
     text = (label or "").strip().upper()
+    from .rockmag_legacy import parse_anisotropy_af
     from .treatment_labels import parse_field_treatment
+    anisotropy = parse_anisotropy_af(text)
+    if anisotropy is not None:
+        return (*anisotropy, None)
     try:
         request = parse_field_treatment(text)
     except ValueError:
@@ -574,6 +578,19 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         # The specimen scale and long-scan limits are outside that operation.
         for field in ('lift_counts_per_cm', 'lift_min_counts', 'lift_floor_counts'):
             profile['motor_station'].pop(field, None)
+        # Preserve recovery identity for existing journals when thermal
+        # protection and alternate channels are inactive.
+        af = profile["af_demag"]
+        af.pop("enable_analysis", None)
+        if not af["temperature_inputs"]:
+            for key in ("temperature_inputs", "temperature_slope", "temperature_offset", "temperature_hot"):
+                af.pop(key)
+        if not af["cooler_enabled"]:
+            af.pop("cooler_enabled")
+            af.pop("cooler_output")
+        for key in ("ramp_dac_chan", "monitor_adc_chan"):
+            if af[key] == 1:
+                af.pop(key)
         return profile
 
     def _acquisition_safety_profile(self):
@@ -1237,6 +1254,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         labels are routed through the adapter-backed IRM/ARM backend.
         Explicit measurement-only labels use the measurement backend contract.
         """
+        from .rockmag_legacy import ANISOTROPY_AF_FAMILIES
         step_type, field_mT, bias_mT = _parse_demag_label(label)
         if label.strip().upper().startswith("RRM"):
             if not self._config.general.nocomm:
@@ -1248,12 +1266,19 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
             self._treatment_label = str(label)
             return
         if not self._config.general.nocomm and (
-            step_type in {"AF", "AFMAX", "AFZ", "ARM"}
+            step_type in {"AF", "AFMAX", "AFZ", "ARM"} | ANISOTROPY_AF_FAMILIES
             or (step_type == "IRM" and field_mT is not None)
         ):
             blockers = self._actuator_blockers(label, step_type, field_mT, bias_mT)
             if blockers:
                 raise HardwareError("; ".join(blockers))
+        if step_type in ANISOTROPY_AF_FAMILIES:
+            if self._config.general.nocomm:
+                self._measurement.set_demag_step(label)
+            else:
+                self._execute_af_treatment(label)
+            self._treatment_label = str(label)
+            return
         if step_type in {"AF", "AFMAX", "AFZ"}:
             from .diagnostic_services import plan_af_demag_command
 
@@ -1353,6 +1378,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
 
     def validate_treatment_plan(self, labels: tuple[str, ...]) -> PreflightResult:
         """Reject live treatment families that have no production actuator."""
+        from .rockmag_legacy import ANISOTROPY_AF_FAMILIES
 
         if self._config.general.nocomm:
             return PreflightResult.pass_ok()
@@ -1364,7 +1390,8 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
                 blockers.extend(self._rrm_blockers(label))
                 continue
             step_type, field_mT, bias_mT = _parse_demag_label(label)
-            if step_type in {"AF", "AFMAX", "AFZ", "ARM"} or (step_type == "IRM" and field_mT is not None):
+            if (step_type in {"AF", "AFMAX", "AFZ", "ARM"} | ANISOTROPY_AF_FAMILIES
+                    or (step_type == "IRM" and field_mT is not None)):
                 blockers.extend(self._actuator_blockers(label, step_type, field_mT, bias_mT))
                 continue
             _thermal_type, temperature_c = _parse_thermal_label(label)
@@ -1399,8 +1426,9 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
     def _actuator_blockers(self, label: str, kind: str, field: float | None, bias: float | None) -> list[str]:
         """Read-only request validation; no connection, ramp, or state mutation."""
         from .diagnostic_services import DiagnosticContractError, plan_af_demag_command, validate_irm_request, validate_arm_request
+        from .rockmag_legacy import ANISOTROPY_AF_FAMILIES
 
-        is_af = kind in {"AF", "AFMAX", "AFZ"}
+        is_af = kind in {"AF", "AFMAX", "AFZ"} | ANISOTROPY_AF_FAMILIES
         is_arm = kind == "ARM"
         backend = getattr(self, "_arm_bias", None) if is_arm else (self._af_demag if is_af else getattr(self,"_pulse_irm",None))
         method = "set_bias_mT" if is_arm else ("apply_calibrated_af" if is_af else "make_circuit")
@@ -1423,8 +1451,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
                     reasons.append(f"actuator readiness unavailable: {exc}")
         try:
             if is_af:
-                from .af_treatment import plan_af_treatment
-                plan_af_treatment(label, self._config.af_demag, self._sample_height())
+                self._plan_af_treatment(label)
             elif kind == "IRM":
                 from .treatment_labels import parse_field_treatment
                 self._plan_pulse_treatment(field, axis=parse_field_treatment(label).axis)
@@ -1479,12 +1506,23 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
             self._pulse_treatment_records.append(record)
             self._finish_safety_operation(token, record)
 
+    def _plan_af_treatment(self, label):
+        from .af_treatment import plan_af_treatment
+        from .rockmag_legacy import ANISOTROPY_AF_FAMILIES, plan_anisotropy_af
+
+        cfg = self._config.af_demag
+        if cfg.ramp_dac_chan != 1 or not 1 <= cfg.monitor_adc_chan <= 16:
+            raise ValueError("Native AF requires DAC 1 for safe zero and a configured ADC in 1..16.")
+        family = _parse_demag_label(label)[0]
+        planner = plan_anisotropy_af if family in ANISOTROPY_AF_FAMILIES else plan_af_treatment
+        return planner(label, cfg, self._sample_height())
+
     def _execute_af_treatment(self, label: str, *, peak_af_mT=None, bias_mT=None) -> None:
-        from .af_treatment import AfTreatmentError, AfTreatmentService, AfTreatmentPlan, plan_af_treatment
+        from .af_treatment import AfTreatmentError, AfTreatmentService, AfTreatmentPlan
         from .squid_transport import MotorTurningController, MotorVerticalController
 
         af_label = label if peak_af_mT is None else f"AFZ{peak_af_mT:g}"
-        plan = plan_af_treatment(af_label, self._config.af_demag, self._sample_height())
+        plan = self._plan_af_treatment(af_label)
         if peak_af_mT is not None:
             plan = AfTreatmentPlan(label, plan.target_position, plan.passes)
         self._ensure_connected()
@@ -1500,7 +1538,12 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         )
         with self._safety_operation("arm" if peak_af_mT is not None else "af", plan, bias_mT=bias_mT) as token:
             try:
-                record = service.execute(plan, sample_id=self._sample_name or "sample", run_id=self._run_id)
+                if self._halt_check is not None and self._halt_check():
+                    raise InterruptedError("AF treatment cancelled before cooling.")
+                cooling = getattr(self._af_demag, "cooling", None)
+                scope = cooling() if callable(cooling) and any(item.ramp.field_mT > 0 for item in plan.passes) else nullcontext()
+                with scope:
+                    record = service.execute(plan, sample_id=self._sample_name or "sample", run_id=self._run_id)
             except AfTreatmentError as exc:
                 self._af_treatment_records.append(exc.record)
                 self._finish_safety_operation(token, exc.record)
@@ -2185,6 +2228,9 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         if pending["family"] == "arm":
             action("bias_clear", lambda: self._arm_bias.clear_bias())
         action("field_recovery", lambda: self._af_demag.recover_field())
+        recover_cooler = getattr(self._af_demag, "recover_cooler", None)
+        if callable(recover_cooler):
+            action("cooler_off", recover_cooler)
         # Transport setup does not move an axis. Every subsequent movement is
         # withheld until both independent field cleanup actions succeed.
         if not errors:

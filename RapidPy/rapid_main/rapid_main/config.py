@@ -235,6 +235,16 @@ class AfDemagConfig:
     bin_folder: str = ""
     boot_file: str = ""
     process_file: str = ""
+    ramp_dac_chan: int = 1
+    monitor_adc_chan: int = 1
+    enable_analysis: bool = False
+    temperature_inputs: list[list[int]] = field(default_factory=list)  # MCC board, channel, range
+    temperature_slope: float = 58.86
+    temperature_offset: float = 289.6
+    temperature_hot: float = 40.0
+    temperature_max_wait_s: float = 1800.0  # RapidPy limit; VB6 waited indefinitely
+    cooler_enabled: bool = False
+    cooler_output: list[int] = field(default_factory=list)  # MCC board, port, bit
 
 
 @dataclass
@@ -246,6 +256,8 @@ class VacuumConfig:
     auto_pump:       bool  = False
     poll_interval:   float = 2.0    # s
     dropoff_delay_s:  float = 1.0    # VB6 DropoffVacuumDelay
+    enabled: bool = True
+    mcc_outputs: dict[str, list[int]] = field(default_factory=dict)
 
 
 @dataclass

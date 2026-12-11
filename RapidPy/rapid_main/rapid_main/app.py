@@ -2470,6 +2470,13 @@ class MainWindow(QtWidgets.QMainWindow):
         fm = mb.addMenu("&File")
         fm.addAction("&New Session", self._new_session)
         fm.addAction("&Load Sample Index…", self._load_sample_from_index)
+        fm.addAction("Round-trip Legacy Rockmag CSV…", self._roundtrip_rockmag_csv)
+        fm.addAction("Export Legacy Measurement Reports…", self._export_legacy_reports)
+        fm.addAction("Export Legacy AF Ramp XML…", self._export_legacy_af_xml)
+        tray = fm.addMenu("Queue Tray")
+        tray.addAction("Place Registry…", self._place_queue_registry)
+        tray.addAction("Shift Slot Assignments…", self._shift_queue_slots)
+        tray.addAction("Select Reruns by Saved Error Angle…", self._select_queue_reruns)
         fm.addAction("&Log Out", self._launch_login)
         fm.addAction("Email &Notifications…", self._launch_notifications)
         companion_menu = fm.addMenu("Mobile &Companion")
@@ -2575,6 +2582,7 @@ class MainWindow(QtWidgets.QMainWindow):
             )
         af_sub.addAction("AF Tuner / ClipTest", self._launch_af_tuner)
         af_sub.addAction("AF Field Calibration", self._launch_af_tuner)
+        af_sub.addAction("Clean Coils…", self._launch_clean_coils)
         irm_sub = dm.addMenu("&IRM / ARM")
         irm_sub.addAction("IRM / ARM Window",       self._launch_irm)
         irm_sub.addAction("IRM Field Calibration", self._launch_irm)
@@ -2583,6 +2591,11 @@ class MainWindow(QtWidgets.QMainWindow):
         dm.addAction("908A &Gaussmeter", self._launch_gaussmeter)
         dm.addAction("Transverse Probe Scan", self._launch_transverse_scan)
         dm.addAction("AF Field Calibration…", self._launch_af_field_calibration)
+        dm.addAction("Transverse Probe Scan with Typed Readings…",
+                     lambda: self._launch_transverse_scan(manual=True, zero=True))
+        dm.addAction("Transverse Probe Scan and Encoder Zero…",
+                     lambda: self._launch_transverse_scan(zero=True))
+        dm.addAction("Read Configured DAQ Channel…", self._read_configured_daq)
         dm.addAction("Susceptibility &Bridge", self._launch_susceptibility_bridge)
         dm.addSeparator()
         dm.addAction("&VRM Data Collection", self._launch_vrm)
@@ -2661,7 +2674,8 @@ class MainWindow(QtWidgets.QMainWindow):
         measurement preflight still block.
         """
         self._vacuum_backend = build_backend_or_unavailable(
-            "Vacuum", build_vacuum_backend, self.config.vacuum, nocomm=nocomm
+            "Vacuum", build_vacuum_backend, self.config.vacuum, nocomm=nocomm,
+            squid_port=self.config.squid.port,
         )
         self._irm_arm_backend = build_backend_or_unavailable(
             "IRM/ARM", build_irm_arm_backend, self.config.irm_arm, nocomm=nocomm
@@ -2991,7 +3005,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._run_owned_dialog(
             "squid",
             "squid_panel",
-            lambda owner: SquidCommDialog(owner, backend=self._squid_backend),
+            lambda owner: SquidCommDialog(
+                owner, backend=self._squid_backend,
+                owns_device=lambda: self._ownership.owner_of("squid") == "squid_panel"),
         )
 
     def _launch_gaussmeter(self) -> None:
@@ -3013,7 +3029,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if process is not None:
             self._hold_external_process_leases(process, [lease], "908A Gaussmeter closed.")
 
-    def _launch_transverse_scan(self) -> None:
+    def _launch_transverse_scan(self, *, manual=False, zero=False) -> None:
         from .panels.transverse_scan import TransverseScanDialog
         from .transverse_scan import HELPER, NativeTransverseScan, SimulatedTransverseScan
 
@@ -3038,9 +3054,90 @@ class MainWindow(QtWidgets.QMainWindow):
                     return self._ownership.acquire_many(resources, HELPER, allow_reentrant=False)
                 return self.acquire_devices(resources, HELPER, allow_reentrant=False)
 
+            if (manual or zero) and not simulated:
+                from .dialogs.transverse_legacy import LegacyTransverseScanDialog
+                return LegacyTransverseScanDialog(parent, station, acquire, manual=manual, zero=zero)
             return TransverseScanDialog(parent, station, acquire, simulated=simulated)
 
         self._run_owned_dialog("transverse_probe", HELPER, create, modal=False)
+
+    def _read_configured_daq(self) -> None:
+        from pathlib import Path
+        from rapidpy_common.mcc_daq import MccDaq
+        from .daq_diagnostics import DaqDiagnostics, read_daq_channels
+
+        source = self.config.motor_station.calibration_source
+        if self.config.general.nocomm or not source:
+            self.set_status("Import the station INI and connect in hardware mode to read configured DAQ channels.")
+            return
+        lease = None
+        try:
+            channels = read_daq_channels(Path(source))
+            key, selected = QtWidgets.QInputDialog.getItem(
+                self, "DAQ Diagnostics", "Configured channel", sorted(channels), 0, False)
+            if not selected:
+                return
+            resources = ("measurement", "changer", "vacuum", "af_demag", "irm")
+            owner = "daq_diagnostics"
+            lease = self.acquire_devices(resources, owner, allow_reentrant=False)
+            service = DaqDiagnostics(channels, mcc_factory=MccDaq,
+                                     adwin=getattr(self._af_demag_backend, "_controller", None),
+                                     owns_station=lambda: all(self._ownership.owner_of(item) == owner
+                                                              for item in resources))
+            value = service.read(key)
+            self.set_status(f"{key} = {value:g}")
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(self, "DAQ Diagnostics", str(exc))
+        finally:
+            if lease is not None:
+                lease.release()
+
+    def _launch_clean_coils(self) -> None:
+        from .af_clean_coils import CleanCoilsService
+        from .diagnostic_services import AfDemagBackendAdapter
+        from .panels.transverse_scan import _ScanThread
+
+        backend = self._af_demag_backend
+        operator = self.config.general.operator
+        if not isinstance(backend, AfDemagBackendAdapter) or not operator.strip():
+            self.set_status("Clean Coils requires a signed-in operator and the live ADwin station.")
+            return
+        service = CleanCoilsService(backend)
+        lease = None
+        try:
+            recovery = service.pending_recovery()
+            label = "Verify Clean Coils Outputs Off" if recovery else "Clean Coils"
+            message = ("Recover the original ADwin and cooler outputs?"
+                       if recovery else "Confirm the coils are clear and ready for axial and transverse maximum-field ramps.")
+            if QtWidgets.QMessageBox.question(self, label, message) != QtWidgets.QMessageBox.StandardButton.Yes:
+                return
+            resources = ("measurement", "changer", "af_demag", "vacuum", "irm")
+            acquire = self._ownership.acquire_many if recovery else self.acquire_devices
+            lease = acquire(resources, "clean_coils", allow_reentrant=False)
+            operation = service.recover if recovery else lambda **options: service.run(operator=operator, **options)
+            dialog = QtWidgets.QProgressDialog(label, "Stop", 0, 0, self)
+            dialog.setWindowModality(QtCore.Qt.WindowModality.ApplicationModal)
+            dialog.setMinimumDuration(0)
+            if recovery:
+                dialog.setCancelButton(None)
+            worker = _ScanThread(operation, dialog)
+            loop = QtCore.QEventLoop(dialog)
+            dialog.canceled.connect(worker.cancel.set)
+            worker.progress.connect(dialog.setLabelText)
+            worker.finished.connect(loop.quit)
+            dialog.show()
+            worker.start()
+            loop.exec()
+            worker.wait()
+            dialog.close()
+            if worker.error:
+                raise RuntimeError(worker.error)
+            self.set_status(f"{label} complete. Outputs verified off.")
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(self, "Clean Coils", str(exc))
+        finally:
+            if lease is not None:
+                lease.release()
 
     def _launch_af_field_calibration(self) -> None:
         from .dialogs.af_field_calibration import AfFieldCalibrationDialog
@@ -4300,6 +4397,162 @@ class MainWindow(QtWidgets.QMainWindow):
         }
         if key in mapping:
             self._nav_select(mapping[key])
+
+    def _export_legacy_af_xml(self) -> None:
+        from .legacy_reports import write_af_xml_log
+
+        backends = (self._af_demag_backend, getattr(self._measurement_backend, "_af_demag", None))
+        entries = [entry for backend in dict.fromkeys(backends)
+                   for entry in getattr(backend, "ramp_xml_entries", lambda: ())()]
+        if not entries:
+            self.set_status("No completed ADwin ramps are available in this session.")
+            return
+        target, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save AF Ramp XML", "", "XML (*.xml)")
+        if target:
+            try:
+                write_af_xml_log(target, sorted(entries, key=lambda entry: entry.get("ramp_started")))
+                self.set_status(f"Exported {len(entries)} AF ramps.")
+            except Exception as exc:
+                QtWidgets.QMessageBox.warning(self, "Legacy AF Ramp XML", str(exc))
+
+    def _export_legacy_reports(self) -> None:
+        from .legacy_reports import export_measurement_reports
+
+        source, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Choose Published Measurement Provenance", "", "Provenance (provenance.json)")
+        if not source:
+            return
+        target, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Save Paginated Measurement Report", "", "Text report (*.txt)")
+        if target:
+            try:
+                count = export_measurement_reports(source, target)
+                self.set_status(f"Exported the paginated report and {count} treatment STAT tables.")
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                QtWidgets.QMessageBox.warning(self, "Legacy Measurement Reports", str(exc))
+
+    def _roundtrip_rockmag_csv(self) -> None:
+        from .rockmag_legacy import load_legacy_routine, save_legacy_routine
+
+        source, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Import Legacy Rockmag Routine", "", "CSV (*.csv)")
+        if not source:
+            return
+        try:
+            steps = load_legacy_routine(source)
+            target, _ = QtWidgets.QFileDialog.getSaveFileName(
+                self, f"Export {len(steps)} Rockmag Steps", str(Path(source).with_stem(Path(source).stem + "-export")),
+                "CSV (*.csv)")
+            if target:
+                save_legacy_routine(target, steps)
+                self.set_status(f"Exported {len(steps)} legacy Rockmag steps.")
+        except (OSError, ValueError) as exc:
+            QtWidgets.QMessageBox.warning(self, "Legacy Rockmag Routine", str(exc))
+
+    def _tray_configuration(self):
+        from .queue_station import QueueStationGeometry
+
+        return QueueStationGeometry.from_config(self.config, use_xy_table=self.config.motor_station.use_xy_table)
+
+    def _tray_rows(self):
+        from .panels.sample_queue import _parse_hole
+
+        rows = self._sample_queue.row_snapshot()
+        samples = []
+        for index, row in enumerate(rows):
+            hole, error = _parse_hole(row["position"])
+            if error:
+                raise ValueError(error)
+            samples.append(QueueSample(row["sample_name"], row["sample_set"], hole,
+                                       source_file=row.get("source_file", ""), row_id=str(index)))
+        return rows, samples
+
+    def _place_queue_registry(self) -> None:
+        from .tray_operations import place_registry
+
+        if self._has_active_automation():
+            self.set_status("Finish active automation before placing a registry.")
+            return
+        dialog = SampleSelectDialog(self)
+        if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted or dialog.registrations is None:
+            return
+        try:
+            geometry = self._tray_configuration()
+            first, ok = QtWidgets.QInputDialog.getInt(self, "Place Registry", "Starting slot",
+                                                       geometry.slot_min, geometry.slot_min, geometry.slot_max)
+            if not ok or self._has_active_automation():
+                return
+            _, samples = self._tray_rows()
+            placements = place_registry(dialog.registrations, geometry, first,
+                                        ascending=self._sample_queue._order_radios[0].isChecked(),
+                                        occupied={item.hole for item in samples})
+            source = str(dialog.source_path.resolve())
+            defaults = dialog.queue_defaults
+            treatment = defaults.resolve_treatment(" → ".join(self._sequence_labels) or "NRM")
+            options = dict(do_up=defaults.do_up, do_both=defaults.do_both, avg_steps=defaults.avg_steps)
+            self._sample_queue.check_index_queue_settings(source, treatment, **options)
+            for slot, entry in placements:
+                self._sample_queue.add_sample(position=f"A{slot}", name=entry.specimen_name, treatment=treatment,
+                                              source_file=source, sample_set=entry.sample_set, **options)
+            self._save_queue_state()
+            self._nav_select(1)
+            self.set_status(f"Placed {len(placements)} specimens. Review the assignments before loading the tray.")
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(self, "Place Registry", str(exc))
+
+    def _shift_queue_slots(self) -> None:
+        from .tray_operations import shift_assignments
+
+        if self._has_active_automation():
+            self.set_status("Finish active automation before shifting slots.")
+            return
+        try:
+            geometry = self._tray_configuration()
+            request, ok = QtWidgets.QInputDialog.getText(
+                self, "Shift Slot Assignments", "Enter first slot, last slot, signed offset")
+            if not ok or self._has_active_automation():
+                return
+            first, last, offset = (int(value) for value in request.split(","))
+            rows, samples = self._tray_rows()
+            shifted = shift_assignments(samples, geometry, first, last, offset)
+            for row, old, new in zip(rows, samples, shifted):
+                if old.hole != new.hole:
+                    row["position"] = f"A{new.hole}"
+            self._sample_queue.load_rows(rows)
+            self._save_queue_state()
+            self._nav_select(1)
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(self, "Shift Slot Assignments", str(exc))
+
+    def _select_queue_reruns(self) -> None:
+        from .tray_operations import scan_saved_error_angles
+
+        if self._has_active_automation():
+            self.set_status("Finish active automation before selecting saved-data reruns.")
+            return
+        threshold, ok = QtWidgets.QInputDialog.getDouble(
+            self, "Select Reruns", "Saved error angle threshold (degrees)", 8.0, 0.0, 999.9, 1)
+        if not ok or self._has_active_automation():
+            return
+        try:
+            rows, samples = self._tray_rows()
+            directory = self.config.general.data_dir or Path.home() / "RAPID_data"
+            candidates = [sample for sample, row in zip(samples, rows) if row["status"] in {"Done", "Error"}]
+            selected, unreadable = scan_saved_error_angles(candidates, threshold, data_dir=directory)
+            selected_rows = [rows[int(sample.row_id)] for sample in selected]
+            if selected_rows and QtWidgets.QMessageBox.question(
+                self, "Select Reruns",
+                f"Set {len(selected_rows)} samples with errors above {threshold:g}° to Pending? "
+                f"{len(unreadable)} saved files could not be read.",
+            ) == QtWidgets.QMessageBox.StandardButton.Yes and not self._has_active_automation():
+                for row in selected_rows:
+                    row["status"] = "Pending"
+                self._sample_queue.load_rows(rows)
+                self._save_queue_state()
+                self._nav_select(1)
+            elif not selected_rows:
+                self.set_status(f"No saved error exceeded {threshold:g}°. Unreadable files: {len(unreadable)}.")
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(self, "Select Reruns", str(exc))
 
     def _load_sample_from_index(self) -> bool:
         """Load a real sample index and add one operator-selected row to the queue."""

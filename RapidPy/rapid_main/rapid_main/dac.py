@@ -11,6 +11,38 @@ from dataclasses import dataclass
 from typing import Any
 
 
+def write_verified_bit(daq, port: int, bit: int, high: bool) -> int:
+    """Drive an MCC output and require independent digital readback."""
+    daq.digital_output(port, bit, high)
+    observed = daq.digital_input(port, bit)
+    if type(observed) not in (int, bool) or observed != int(high):
+        raise RuntimeError(f"MCC board {daq.board} port {port} bit {bit} output is unverified.")
+    return int(observed)
+
+
+class MccVacuumOutputs:
+    """Low-level pump/valve I/O for a caller that owns vacuum and release authority."""
+
+    def __init__(self, bindings, *, daq_factory):
+        self.bindings = {name: tuple(values) for name, values in bindings.items()}
+        if (set(self.bindings) != {"pump", "valve"} or len(set(self.bindings.values())) != 2
+                or any(len(values) != 3 or any(type(value) is not int or value < 0 for value in values)
+                       for values in self.bindings.values())):
+            raise ValueError("Vacuum requires distinct explicit MCC pump and valve bits.")
+        self._daq_factory = daq_factory
+        self._boards = {}
+
+    def write(self, output, enabled):
+        if type(enabled) is not bool:
+            raise ValueError("Vacuum output requires an explicit boolean state.")
+        board, port, bit = self.bindings[output]
+        if board not in self._boards:
+            self._boards[board] = self._daq_factory(board)
+        readback = write_verified_bit(self._boards[board], port, bit, enabled)
+        return {"transport": "mcc", "output": output, "board": board, "port": port, "bit": bit,
+                "requested": int(enabled), "readback": readback}
+
+
 @dataclass(frozen=True)
 class DacChannelConfig:
     """Configuration for one analog output channel."""

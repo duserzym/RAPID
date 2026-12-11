@@ -925,6 +925,7 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         cfg: AfDemagConfig | None = None,
         *,
         controller: object | None = None,
+        thermal=None,
     ) -> None:
         super().__init__(simulated=False)
         self._cfg = cfg or AfDemagConfig()
@@ -934,7 +935,11 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         self._controller = controller
         self._last_result = None
         self._status = "AF ADwin backend not connected"
+        self._ramp_xml = []
         self._halt_check = None
+        from .af_thermal import AfThermalProtection
+        self._thermal = thermal if thermal is not None else AfThermalProtection(
+            self._cfg, notify=self._communication_logger.info)
         self._connect()
 
     def _connect(self) -> None:
@@ -942,7 +947,9 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
             raise HardwareUnavailableError("AF ADwin classes are unavailable on this host.")
         try:
             if self._controller is None:
-                board = AdwinBoardConfig(board_num=int(self._cfg.board) or 1)
+                board = AdwinBoardConfig(board_num=int(self._cfg.board) or 1,
+                                         ramp_dac_chan=self._cfg.ramp_dac_chan,
+                                         monitor_adc_chan=self._cfg.monitor_adc_chan)
                 for name in ("bin_folder", "boot_file", "process_file"):
                     if getattr(self._cfg, name):
                         setattr(board, name, getattr(self._cfg, name))
@@ -981,6 +988,9 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         verified = plan_calibrated_af_ramp(ramp.label, ramp.field_mT, ramp.coil, self._cfg)
         if verified != ramp:
             raise HardwareError("AF calibration changed after treatment planning; rebuild the plan.")
+        return self._apply_verified_ramp(ramp, cancelled=self._halt_check)
+
+    def _apply_verified_ramp(self, ramp, *, cancelled):
         request = AdwinRampRequest(
             slope_up=ramp.slope_up_vps,
             slope_down=ramp.slope_down_vps,
@@ -997,8 +1007,8 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         payload = _adwin_ramp_request_payload(request)
         self._communication_logger.sent(payload, detail=f"AF treatment {ramp.label}; coil={ramp.coil}; calibration={ramp.calibration_source}")
         try:
-            options = {"should_cancel": self._halt_check} if self._halt_check is not None else {}
-            self._last_result = self._controller.run_ramp(request, **options)
+            options = {"should_cancel": cancelled} if cancelled is not None else {}
+            self._last_result = self._run_protected_ramp(request, field=f"{ramp.field_mT:g} mT", **options)
             result_payload = _adwin_ramp_result_payload(self._last_result)
         except Exception as exc:
             self._status = f"AF treatment failed: {exc}"
@@ -1019,6 +1029,37 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
     def set_halt_check(self, check) -> None:
         self._halt_check = check
 
+    def cooling(self):
+        return self._thermal.cooling()
+
+    def verify_cooler_off(self):
+        self._thermal.verify_cooler_off()
+
+    def recover_cooler(self):
+        self._thermal.recover_cooler()
+
+    def _run_protected_ramp(self, request, *, field="", **options):
+        if self._cfg.ramp_dac_chan != 1:
+            raise HardwareError("The shipped native AF process requires DAC 1 for verified safe zero.")
+        cancelled = options.get("should_cancel")
+        if cancelled is not None and cancelled():
+            raise InterruptedError("AF ramp cancelled before cooling.")
+        with self.cooling():
+            self._thermal.wait_before_ramp(cancelled)
+            result = self._controller.run_ramp(request, **options)
+        times = getattr(self._controller, "last_ramp_times", None)
+        if isinstance(times, tuple) and len(times) == 2:
+            from .legacy_reports import af_ramp_xml
+            try:
+                self._ramp_xml.append(af_ramp_xml(request, result, self._controller.board, self._controller.limits,
+                                                 started=times[0], ended=times[1], field=field, successful=True))
+            except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                self._communication_logger.error(f"AF ramp XML could not be recorded: {exc}")
+        return result
+
+    def ramp_xml_entries(self):
+        return tuple(self._ramp_xml)
+
     def run_field_calibration_point(self, coil, drive_v, *, cancelled):
         if self._controller is None:
             raise HardwareError("AF ADwin backend is not connected.")
@@ -1027,7 +1068,7 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         request = plan_af_calibration_ramp(coil, drive_v, self._cfg)
         self._communication_logger.sent(_adwin_ramp_request_payload(request), detail=f"AF calibration · {coil}")
         try:
-            result = self._controller.run_ramp(request, should_cancel=cancelled, capture_monitor_peak=True)
+            result = self._run_protected_ramp(request, should_cancel=cancelled, capture_monitor_peak=True)
             self._communication_logger.received(_adwin_ramp_result_payload(result), detail=f"AF calibration · {coil}")
         except Exception as exc:
             self._communication_logger.error(f"AF calibration failed: {exc}")
@@ -1037,7 +1078,11 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
     def recover_field(self) -> str:
         if self._controller is None:
             raise HardwareError("AF ADwin backend is not connected.")
-        self._controller.recover_safe_field()
+        try:
+            self._controller.recover_safe_field()
+        finally:
+            if not self._thermal.cooler_active:
+                self._thermal.verify_cooler_off()
         self._status = "AF processes stopped, ramp output zeroed and relay clear verified."
         self._communication_logger.info(self._status)
         return self._status
@@ -1051,6 +1096,8 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         self._communication_logger.sent(payload, detail="AF safe field reset")
         try:
             relay_word = self._controller.set_af_relays("off", one_chan_on=True)
+            if not self._thermal.cooler_active:
+                self._thermal.verify_cooler_off()
         except Exception as exc:
             self._status = f"AF safe field reset failed: {exc}"
             self._communication_logger.error(
@@ -1338,6 +1385,32 @@ class SquidBackendAdapter(_BaseBackend, SquidBackend):
     def read_raw_xyz(self) -> tuple[float, float, float]:
         self._ensure_connected()
         return self.raw_client.read_xyz_raw()
+
+    def run_legacy_diagnostic(self, action, *, owns_device, axis="X", rate="1"):
+        """Execute a named VB6 action under the caller's SQUID lease."""
+        from rapidpy_common.hardware_safety import HardwareSafetyStore, default_safety_path
+
+        if action not in {"initialize", "count", "dvm", "range", "set_rate"}:
+            raise DiagnosticContractError(f"Unknown SQUID action: {action!r}.")
+        if owns_device() is not True:
+            raise DiagnosticContractError("The SQUID diagnostic requires exclusive device ownership.")
+        axis = str(axis).strip().upper()
+        if action != "initialize" and axis not in {"X", "Y", "Z"}:
+            raise DiagnosticContractError("Select one SQUID axis for this diagnostic.")
+        if action == "set_rate" and rate not in {"1", "F", "T", "H", "E"}:
+            raise DiagnosticContractError("Select a legacy SQUID rate.")
+        store = HardwareSafetyStore(default_safety_path())
+        with store.operation_lease():
+            if store.pending() is not None or owns_device() is not True:
+                raise DiagnosticContractError("Recover the original station operation before running SQUID diagnostics.")
+            self.connect_for_acquisition()
+            if action == "initialize":
+                self._baseline_raw = None
+                return self.raw_client.initialize_legacy()
+            if action == "set_rate":
+                self._baseline_raw = None
+                return self.raw_client.set_range(axis, rate)
+            return self.raw_client.read_legacy_diagnostic(axis, action)
 
     def read_susceptibility(self) -> float:
         raise DiagnosticContractError(
@@ -2464,6 +2537,10 @@ class VacuumBackendAdapter(_BaseBackend, VacuumBackend):
         self._state_lock = threading.RLock()
         self._operation_active = False
         self.output_state_known = False
+        if not self._cfg.enabled:
+            raise HardwareUnavailableError("Vacuum is disabled by the station settings.")
+        if self._cfg.mcc_outputs:
+            raise HardwareUnavailableError("This vacuum configuration requires MCC-aware queue ownership and recovery.")
         if VacuumController is None:
             raise HardwareUnavailableError("Vacuum controller dependency is unavailable.")
         if not str(self._cfg.port).strip():
@@ -2712,6 +2789,7 @@ def build_vacuum_backend(
     *,
     nocomm: bool = False,
     allow_simulation_fallback: bool = False,
+    squid_port: str = "",
 ) -> VacuumBackend:
     """Build a vacuum backend for the configured mode.
 
@@ -2720,6 +2798,11 @@ def build_vacuum_backend(
     """
     if nocomm:
         return VacuumNoCommBackend(cfg)
+    if squid_port and str(cfg.port).strip().upper() == str(squid_port).strip().upper():
+        raise HardwareUnavailableError(
+            f"Vacuum serial port {cfg.port} is the SQUID port. Import the station INI "
+            "or set the vacuum port in Settings before leaving No-Comm."
+        )
     try:
         return VacuumBackendAdapter(cfg)
     except Exception as exc:

@@ -1,0 +1,54 @@
+from pathlib import Path
+import unittest
+
+from rapid_main.config import AppConfig
+from rapid_main.dac import MccVacuumOutputs
+from rapid_main.diagnostic_services import HardwareUnavailableError, VacuumBackendAdapter
+from rapid_main.legacy_ini import import_vb6_ini
+
+
+class MccVacuumTest(unittest.TestCase):
+    def test_station_bindings_and_no_serial_fallback(self):
+        config = AppConfig()
+        ini = Path(__file__).resolve().parents[3] / "VB6" / "settings" / "Paleomag_v3.INI"
+        import_vb6_ini(config, ini)
+        self.assertTrue(config.vacuum.enabled)
+        self.assertEqual(config.vacuum.port, "")
+        self.assertEqual(config.vacuum.mcc_outputs, {"pump": [0, 1, 5], "valve": [0, 1, 6]})
+        for port in ("", "COM5"):
+            config.vacuum.port = port
+            with self.assertRaisesRegex(HardwareUnavailableError, "MCC-aware"):
+                VacuumBackendAdapter(config.vacuum)
+
+    def test_mcc_active_high_and_readback(self):
+        events = []
+
+        class Daq:
+            board = 0
+            readback = 0
+
+            def digital_output(self, port, bit, high):
+                events.append(("write", port, bit, high))
+
+            def digital_input(self, port, bit):
+                events.append(("read", port, bit))
+                return self.readback
+
+        daq = Daq()
+        outputs = MccVacuumOutputs({"pump": [0, 1, 5], "valve": [0, 1, 6]},
+                                   daq_factory=lambda board: daq)
+        self.assertEqual(events, [])
+        self.assertEqual(outputs.write("valve", False), {
+            "transport": "mcc", "output": "valve", "board": 0, "port": 1, "bit": 6,
+            "requested": 0, "readback": 0,
+        })
+        self.assertEqual(events, [("write", 1, 6, False), ("read", 1, 6)])
+        with self.assertRaisesRegex(RuntimeError, "unverified"):
+            outputs.write("pump", True)
+        daq.readback = 1
+        self.assertEqual(outputs.write("pump", True)["readback"], 1)
+
+    def test_rejects_aliasing_pump_and_valve(self):
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            MccVacuumOutputs({"pump": [0, 1, 5], "valve": [0, 1, 5]},
+                             daq_factory=lambda board: self.fail("Unexpected DAQ construction"))

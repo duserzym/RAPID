@@ -46,6 +46,23 @@ def _value(cfg: configparser.ConfigParser, section: str, key: str) -> str | None
     return None if raw is None else str(raw).strip()
 
 
+def _mcc_binding(parser, key, kind, board_property):
+    reference = _value(parser, "Channels", key) or ""
+    match = re.fullmatch(rf"{kind}-(\d+)-CH\d+", reference)
+    try:
+        index = match.group(1)
+        if int(_value(parser, "Boards", "CommProtocol" + index)) != 1:
+            raise ValueError("not MCC")
+        board = int(_value(parser, "Boards", "BoardNum" + index))
+        channel = int((_value(parser, "Boards", reference) or "").split(",")[1])
+        setting = int(_value(parser, "Boards", board_property + index))
+        if min(board, channel, setting) < 0:
+            raise ValueError("negative binding")
+        return [board, channel, setting] if kind == "AI" else [board, setting, channel]
+    except (AttributeError, TypeError, ValueError, IndexError) as exc:
+        raise ValueError(f"{key} requires an explicit MCC {kind} board/channel mapping.") from exc
+
+
 def _parse_bool(raw: str | None, *, default: bool, section_key: str, field: str, warnings: list[str]) -> bool:
     if raw is None:
         return default
@@ -329,6 +346,51 @@ def import_vb6_ini(config: AppConfig, path: str | Path) -> LegacyIniImportReport
     # AF controls
     af_section = "AF"
     af = config.af_demag
+    af.temperature_inputs = []
+    for index in (1, 2):
+        flag, key = f"EnableT{index}", f"AnalogT{index}"
+        raw = _value(parser, "Modules", flag)
+        if raw is not None:
+            mark_mapped("Modules", flag, "af_demag.temperature_inputs")
+        if _parse_bool(raw, default=False, section_key="Modules", field=flag, warnings=warnings):
+            try:
+                af.temperature_inputs.append(_mcc_binding(parser, key, "AI", "RangeType"))
+                mark_mapped("Channels", key, "af_demag.temperature_inputs")
+            except ValueError as exc:
+                af.temperature_inputs.append([])
+                warnings.append(str(exc))
+    for key, name, default in (
+        ("TSlope", "temperature_slope", 58.86), ("Toffset", "temperature_offset", 289.6),
+        ("Thot", "temperature_hot", 40.0),
+    ):
+        raw = _value(parser, "AF", key)
+        value = default if raw is None else _parse_float(raw, default=0, section_key="AF", field=key, warnings=warnings)
+        setattr(af, name, value)
+        if raw is not None:
+            mark_mapped("AF", key, "af_demag." + name)
+    cooler = _value(parser, "Modules", "EnableDegausserCooler")
+    cooling = _value(parser, "Vacuum", "DoDegausserCooling")
+    # VB6 switches the degausser cooler for a whole Rockmag run, never per AF
+    # ramp. RapidPy only offers per-ramp cooling, so an import records the bit
+    # and leaves cooling off; the operator enables it explicitly.
+    vb6_cooling = (cooler in (None, "True") and cooling == "True")
+    af.cooler_enabled = False
+    af.cooler_output = []
+    if cooler is not None:
+        mark_mapped("Modules", "EnableDegausserCooler", "af_demag.cooler_output")
+    if cooling is not None:
+        mark_mapped("Vacuum", "DoDegausserCooling", "af_demag.cooler_output")
+    if vb6_cooling:
+        try:
+            af.cooler_output = _mcc_binding(parser, "DegausserToggle", "DO", "DOutPortType")
+            mark_mapped("Channels", "DegausserToggle", "af_demag.cooler_output")
+            warnings.append(
+                "Degausser cooler bit imported but left off: VB6 runs it per Rockmag run, "
+                "RapidPy per AF ramp. Enable af_demag.cooler_enabled only after checking "
+                "the bit's readback with Read Configured DAQ Channel."
+            )
+        except ValueError as exc:
+            warnings.append(f"Channels.DegausserToggle: {exc}")
     units = (_value(parser, "AF", "AFUnits") or "").upper()
     field_factor = {"G": 0.1, "GAUSS": 0.1, "OE": 0.1, "OERSTED": 0.1, "MT": 1.0}.get(units)
     if field_factor is None:
@@ -391,6 +453,9 @@ def import_vb6_ini(config: AppConfig, path: str | Path) -> LegacyIniImportReport
     if enabled is not None:
         af.enabled = _parse_bool(enabled, default=False, section_key="Modules", field="EnableAF", warnings=warnings)
         mark_mapped("Modules", "EnableAF", "af_demag.enabled")
+    af.enable_analysis = _value(parser, "Modules", "EnableAFAnalysis") == "True"
+    if _value(parser, "Modules", "EnableAFAnalysis") is not None:
+        mark_mapped("Modules", "EnableAFAnalysis", "af_demag.enable_analysis")
     # Resolve the named legacy relay through its board channel entry, not the
     # ordinal in the symbolic DO reference (the two can differ).
     relay_board = None
@@ -418,11 +483,27 @@ def import_vb6_ini(config: AppConfig, path: str | Path) -> LegacyIniImportReport
                 warnings.append(f"{key}: {exc}")
     wave_count = _parse_int(_value(parser, "WaveForms", "WaveFormCount"), default=0,
                             section_key="WaveForms", field="WaveFormCount", warnings=warnings)
+    af.ramp_dac_chan, af.monitor_adc_chan = 1, 1
     for index in range(max(0, min(wave_count, 10000))):
-        if (_value(parser, "WaveForms", f"WaveName{index}") or "").upper() == "AFRAMPUP":
+        wave = (_value(parser, "WaveForms", f"WaveName{index}") or "").upper()
+        if wave == "AFRAMPUP":
             af.io_rate_hz = _parse_float(_value(parser, "WaveForms", f"IORate{index}"), default=0,
                                         section_key="WaveForms", field=f"IORate{index}", warnings=warnings)
             mark_mapped("WaveForms", f"IORate{index}", "af_demag.io_rate_hz")
+        if wave in {"AFRAMPUP", "AFMONITOR"}:
+            kind, name = ("AO", "ramp_dac_chan") if wave == "AFRAMPUP" else ("AI", "monitor_adc_chan")
+            key = f"Chan{index}"
+            reference = _value(parser, "WaveForms", key) or ""
+            try:
+                board_index = re.fullmatch(rf"{kind}-(\d+)-CH\d+", reference).group(1)
+                if (int(_value(parser, "Boards", "CommProtocol" + board_index)) != 2
+                        or int(_value(parser, "Boards", "BoardNum" + board_index)) != af.board):
+                    raise ValueError("AF wave channel is on a different board")
+                setattr(af, name, int((_value(parser, "Boards", reference) or "").split(",")[1]))
+                mark_mapped("WaveForms", key, "af_demag." + name)
+            except (AttributeError, TypeError, ValueError, IndexError):
+                setattr(af, name, -1)
+                warnings.append(f"{wave} requires an explicit channel on the configured ADwin board.")
     raw = _value(parser, af_section, "AFWait")
     if raw is not None:
         config.af_demag.settle = _parse_float(
@@ -632,6 +713,28 @@ def import_vb6_ini(config: AppConfig, path: str | Path) -> LegacyIniImportReport
 
     # Vacuum
     vac_section = "Vacuum"
+    config.vacuum.enabled = _value(parser, "Modules", "EnableVacuum") in (None, "True")
+    config.vacuum.mcc_outputs = {}
+    for key, name in (("MotorToggle", "pump"), ("VacuumToggleA", "valve")):
+        if _value(parser, "Channels", key) is not None:
+            try:
+                config.vacuum.mcc_outputs[name] = _mcc_binding(parser, key, "DO", "DOutPortType")
+                mark_mapped("Channels", key, f"vacuum.mcc_outputs.{name}")
+            except ValueError as exc:
+                config.vacuum.mcc_outputs[name] = []
+                warnings.append(str(exc))
+    if af.cooler_output:
+        for key in ("MotorToggle", "VacuumToggleA", "ARMSet", "IRMFire", "IRMTrim"):
+            try:
+                binding = _mcc_binding(parser, key, "DO", "DOutPortType")
+            except ValueError:
+                continue
+            if af.cooler_output == binding:
+                af.cooler_output = []
+                warnings.append(f"DegausserToggle shares an output with {key}; AF cooler is blocked.")
+                break
+    if _value(parser, "Modules", "EnableVacuum") is not None:
+        mark_mapped("Modules", "EnableVacuum", "vacuum.enabled")
     raw = _value(parser, vac_section, 'DropoffVacuumDelay')
     delay = 1.0 if raw is None else _parse_float(raw, default=-1.0,
         section_key=vac_section, field='DropoffVacuumDelay', warnings=warnings)

@@ -25,9 +25,12 @@ class SquidCommDialog(QtWidgets.QDialog):
         self,
         parent: QtWidgets.QWidget | None = None,
         backend: SquidBackend | None = None,
+        *,
+        owns_device=None,
     ) -> None:
         super().__init__(parent)
         self._backend: SquidBackend = backend or SquidNoCommBackend()
+        self._owns_device = owns_device
         self.setObjectName("glassDialog")
         self.setWindowTitle("SQUID Communication Settings")
         self.setAccessibleName("SQUID communication settings")
@@ -180,6 +183,22 @@ class SquidCommDialog(QtWidgets.QDialog):
         test_row.addWidget(self._status_lbl, 1)
         vl.addLayout(test_row)
 
+        if self._owns_device is not None and callable(getattr(self._backend, "run_legacy_diagnostic", None)):
+            legacy = QtWidgets.QHBoxLayout()
+            self._legacy_action = QtWidgets.QComboBox()
+            for label, action in (("Initialize all axes", "initialize"), ("Read count", "count"),
+                                  ("Read DVM", "dvm"), ("Read range", "range"), ("Set control rate", "set_rate")):
+                self._legacy_action.addItem(label, action)
+            self._legacy_axis = QtWidgets.QComboBox()
+            self._legacy_axis.addItems(["X", "Y", "Z"])
+            self._legacy_rate = QtWidgets.QComboBox()
+            self._legacy_rate.addItems(["1", "F", "T", "H", "E"])
+            run_legacy = QtWidgets.QPushButton("Run SQUID Diagnostic")
+            run_legacy.clicked.connect(self._run_legacy)
+            for widget in (self._legacy_action, self._legacy_axis, self._legacy_rate, run_legacy):
+                legacy.addWidget(widget)
+            vl.addLayout(legacy)
+
         self._button_box = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel
         )
@@ -299,6 +318,17 @@ class SquidCommDialog(QtWidgets.QDialog):
             level,
             accessible_name="SQUID connection status",
         )
+
+    def _run_legacy(self) -> None:
+        action = self._legacy_action.currentData()
+        try:
+            result = self._backend.run_legacy_diagnostic(
+                action, owns_device=self._owns_device, axis=self._legacy_axis.currentText(),
+                rate=self._legacy_rate.currentText())
+        except Exception as exc:
+            self._set_status(str(exc), "error")
+        else:
+            self._set_status(str(result), "ready")
 
     def _test_connection(self) -> None:
         try:
