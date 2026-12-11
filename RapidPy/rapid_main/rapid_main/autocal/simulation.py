@@ -18,7 +18,7 @@ def seed_practice_station(config):
     """Prepare an isolated AF profile for No-Comm with no installed station calibration."""
     af = AfDemagConfig(
         enabled=True, coil_position=-1000, calibration_source="No-Comm practice profile",
-        axial_relay_bit=1, transverse_relay_bit=2, io_rate_hz=1000, hold_peak_periods=5,
+        io_rate_hz=1000, hold_peak_periods=5,
         ramp_up_min_ms=100, ramp_up_max_ms=200, ramp_down_min_periods=5,
         ramp_down_max_periods=30, ramp_down_periods_per_v=20,
     )

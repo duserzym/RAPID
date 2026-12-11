@@ -20,7 +20,6 @@ def configured(*, active=False):
     cfg.motor_station.lift_counts_per_cm = 100
     af = cfg.af_demag
     af.enabled, af.coil_position, af.calibration_source = True, -1000, "station wiring"
-    af.axial_relay_bit, af.transverse_relay_bit = 1, 2
     af.io_rate_hz, af.hold_peak_periods = 1000, 5
     af.ramp_up_min_ms, af.ramp_up_max_ms = 100, 200
     af.ramp_down_min_periods, af.ramp_down_max_periods, af.ramp_down_periods_per_v = 5, 30, 20

@@ -10,7 +10,7 @@ from tests.acquisition_fakes import FakeClock
 
 def circuit_config(**overrides):
     values = dict(board=0,dac_channel=1,capacitor_adc_channel=0,fire_bit=1,trim_bit=3,
-                  relay_board=1,irm_relay_bit=0,axial_relay_bit=1,transverse_relay_bit=2,
+                  relay_board=1,irm_relay_bit=4,
                   charge_timeout_s=1,discharge_timeout_s=1,coil_position=-20000)
     values.update(overrides)
     return pulse_config(**values)
@@ -43,7 +43,7 @@ class PulseCircuitTests(unittest.TestCase):
         self.assertTrue(record.fired)
         self.assertTrue(record.safe_state_confirmed)
         self.assertEqual(record.schema,"rapidpy.irm.pulse.v1")
-        self.assertIn(("relays",5),self.journal)
+        self.assertIn(("relays",21),self.journal)
         self.assertEqual(self.journal[-1],("relays",0))
         phases = [p.name for p in record.phases]
         self.assertEqual(phases.count("charge_readback"),3)
@@ -54,7 +54,7 @@ class PulseCircuitTests(unittest.TestCase):
     def test_backfield_changes_polarity_relay_instead_of_negative_dac_voltage(self):
         record = self.run_plan(self.circuit(backfield_enabled=True),-50)
         self.assertTrue(record.plan.backfield)
-        self.assertIn(("relays",4),self.journal)
+        self.assertIn(("relays",5),self.journal)
         self.assertTrue(all(entry[1]>=0 for entry in self.journal if entry[0]=="dac"))
 
     def test_charge_timeout_never_fires_and_keeps_failure_evidence(self):
@@ -79,7 +79,7 @@ class PulseCircuitTests(unittest.TestCase):
         self.assertTrue(outcome.exception.record.fired)
         self.assertFalse(outcome.exception.record.discharged)
         self.assertFalse(outcome.exception.record.safe_state_confirmed)
-        self.assertEqual(self.word,5)
+        self.assertEqual(self.word,21)
 
     def test_relay_mismatch_blocks_charge_and_firing(self):
         circuit = self.circuit()

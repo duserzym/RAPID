@@ -68,7 +68,7 @@ class ZeroIrmTests(unittest.TestCase):
         service = self.fixture("transverse")
         record = self.execute(service)
         self.assertEqual(record.circuit.plan.fire_hold_s, 3)
-        self.assertIn(("relay", 3), self.log)
+        self.assertIn(("relay", 19), self.log)
         self.assertGreaterEqual(sum(self.clock.slept), 9)
 
     def test_direct_zero_without_load_lifecycle_fails_before_all_outputs(self):

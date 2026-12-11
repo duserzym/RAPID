@@ -29,6 +29,8 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from rapidpy_common.af_relay_settings import AXIAL_RELAY_MASK, TRANSVERSE_RELAY_MASK, station_relay_masks
+
 
 CONFIG_BACKUP_SCHEMA = "rapidpy.config.backup.v1"
 
@@ -185,8 +187,8 @@ class PulseIrmConfig:
     trim_bit: int = -1
     relay_board: int = -1
     irm_relay_bit: int = -1
-    axial_relay_bit: int = -1
-    transverse_relay_bit: int = -1
+    axial_relay_mask: int = AXIAL_RELAY_MASK
+    transverse_relay_mask: int = TRANSVERSE_RELAY_MASK
     charge_timeout_s: float = 90
     discharge_timeout_s: float = 30
     discharged_max_v: float = 10  # legacy zero-field charge threshold
@@ -240,8 +242,8 @@ class AfDemagConfig:
     ramp_down_periods_per_v: float = 0.0
     hold_peak_periods: int = 0
     io_rate_hz: float = 0.0
-    axial_relay_bit: int = -1
-    transverse_relay_bit: int = -1
+    axial_relay_mask: int = AXIAL_RELAY_MASK
+    transverse_relay_mask: int = TRANSVERSE_RELAY_MASK
     bin_folder: str = ""
     boot_file: str = ""
     process_file: str = ""
@@ -562,6 +564,10 @@ class AppConfig:
             filtered = {k: v for k, v in src.items() if k in known}
             return dc_class(**filtered)
 
+        def relay_config(dc_class, src):
+            axial, transverse = station_relay_masks(src)
+            return _merge(dc_class, dict(src, axial_relay_mask=axial, transverse_relay_mask=transverse))
+
         profile = d.get("twin_display", {})
         twin_display = _merge(TwinDisplayConfig, profile) if isinstance(profile, dict) else TwinDisplayConfig()
         twin_keys = {item.name for item in dataclasses.fields(TwinDisplayConfig)}
@@ -571,8 +577,8 @@ class AppConfig:
             general=    _merge(GeneralConfig,       d.get("general",     {})),
             squid=      _merge(SquidConfig,         d.get("squid",       {})),
             irm_arm=    _merge(IrmArmConfig,        d.get("irm_arm",     {})),
-            pulse_irm=  _merge(PulseIrmConfig,      d.get("pulse_irm",   {})),
-            af_demag=   _merge(AfDemagConfig,       d.get("af_demag",    {})),
+            pulse_irm=  relay_config(PulseIrmConfig,      d.get("pulse_irm",   {})),
+            af_demag=   relay_config(AfDemagConfig,       d.get("af_demag",    {})),
             vacuum=     _merge(VacuumConfig,        d.get("vacuum",      {})),
             susceptibility=_merge(SusceptibilityConfig, d.get("susceptibility", {})),
             data_files= _merge(DataFilesConfig,     d.get("data_files",  {})),

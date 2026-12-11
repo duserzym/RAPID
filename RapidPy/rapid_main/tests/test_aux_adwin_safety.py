@@ -94,18 +94,22 @@ class AuxiliaryWorkerTests(DiagnosticFixture, unittest.TestCase):
 
     def test_full_clipping_range_and_zero_baseline_cleanup_before_success(self):
         config = clip.ClipTestConfig(scan_points=3)
-        worker = clip.AutoClipWorker(clip.BackendConfig(), self.ctrl.limits, 'axial', config)
+        backend = clip.BackendConfig(axial_relay_mask=3, trans_relay_mask=17)
+        worker = clip.AutoClipWorker(backend, self.ctrl.limits, 'transverse', config)
         results, settled, failed = [], [], []
         worker.result_ready.connect(lambda result: (self.assertIsNone(self.store.pending()), results.append(result)))
         worker.settled.connect(lambda: settled.append(True))
         worker.failed.connect(failed.append)
         self.ctrl.run_dense_loopback.side_effect = self.capture
-        with patch.object(clip, 'AdwinAFController', return_value=self.ctrl):
+        with patch.object(clip, 'AdwinAFController', return_value=self.ctrl) as factory:
             worker.run()
         self.assertEqual(failed, [])
         self.assertEqual(len(results), 1)
         self.assertEqual(settled, [True])
         requests = [call.args[0] for call in self.ctrl.run_dense_loopback.call_args_list]
+        board = factory.call_args.kwargs["board"]
+        self.assertEqual((board.axial_relay_mask, board.trans_relay_mask), (3, 17))
+        self.assertTrue(all(request.active_coil == "transverse" for request in requests))
         self.assertEqual([r.amplitude_v for r in requests], [0, 5, 10, 10, 5, 0])
         self.assertTrue(all(r.diagnostic_ceiling_v == 10 for r in requests))
         self.ctrl.recover_safe_field.assert_called_once()

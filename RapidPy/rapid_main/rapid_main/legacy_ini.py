@@ -15,6 +15,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from rapidpy_common.af_relay_settings import RELAY_MASK_KEYS, station_relay_masks
+
 from .config import AppConfig
 
 
@@ -456,31 +458,22 @@ def import_vb6_ini(config: AppConfig, path: str | Path) -> LegacyIniImportReport
     af.enable_analysis = _value(parser, "Modules", "EnableAFAnalysis") == "True"
     if _value(parser, "Modules", "EnableAFAnalysis") is not None:
         mark_mapped("Modules", "EnableAFAnalysis", "af_demag.enable_analysis")
-    # Resolve the named legacy relay through its board channel entry, not the
-    # ordinal in the symbolic DO reference (the two can differ).
-    relay_board = None
-    for key, name in (("AFAxialRelay", "axial_relay_bit"), ("AFTransRelay", "transverse_relay_bit")):
-        reference = _value(parser, "Channels", key)
-        if reference:
-            match = re.fullmatch(r"DO-(\d+)-CH(\d+)", reference)
-            mapping = _value(parser, "Boards", reference)
+    relay_settings = {}
+    for key, name in zip(RELAY_MASK_KEYS, ("axial_relay_mask", "transverse_relay_mask")):
+        raw_mask = _value(parser, "Channels", key)
+        if raw_mask is not None:
             try:
-                if not match or not mapping:
-                    raise ValueError("relay channel has no board mapping")
-                board_index = match.group(1)
-                protocol = int(_value(parser, "Boards", "CommProtocol" + board_index))
-                if protocol != 2:
-                    raise ValueError("AF relay does not belong to an ADwin board")
-                board_number = int(_value(parser, "Boards", "BoardNum" + board_index))
-                if relay_board is not None and relay_board != board_number:
-                    raise ValueError("AF coil relays must belong to the same ADwin board")
-                relay_board = board_number
-                af.board = board_number
-                setattr(af, name, int(mapping.split(",")[1]))
-                mark_mapped("Channels", key, f"af_demag.{name}")
-            except (TypeError, ValueError, IndexError) as exc:
-                setattr(af, name, -1)
-                warnings.append(f"{key}: {exc}")
+                relay_settings[key] = int(raw_mask, 10)
+            except ValueError:
+                relay_settings[key] = 0
+                warnings.append(f"{key} must be a decimal relay mask in 1..63.")
+            mark_mapped("Channels", key, f"af_demag.{name}")
+    for key in ("AFAxialRelay", "AFTransRelay"):
+        if _value(parser, "Channels", key) is not None:
+            relay_settings[key] = None
+    if relay_settings:
+        af.axial_relay_mask, af.transverse_relay_mask = station_relay_masks(relay_settings)
+    wave_board = None
     wave_count = _parse_int(_value(parser, "WaveForms", "WaveFormCount"), default=0,
                             section_key="WaveForms", field="WaveFormCount", warnings=warnings)
     af.ramp_dac_chan, af.monitor_adc_chan = 1, 1
@@ -496,10 +489,12 @@ def import_vb6_ini(config: AppConfig, path: str | Path) -> LegacyIniImportReport
             reference = _value(parser, "WaveForms", key) or ""
             try:
                 board_index = re.fullmatch(rf"{kind}-(\d+)-CH\d+", reference).group(1)
+                board_number = int(_value(parser, "Boards", "BoardNum" + board_index))
                 if (int(_value(parser, "Boards", "CommProtocol" + board_index)) != 2
-                        or int(_value(parser, "Boards", "BoardNum" + board_index)) != af.board):
-                    raise ValueError("AF wave channel is on a different board")
+                        or (wave_board is not None and wave_board != board_number)):
+                    raise ValueError("AF wave channels must use the same ADwin board")
                 setattr(af, name, int((_value(parser, "Boards", reference) or "").split(",")[1]))
+                af.board = wave_board = board_number
                 mark_mapped("WaveForms", key, "af_demag." + name)
             except (AttributeError, TypeError, ValueError, IndexError):
                 setattr(af, name, -1)
@@ -658,26 +653,13 @@ def import_vb6_ini(config: AppConfig, path: str | Path) -> LegacyIniImportReport
         except (AttributeError,TypeError,ValueError,IndexError) as exc:
             setattr(pulse,name,-1)
             warnings.append(f"{key}: {exc}")
-    for key,name in (("IRMRelay","irm_relay_bit"),("AFAxialRelay","axial_relay_bit"),("AFTransRelay","transverse_relay_bit")):
-        reference = _value(parser,"Channels",key)
-        if reference is None:
-            continue
-        try:
-            match = re.fullmatch(r"DO-(\d+)-CH(\d+)",reference)
-            if not match:
-                raise ValueError("invalid pulse coil relay reference")
-            index = match.group(1)
-            if int(_value(parser,"Boards","CommProtocol"+index)) != 2:
-                raise ValueError("pulse coil selection requires ADwin relay channels")
-            number = int(_value(parser,"Boards","BoardNum"+index))
-            if pulse.relay_board >= 0 and pulse.relay_board != number:
-                raise ValueError("pulse coil relays must use one ADwin board")
-            pulse.relay_board = number
-            setattr(pulse,name,int(_value(parser,"Boards",reference).split(",")[1]))
-            mark_mapped("Channels",key,"pulse_irm."+name)
-        except (AttributeError,TypeError,ValueError,IndexError) as exc:
-            setattr(pulse,name,-1)
-            warnings.append(f"{key}: {exc}")
+    # The station's old IRMRelay channel is now AF common.
+    if relay_settings:
+        pulse.axial_relay_mask = af.axial_relay_mask
+        pulse.transverse_relay_mask = af.transverse_relay_mask
+    if _value(parser, "Channels", "IRMRelay") is not None:
+        pulse.irm_relay_bit = -1
+        warnings.append("IRMRelay is ignored because its former output is now AF common.")
 
     pulse.temperature_channels = []
     for index in (1,2):

@@ -6,6 +6,8 @@ import math
 import time
 import uuid
 
+from rapidpy_common.af_relay_settings import valid_relay_masks
+
 from .twin.model import Channel, FieldKind, FieldPhase, ValueKind
 from .twin.producers import field_event, scope, pin_epoch
 
@@ -17,9 +19,11 @@ def validate_pulse_bindings(cfg):
                 cfg.digital_port,cfg.fire_bit,cfg.trim_bit,cfg.relay_board)
     if any(not isinstance(value,int) or isinstance(value,bool) or value < 0 for value in integers):
         raise ValueError("Pulse IRM MCC/ADwin boards and channels must be explicitly configured.")
-    bits = (cfg.irm_relay_bit,cfg.axial_relay_bit,cfg.transverse_relay_bit)
-    if any(not isinstance(bit,int) or isinstance(bit,bool) or not 0 <= bit <= 5 for bit in bits) or len(set(bits)) != 3:
-        raise ValueError("Pulse coil/polarity relay bits must be distinct ADwin-light-16 outputs in 0..5.")
+    if not valid_relay_masks(cfg.axial_relay_mask, cfg.transverse_relay_mask):
+        raise ValueError("Pulse coil relay masks must be distinct integer output words in 1..63.")
+    bit = cfg.irm_relay_bit
+    if type(bit) is not int or not 0 <= bit <= 5 or (1 << bit) & (cfg.axial_relay_mask | cfg.transverse_relay_mask):
+        raise ValueError("Pulse IRM requires an explicitly configured relay bit outside the AF coil masks.")
     if cfg.fire_bit == cfg.trim_bit:
         raise ValueError("Pulse fire and trim must use distinct MCC output bits.")
     if any(not math.isfinite(float(value)) or value <= 0 for value in
@@ -249,7 +253,8 @@ class PulseCircuit:
             phase("initial_discharge",discharge)
             phase("relay_boot",self.relays.boot_board)
             # IRM axial selects the transverse relay HIGH, and vice versa.
-            word = (0 if plan.backfield else 1<<self.cfg.irm_relay_bit) | (1<<(self.cfg.transverse_relay_bit if plan.coil=="axial" else self.cfg.axial_relay_bit))
+            coil_mask = self.cfg.transverse_relay_mask if plan.coil == "axial" else self.cfg.axial_relay_mask
+            word = coil_mask | (0 if plan.backfield else 1 << self.cfg.irm_relay_bit)
             phase("relay_select",lambda:self.relays.set_digout(word))
             actual = phase("relay_readback",self.relays.get_digout)
             if actual != word:

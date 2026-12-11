@@ -12,6 +12,8 @@ from rapid_main.config import (
     write_config_backup,
 )
 from rapid_main.legacy_ini import import_vb6_ini
+from rapidpy_common.af_relay_settings import AXIAL_RELAY_MASK, TRANSVERSE_RELAY_MASK, valid_relay_masks
+from rapidpy_common.af_relay_widget import RelayMaskControl
 
 
 def _sec_hdr(text: str) -> QtWidgets.QLabel:
@@ -276,6 +278,11 @@ class SettingsPanel(QtWidgets.QWidget):
         fl.addRow("ADwin board #:", self._af_board)
 
         fl.addRow(_sec_hdr("Coil Parameters"))
+
+        self._af_axial_mask = RelayMaskControl("Axial", AXIAL_RELAY_MASK)
+        self._af_transverse_mask = RelayMaskControl("Transverse", TRANSVERSE_RELAY_MASK)
+        fl.addRow("Axial relay mask", self._af_axial_mask)
+        fl.addRow("Transverse relay mask", self._af_transverse_mask)
 
         self._af_peak = QtWidgets.QDoubleSpinBox()
         self._af_peak.setRange(0, 300)
@@ -727,6 +734,8 @@ class SettingsPanel(QtWidgets.QWidget):
 
         af = cfg.af_demag
         self._af_board.setValue(af.board)
+        self._af_axial_mask.setValue(af.axial_relay_mask)
+        self._af_transverse_mask.setValue(af.transverse_relay_mask)
         self._af_peak.setValue(af.peak)
         self._af_ramp_speed.setCurrentText(af.ramp_speed)
         self._af_settle.setValue(af.settle)
@@ -736,7 +745,7 @@ class SettingsPanel(QtWidgets.QWidget):
             f"{'Enabled' if af.enabled else 'Disabled'} {af.system}; coil position {af.coil_position}.\n"
             f"Axial: {len(af.axial_calibration)} points, {af.axial_frequency_hz:g} Hz, {af.axial_min_mT:g}–{af.axial_max_mT:g} mT.\n"
             f"Transverse: {len(af.transverse_calibration)} points, {af.transverse_frequency_hz:g} Hz, {af.transverse_min_mT:g}–{af.transverse_max_mT:g} mT.\n"
-            f"Relays {af.axial_relay_bit}/{af.transverse_relay_bit}; calibration: {af.calibration_source or 'not configured'}.\n"
+            f"Calibration: {af.calibration_source or 'not configured'}.\n"
             "Live AF uses all three passes; AFZ uses the axial pass. Calibrated timing comes from the imported profile."
         )
 
@@ -856,6 +865,8 @@ class SettingsPanel(QtWidgets.QWidget):
 
         af = cfg.af_demag
         af.board        = self._af_board.value()
+        af.axial_relay_mask = self._af_axial_mask.value()
+        af.transverse_relay_mask = self._af_transverse_mask.value()
         af.peak         = self._af_peak.value()
         af.ramp_speed   = self._af_ramp_speed.currentText()
         af.settle       = self._af_settle.value()
@@ -961,6 +972,9 @@ class SettingsPanel(QtWidgets.QWidget):
             return
         candidate = deepcopy(mw.config)
         self.save_to_config(candidate)
+        if not valid_relay_masks(candidate.af_demag.axial_relay_mask, candidate.af_demag.transverse_relay_mask):
+            QtWidgets.QMessageBox.warning(self, "AF relay masks", "Select two distinct nonzero relay masks.")
+            return
         if not self._apply_settings(candidate, "Settings"):
             return
         QtWidgets.QMessageBox.information(self, "Settings", "Settings saved.")

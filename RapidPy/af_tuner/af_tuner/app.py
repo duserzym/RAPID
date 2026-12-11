@@ -18,6 +18,8 @@ def _bootstrap_common_imports() -> None:
 
 
 _bootstrap_common_imports()
+from rapidpy_common.af_relay_settings import AXIAL_RELAY_MASK, TRANSVERSE_RELAY_MASK, station_relay_masks
+from rapidpy_common.af_relay_widget import RelayMaskControl
 from rapidpy_common.adwin_af import (  # noqa: E402
     AdwinAFController,
     AdwinBoardConfig,
@@ -447,8 +449,8 @@ class BackendConfig:
     process_file: str = ""
     ramp_dac_chan: int = 1
     monitor_adc_chan: int = 1
-    axial_relay_bit: int = 0
-    trans_relay_bit: int = 1
+    axial_relay_mask: int = AXIAL_RELAY_MASK
+    trans_relay_mask: int = TRANSVERSE_RELAY_MASK
 
 
 @dataclass(slots=True)
@@ -506,8 +508,8 @@ def _ramp_board(backend):
     return AdwinBoardConfig(
         board_num=backend.board_num, bin_folder=backend.bin_folder, boot_file=backend.boot_file,
         process_file=backend.process_file or _default_process_file(), ramp_dac_chan=backend.ramp_dac_chan,
-        monitor_adc_chan=backend.monitor_adc_chan, axial_relay_bit=backend.axial_relay_bit,
-        trans_relay_bit=backend.trans_relay_bit,
+        monitor_adc_chan=backend.monitor_adc_chan, axial_relay_mask=backend.axial_relay_mask,
+        trans_relay_mask=backend.trans_relay_mask,
     )
 
 
@@ -520,6 +522,8 @@ def load_dataclass(path: Path, cls):
         for key in defaults:
             if key in data:
                 defaults[key] = data[key]
+        if cls is BackendConfig:
+            defaults['axial_relay_mask'], defaults['trans_relay_mask'] = station_relay_masks(data)
         return cls(**defaults)
     except (OSError, json.JSONDecodeError, TypeError):
         return cls()
@@ -1360,22 +1364,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self._configure_spinbox(self.monitor_chan, accessible_name="Monitor ADC channel number")
         self.monitor_chan.setMinimumWidth(72)
 
-        self.axial_relay_bit = QtWidgets.QSpinBox()
-        self.axial_relay_bit.setRange(0, 5)
-        self._configure_spinbox(self.axial_relay_bit, accessible_name="Axial coil relay bit")
-        self.axial_relay_bit.setMinimumWidth(72)
-
-        self.trans_relay_bit = QtWidgets.QSpinBox()
-        self.trans_relay_bit.setRange(0, 5)
-        self._configure_spinbox(self.trans_relay_bit, accessible_name="Transverse coil relay bit")
-        self.trans_relay_bit.setMinimumWidth(72)
+        self.axial_relay_mask = RelayMaskControl("Axial", AXIAL_RELAY_MASK)
+        self.trans_relay_mask = RelayMaskControl("Transverse", TRANSVERSE_RELAY_MASK)
 
         num_grid.addWidget(self._labeled_field("Board #", self.board_num), 0, 0)
         num_grid.addWidget(self._labeled_field("Ramp DAC Chan", self.ramp_chan), 0, 1)
         num_grid.addWidget(self._labeled_field("Monitor ADC Chan", self.monitor_chan), 0, 2)
-        num_grid.addWidget(self._labeled_field("Axial Relay Bit", self.axial_relay_bit), 1, 0)
-        num_grid.addWidget(self._labeled_field("Trans Relay Bit", self.trans_relay_bit), 1, 1)
         layout.addLayout(num_grid)
+        layout.addWidget(self.axial_relay_mask)
+        layout.addWidget(self.trans_relay_mask)
 
         self.bin_folder = QtWidgets.QLineEdit()
         self.bin_folder.setPlaceholderText("ADwin Bin / BTL directory")
@@ -1848,8 +1845,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.process_file.setText(self._backend_config.process_file or _default_process_file())
         self.ramp_chan.setValue(self._backend_config.ramp_dac_chan)
         self.monitor_chan.setValue(self._backend_config.monitor_adc_chan)
-        self.axial_relay_bit.setValue(self._backend_config.axial_relay_bit)
-        self.trans_relay_bit.setValue(self._backend_config.trans_relay_bit)
+        self.axial_relay_mask.setValue(self._backend_config.axial_relay_mask)
+        self.trans_relay_mask.setValue(self._backend_config.trans_relay_mask)
         self._refresh_telemetry()
 
     def _build_backend_from_widgets(self) -> BackendConfig:
@@ -1861,8 +1858,8 @@ class MainWindow(QtWidgets.QMainWindow):
             process_file=process_path,
             ramp_dac_chan=self.ramp_chan.value(),
             monitor_adc_chan=self.monitor_chan.value(),
-            axial_relay_bit=self.axial_relay_bit.value(),
-            trans_relay_bit=self.trans_relay_bit.value(),
+            axial_relay_mask=self.axial_relay_mask.value(),
+            trans_relay_mask=self.trans_relay_mask.value(),
         )
 
     def _set_coil_locked(self, locked: bool, announce: bool = True) -> None:

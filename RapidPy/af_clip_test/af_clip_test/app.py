@@ -19,6 +19,8 @@ def _bootstrap_common_imports() -> None:
 
 
 _bootstrap_common_imports()
+from rapidpy_common.af_relay_settings import AXIAL_RELAY_MASK, TRANSVERSE_RELAY_MASK, station_relay_masks
+from rapidpy_common.af_relay_widget import RelayMaskControl
 from rapidpy_common.adwin_af import (  # noqa: E402
     AdwinAFController,
     AdwinBoardConfig,
@@ -413,8 +415,8 @@ class BackendConfig:
     process_file: str = ""
     ramp_dac_chan: int = 1
     monitor_adc_chan: int = 1
-    axial_relay_bit: int = 0
-    trans_relay_bit: int = 1
+    axial_relay_mask: int = AXIAL_RELAY_MASK
+    trans_relay_mask: int = TRANSVERSE_RELAY_MASK
 
 
 @dataclass(slots=True)
@@ -479,6 +481,8 @@ def load_dataclass(path: Path, cls):
         for key in values:
             if key in payload:
                 values[key] = payload[key]
+        if cls is BackendConfig:
+            values['axial_relay_mask'], values['trans_relay_mask'] = station_relay_masks(payload)
         return cls(**values)
     except (OSError, TypeError, json.JSONDecodeError):
         return cls()
@@ -605,8 +609,8 @@ class AutoClipWorker(QtCore.QObject):
                 process_file=self._backend.process_file or _default_process_file(),
                 ramp_dac_chan=self._backend.ramp_dac_chan,
                 monitor_adc_chan=self._backend.monitor_adc_chan,
-                axial_relay_bit=self._backend.axial_relay_bit,
-                trans_relay_bit=self._backend.trans_relay_bit,
+                axial_relay_mask=self._backend.axial_relay_mask,
+                trans_relay_mask=self._backend.trans_relay_mask,
             )
             controller = AdwinAFController(board=board, limits=self._limits)
 
@@ -1262,27 +1266,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.monitor_chan.setToolTip("ADwin monitor ADC input channel (1–128)")
         self.monitor_chan.setAccessibleName("Monitor ADC channel number")
 
-        self.axial_relay_bit = QtWidgets.QSpinBox()
-        self.axial_relay_bit.setObjectName("hwSpin")
-        self.axial_relay_bit.setRange(0, 5)
-        self.axial_relay_bit.setAlignment(QtCore.Qt.AlignmentFlag.AlignRight)
-        self.axial_relay_bit.setToolTip("Digital output bit for the Axial coil relay (0–5)")
-        self.axial_relay_bit.setAccessibleName("Axial coil relay digital output bit")
-
-        self.trans_relay_bit = QtWidgets.QSpinBox()
-        self.trans_relay_bit.setObjectName("hwSpin")
-        self.trans_relay_bit.setRange(0, 5)
-        self.trans_relay_bit.setAlignment(QtCore.Qt.AlignmentFlag.AlignRight)
-        self.trans_relay_bit.setToolTip("Digital output bit for the Transverse coil relay (0–5)")
-        self.trans_relay_bit.setAccessibleName("Transverse coil relay digital output bit")
+        self.axial_relay_mask = RelayMaskControl("Axial", AXIAL_RELAY_MASK)
+        self.trans_relay_mask = RelayMaskControl("Transverse", TRANSVERSE_RELAY_MASK)
 
         for col, (text, widget) in enumerate(
             (
                 ("Board #", self.board_num),
                 ("DAC Ch", self.ramp_chan),
                 ("ADC Ch", self.monitor_chan),
-                ("Axial Bit", self.axial_relay_bit),
-                ("Trans Bit", self.trans_relay_bit),
             )
         ):
             lbl = QtWidgets.QLabel(text)
@@ -1291,6 +1282,8 @@ class MainWindow(QtWidgets.QMainWindow):
             hw_grid.addWidget(lbl, 0, col)
             hw_grid.addWidget(widget, 1, col)
         layout.addLayout(hw_grid)
+        layout.addWidget(self.axial_relay_mask)
+        layout.addWidget(self.trans_relay_mask)
 
         # File path fields
         path_form = QtWidgets.QFormLayout()
@@ -1539,8 +1532,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.btn_browse_process,
             self.ramp_chan,
             self.monitor_chan,
-            self.axial_relay_bit,
-            self.trans_relay_bit,
+            self.axial_relay_mask,
+            self.trans_relay_mask,
             self.connect_btn,
             self.check_comm_btn,
             self.apply_relay_btn,
@@ -1663,8 +1656,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.process_file.setText(self._backend_config.process_file or _default_process_file())
         self.ramp_chan.setValue(self._backend_config.ramp_dac_chan)
         self.monitor_chan.setValue(self._backend_config.monitor_adc_chan)
-        self.axial_relay_bit.setValue(self._backend_config.axial_relay_bit)
-        self.trans_relay_bit.setValue(self._backend_config.trans_relay_bit)
+        self.axial_relay_mask.setValue(self._backend_config.axial_relay_mask)
+        self.trans_relay_mask.setValue(self._backend_config.trans_relay_mask)
 
         self.min_clip_amp.setValue(self._clip_test_config.min_amp_v)
         self.max_clip_amp.setValue(self._clip_test_config.max_amp_v)
@@ -1695,8 +1688,8 @@ class MainWindow(QtWidgets.QMainWindow):
             process_file=self.process_file.text().strip() or _default_process_file(),
             ramp_dac_chan=self.ramp_chan.value(),
             monitor_adc_chan=self.monitor_chan.value(),
-            axial_relay_bit=self.axial_relay_bit.value(),
-            trans_relay_bit=self.trans_relay_bit.value(),
+            axial_relay_mask=self.axial_relay_mask.value(),
+            trans_relay_mask=self.trans_relay_mask.value(),
         )
 
     def _set_coil_locked(self, locked: bool, announce: bool = True) -> None:

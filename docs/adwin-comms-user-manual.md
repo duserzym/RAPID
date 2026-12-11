@@ -308,19 +308,17 @@ Recommended normal workflow:
 
 ## 8.2 Relay Test (Digital Outputs)
 
-This card controls the six ADwin digital output bits used by the RAPID relay system.
+This card controls the six ADwin-light-16 digital outputs. The station relay wiring changed on 2026-12-11.
 
-Behavior:
+| Selection | Outputs high | Decimal word |
+|---|---|---:|
+| **Select Axial AF (bits 0+1)** | AF Common and Axial AF | 3 |
+| **Select Transverse AF (bits 0+2)** | AF Common and Transverse AF | 5 |
+| **All Relays Off** | None | 0 |
 
-- each button is a toggle,
-- active buttons display ON state styling,
-- the Digout label shows the current six-bit word,
-- Read State queries the board and syncs the UI,
-- **Recover Outputs Off** zeros both DACs and clears all relays.
+Each preset writes the complete word and verifies its readback. Bits 3–5 are unused in the station wiring. Individual toggles let you check one output at a time while watching the relay-box LEDs. **Read State** queries the board and updates the toggles and Digout display.
 
-Each relay toggle updates its own bit. Manual relay and DAC commands preserve the other manually held outputs. Setting the last held output to zero verifies and releases all outputs. Self-Test and Sine Loopback verify that held outputs are off before starting.
-
-Use this card to verify relay mapping and physical relay-box LEDs.
+Manual relay and DAC commands preserve the other manually held outputs. **Recover Outputs Off** zeros both DACs and clears all relays. Self-Test and Sine Loopback verify that held outputs are off before starting. Sine Loopback keeps the relays off throughout capture.
 
 ## 8.3 Device # Diagnostics
 
@@ -480,9 +478,9 @@ The pin numbers are from ADwin's Pin Assignments document, pages 3–4, and the 
 ## 9.2 Relay verification
 
 1. Connect / Boot the board.
-2. Toggle one relay at a time.
+2. Select the axial preset, then the transverse preset.
 3. Watch the relay box LEDs.
-4. Use Read State to verify the returned digital word.
+4. Use **Read State** to verify words 3 and 5 respectively.
 5. End with **Recover Outputs Off**.
 
 ## 9.3 Direct analog loopback spot check

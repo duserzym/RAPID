@@ -11,9 +11,11 @@ Python subsystem app modeled after `VB6/frmAFTuner.frm`.
 - Board-timed dense firing capture for clip / waveform inspection
 - Lightweight dual-plot panel for waveform and sweep response review
 - Runtime-configurable ADWIN board/process parameters
-- Runtime-configurable AF relay digital bit mapping (axial/transverse)
+- Six-bit relay masks in the hardware panel. Station defaults select axial with bits 0+1 (word 3) and transverse with bits 0+2 (word 5).
 - Coil-specific max ramp/monitor limits fed directly into ADWIN `FPAR` settings
 - Website-style AF tuner icon generated from `tools/generate_icon.py`
+
+For RAPID main station INI files, set `AFAxialRelayMask=3` and `AFTransRelayMask=5` in `[Channels]`. The Settings Editor carries these decimal keys through JSON export and import. AF Tuner requires its hardware panel masks to match the RAPID main station settings before arming.
 
 ## Run
 

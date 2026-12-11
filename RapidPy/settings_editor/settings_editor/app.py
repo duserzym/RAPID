@@ -17,6 +17,8 @@ def _bootstrap_common_imports() -> None:
 
 
 _bootstrap_common_imports()
+from rapidpy_common.af_relay_settings import RELAY_MASK_KEYS, station_relay_masks  # noqa: E402
+from rapidpy_common.af_relay_widget import RelayMaskControl  # noqa: E402
 from rapidpy_common.glass import (  # noqa: E402
     GLASS,
     apply_glass_shadow,
@@ -445,6 +447,18 @@ class IniDocument:
     sections: list[IniSection] = field(default_factory=list)
 
 
+def _with_af_relay_masks(sections: list[IniSection]) -> IniDocument:
+    for section in sections:
+        if section.name != "Channels":
+            continue
+        entries = {entry.key: entry.value for entry in section.entries}
+        if entries.keys() & {*RELAY_MASK_KEYS, "AFAxialRelay", "AFTransRelay"}:
+            for key, mask in zip(RELAY_MASK_KEYS, station_relay_masks(entries)):
+                if key not in entries:
+                    section.entries.append(IniEntry(key, str(mask)))
+    return IniDocument(sections=sections)
+
+
 def load_ini_document(path: Path) -> IniDocument:
     sections: list[IniSection] = []
     current: IniSection | None = None
@@ -460,7 +474,7 @@ def load_ini_document(path: Path) -> IniDocument:
             continue
         key, value = raw_line.split("=", 1)
         current.entries.append(IniEntry(key=key.strip(), value=value.strip()))
-    return IniDocument(sections=sections)
+    return _with_af_relay_masks(sections)
 
 
 def save_ini_document(document: IniDocument, path: Path) -> None:
@@ -535,7 +549,7 @@ def document_from_json_payload(payload: object) -> IniDocument:
             value = entry_payload.get("value", "")
             entries.append(IniEntry(key=key, value="" if value is None else str(value)))
         sections.append(IniSection(name=name, entries=entries))
-    return IniDocument(sections=sections)
+    return _with_af_relay_masks(sections)
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -1185,6 +1199,18 @@ class MainWindow(QtWidgets.QMainWindow):
             value_item.setFont(self._mono_font)
             self.entry_table.setItem(row, 0, key_item)
             self.entry_table.setItem(row, 1, value_item)
+            if section.name == "Channels" and entry.key in RELAY_MASK_KEYS:
+                coil = "Axial" if entry.key == RELAY_MASK_KEYS[0] else "Transverse"
+                try:
+                    mask = int(entry.value, 10)
+                except ValueError:
+                    mask = 0
+                control = RelayMaskControl(coil, mask, stacked=True)
+                control.valueChanged.connect(lambda word, item=value_item: item.setText(str(word)))
+                self.entry_table.setCellWidget(row, 1, control)
+                self.entry_table.setRowHeight(row, control.sizeHint().height() + 4)
+            elif section.name == "Channels" and entry.key in {"AFAxialRelay", "AFTransRelay"}:
+                key_item.setToolTip("Legacy channel ignored by Python after the station relay rewiring.")
         self._updating_entries = False
         if section.entries:
             self.entry_table.selectRow(0 if preferred_row is None else max(0, min(preferred_row, len(section.entries) - 1)))
@@ -1442,6 +1468,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._set_dirty(True)
                 self._refresh_summary_labels()
                 self._append_status(f"Renamed key {old_key} to {new_key} in {section.name}")
+                if section.name == "Channels" and {old_key, new_key}.intersection(RELAY_MASK_KEYS):
+                    self._refresh_entry_table(section, preferred_row=row)
             return
         new_value = item.text().strip()
         if entry.value != new_value:

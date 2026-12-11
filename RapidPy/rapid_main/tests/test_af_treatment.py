@@ -192,22 +192,22 @@ class AfTreatmentTests(unittest.TestCase):
         import_vb6_ini(cfg, source)
         plan = plan_af_treatment("AF25", cfg.af_demag, cfg.motion.sample_height)
         self.assertEqual(plan.target_position, -41000)
-        self.assertEqual((cfg.af_demag.axial_relay_bit,cfg.af_demag.transverse_relay_bit), (1,2))
+        self.assertEqual((cfg.af_demag.axial_relay_mask, cfg.af_demag.transverse_relay_mask), (3, 5))
         self.assertEqual(cfg.af_demag.axial_max_mT, 282)
         self.assertEqual(len(cfg.af_demag.axial_calibration), 19)
         self.assertEqual([p.ramp.frequency_hz for p in plan.passes], [877,316,316])
         self.assertAlmostEqual(plan.passes[0].ramp.ramp_peak_v, .4022694809115531)
         self.assertAlmostEqual(plan.passes[1].ramp.ramp_peak_v, .7361870767627976)
 
-    def test_legacy_cross_board_relays_cannot_execute(self):
+    def test_obsolete_relay_references_do_not_control_board_or_masks(self):
         from rapid_main.config import AppConfig
         from rapid_main.legacy_ini import import_vb6_ini
         cfg = AppConfig()
-        cfg.af_demag = configured_af()
+        cfg.af_demag = configured_af(board=7)
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder)/"relays.ini"
             source.write_text("[Channels]\nAFAxialRelay=DO-1-CH1\nAFTransRelay=DO-2-CH1\n[Boards]\nCommProtocol1=2\nBoardNum1=1\nDO-1-CH1=DIGOUT-1,1\nCommProtocol2=2\nBoardNum2=2\nDO-2-CH1=DIGOUT-2,2\n")
-            report = import_vb6_ini(cfg, source)
-        self.assertTrue(any("same ADwin board" in warning for warning in report.warnings))
-        with self.assertRaisesRegex(ValueError, "relay bits"):
-            plan_af_treatment("AF50", cfg.af_demag, 3000)
+            import_vb6_ini(cfg, source)
+        self.assertEqual((cfg.af_demag.axial_relay_mask, cfg.af_demag.transverse_relay_mask), (3, 5))
+        self.assertEqual(cfg.af_demag.board, 7)
+        plan_af_treatment("AF50", cfg.af_demag, 3000)

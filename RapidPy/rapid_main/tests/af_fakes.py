@@ -17,6 +17,6 @@ def configured_af(**overrides):
                   ramp_up_min_ms=500, ramp_up_max_ms=1000,
                   ramp_down_min_periods=100, ramp_down_max_periods=5000,
                   ramp_down_periods_per_v=200, hold_peak_periods=100,
-                  io_rate_hz=50000, axial_relay_bit=1, transverse_relay_bit=2)
+                  io_rate_hz=50000)
     values.update(overrides)
     return AfDemagConfig(**values)

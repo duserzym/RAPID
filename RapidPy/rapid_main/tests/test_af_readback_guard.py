@@ -15,7 +15,7 @@ from rapidpy_common.adwin_af import (
 )
 from rapidpy_common.af_readback_guard import (
     AfCommissioningSession, AfReadbackAbort, accepted_guard, commissioning_drive_calibration,
-    simulate_guarded_peak,
+    load_guard_station, simulate_guarded_peak,
 )
 from rapid_main.config import AppConfig
 from rapid_main.diagnostic_services import AfDemagBackendAdapter
@@ -193,9 +193,9 @@ class AfReadbackGuardTests(unittest.TestCase):
         guard = accepted_guard(asdict(configured_af()), "axial", 100.)
         self.run_fake(board, guard=guard)
         actual = json.dumps(board.traffic, separators=(",", ":")).encode()
-        # Captured from 6e7635a with the same fake and pre-bounded drive settings.
+        # Preserve process traffic and timing, with the rewired axial word.
         expected = (
-            b'[["boot"],["boot"],["relay",1],["sleep",1.0],["clear"],["sleep",0.3],["load"],["FPar",31,1.0],["FPar",32,1.0],'
+            b'[["boot"],["boot"],["relay",3],["sleep",1.0],["clear"],["sleep",0.3],["load"],["FPar",31,1.0],["FPar",32,1.0],'
             b'["FPar",33,0.5],["FPar",34,100.0],["FPar",35,0.5],["FPar",36,0.8],["FPar",37,10.0],'
             b'["Par",31,2],["Par",32,1],["Par",33,1],["Par",34,4000],["Par",35,5],["Par",36,10],'
             b'["Par",37,50],["Par",38,1],["sleep",0.3],["start",1,1],["sleep",0.1],'
@@ -339,13 +339,24 @@ class AfReadbackGuardTests(unittest.TestCase):
         metadata = dict(guard_mode="commissioning", outcome="ok", simulated=False, chain="coil firing", coil="axial",
                         peak_source="adc_samples", drive_peak_source="dac_command_samples", board=1, process=1,
                         process_file="sineout.T91", boot_file="ADwin9.btl", firmware_version=1,
-                        ramp_dac_chan=1, monitor_adc_chan=1, axial_relay_bit=0, transverse_relay_bit=1,
+                        ramp_dac_chan=1, monitor_adc_chan=1, axial_relay_mask=3, transverse_relay_mask=5,
                         ramp={"sine_freq_hz": 100.}, drive_peak_v=.2, measured_peak_v=.1)
         higher = dict(metadata, drive_peak_v=.5, measured_peak_v=.25, gaussmeter_peak_mT=-40.)
         self.assertEqual(commissioning_drive_calibration([(higher, None), (metadata, -20.)]),
                          [[.2, .1, 20.], [.5, .25, 40.]])
         with self.assertRaisesRegex(ValueError, "one coil"):
-            commissioning_drive_calibration([(metadata, 20.), (dict(higher, monitor_adc_chan=2), None)])
+            commissioning_drive_calibration([(metadata, 20.), (dict(higher, transverse_relay_mask=17), None)])
+
+    def test_station_and_commissioning_bind_to_relay_masks(self):
+        cfg = asdict(configured_af(axial_drive_calibration=[]))
+        cfg.update(monitor_adc_chan=1, transverse_relay_mask=17)
+        with patch("rapidpy_common.af_readback_guard.station_config_path") as path:
+            path.return_value.read_text.return_value = json.dumps({"af_demag": cfg})
+            with self.assertRaisesRegex(ValueError, "coil relays must match"):
+                load_guard_station(AdwinBoardConfig())
+            station = load_guard_station(AdwinBoardConfig(trans_relay_mask=17))
+        guard = accepted_guard(station, "axial", 100., session=AfCommissioningSession())
+        self.assertEqual(guard.wiring[-2:], (3, 17))
 
     def test_simulation_uses_transfer_when_available(self):
         cfg = AppConfig(af_demag=configured_af())

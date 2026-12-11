@@ -1,3 +1,4 @@
+import json
 import os
 import threading
 import time
@@ -249,6 +250,53 @@ class AdwinCommsCleanupTests(DiagnosticFixture, unittest.TestCase):
         self.assert_ready(window)
         self.assertIsNone(self.store.pending())
         self.assertEqual(self.ctrl.recover_safe_field.call_count, 2)
+
+    def test_migrates_only_exact_old_labels(self):
+        old = comms._OLD_DEFAULT_BIT_LABELS
+        self.config_path.write_text(json.dumps({"bit_labels": old}), encoding="utf-8")
+        self.assertEqual(comms._load_config().bit_labels, comms._DEFAULT_BIT_LABELS)
+        custom = dict(old, **{"5": "My output"})
+        self.config_path.write_text(json.dumps({"bit_labels": custom}), encoding="utf-8")
+        self.assertEqual(comms._load_config().bit_labels, custom)
+
+    def test_relay_presets_write_configured_words_and_verify_off_ui_thread(self):
+        self.config_path.write_text(json.dumps({"AFTransRelayMask": 17}), encoding="utf-8")
+        self.ctrl.board.trans_relay_mask = 17
+        window = self.make_window(startup=False)
+        buttons = {button.text(): button for button in window._booted_widgets
+                   if isinstance(button, comms.QtWidgets.QPushButton)}
+        traffic = []
+        ui_thread = threading.get_ident()
+        self.ctrl.set_digout.side_effect = lambda word: traffic.append(("write", word, threading.get_ident()))
+
+        def read():
+            word = traffic[-1][1]
+            traffic.append(("read", word, threading.get_ident()))
+            return word
+
+        self.ctrl.get_digout.side_effect = read
+        self.write_dac(window)
+        for text, expected in (("Select Axial AF (bits 0+1)", 3),
+                               ("Select Transverse AF (bits 0+4)", 17), ("All Relays Off", 0)):
+            buttons[text].click()
+            self.wait_for(lambda: window._output_worker is None)
+            self.assertEqual(window._digout_state, expected)
+        self.assertEqual([(action, word) for action, word, _ in traffic],
+                         [("write", 3), ("read", 3), ("write", 17), ("read", 17), ("write", 0), ("read", 0)])
+        self.assertTrue(all(thread != ui_thread for _, _, thread in traffic))
+        self.assertTrue(window._outputs_owned())
+        self.assertEqual(window._manual_dac_voltages, {1: .5})
+
+    def test_relay_preset_readback_mismatch_enters_recovery(self):
+        window = self.make_window(startup=False)
+        self.ctrl.get_digout.return_value = 1
+        button = next(button for button in window._booted_widgets if isinstance(button, comms.QtWidgets.QPushButton)
+                      and button.text() == "Select Axial AF (bits 0+1)")
+        button.click()
+        self.wait_for(lambda: window._output_worker is None)
+        self.ctrl.set_digout.assert_called_once_with(3)
+        self.ctrl.get_digout.assert_called_once()
+        self.assertFalse(window._booted)
 
     def test_zero_with_no_held_outputs_verifies_without_opening_manual_record(self):
         window = self.make_window(startup=False)

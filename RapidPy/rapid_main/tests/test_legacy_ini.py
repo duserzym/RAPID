@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,6 +14,34 @@ from rapid_main.legacy_ini import import_vb6_ini
 
 
 class TestLegacyIniImport(unittest.TestCase):
+    def test_af_relay_masks_round_trip_from_editor_ini_and_json(self):
+        from settings_editor.settings_editor.app import (
+            document_from_json_payload, document_to_json_payload, load_ini_document, save_ini_document,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "station.ini"
+            path.write_text("[Channels]\nAFAxialRelay=DO-1-CH4\nAFTransRelay=DO-1-CH5\nIRMRelay=DO-1-CH0\n")
+            cfg = AppConfig()
+            import_vb6_ini(cfg, path)
+            self.assertEqual((cfg.af_demag.axial_relay_mask, cfg.af_demag.transverse_relay_mask), (3, 5))
+            self.assertEqual(cfg.pulse_irm.irm_relay_bit, -1)
+
+            document = load_ini_document(path)
+            entries = {entry.key: entry for entry in document.sections[0].entries}
+            self.assertEqual(entries["AFAxialRelayMask"].value, "3")
+            self.assertEqual(entries["AFTransRelayMask"].value, "5")
+            entries["AFAxialRelayMask"].value = "17"
+            payload = json.loads(json.dumps(document_to_json_payload(document)))
+            save_ini_document(document_from_json_payload(payload), path)
+            import_vb6_ini(cfg, path)
+            saved = Path(directory) / "config.json"
+            cfg.save(saved)
+            cfg = AppConfig.load(saved)
+            self.assertEqual((cfg.af_demag.axial_relay_mask, cfg.af_demag.transverse_relay_mask), (17, 5))
+            saved.write_text(json.dumps({"af_demag": {"axial_relay_bit": 4, "transverse_relay_bit": 5}}))
+            cfg = AppConfig.load(saved)
+            self.assertEqual((cfg.af_demag.axial_relay_mask, cfg.af_demag.transverse_relay_mask), (3, 5))
+
     def test_import_from_paleomag_v3_ini(self) -> None:
         ini_path = Path(__file__).resolve().parents[3] / "VB6" / "settings" / "Paleomag_v3.INI"
         cfg = AppConfig()

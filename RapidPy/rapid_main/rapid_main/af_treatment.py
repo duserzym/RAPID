@@ -20,6 +20,7 @@ from typing import Callable
 
 from rapid_main.config import AfDemagConfig
 from rapidpy_common.af_history import firing_context
+from rapidpy_common.af_relay_settings import valid_relay_masks
 from .twin.model import Channel, ValueKind, WorkflowReading
 from .twin.producers import af_kind, emit, pin_epoch, scope
 from rapidpy_common.hardware_safety import HardwareSafetyError
@@ -159,9 +160,8 @@ def plan_calibrated_af_ramp(label: str, field_mT: float, coil: str, cfg: AfDemag
         raise ValueError("An enabled ADWIN AF system is required.")
     if not cfg.calibration_source.strip() or not getattr(cfg, f"{coil}_calibrated"):
         raise ValueError(f"Accepted {coil} AF calibration is required.")
-    bits = (cfg.axial_relay_bit, cfg.transverse_relay_bit)
-    if any(not isinstance(bit, int) or isinstance(bit, bool) or not 0 <= bit <= 5 for bit in bits) or bits[0] == bits[1]:
-        raise ValueError("AF coil relay bits must be distinct ADwin-light-16 outputs in 0..5.")
+    if not valid_relay_masks(cfg.axial_relay_mask, cfg.transverse_relay_mask):
+        raise ValueError("AF coil relay masks must be distinct integer output words in 1..63.")
     requested = float(field_mT)
     maximum = _positive(f"{coil} maximum field", getattr(cfg, f"{coil}_max_mT"))
     minimum = float(getattr(cfg, f"{coil}_min_mT"))
@@ -229,9 +229,8 @@ def plan_af_calibration_ramp(coil: str, drive_v: float, cfg: AfDemagConfig):
         raise ValueError("Choose an enabled axial or transverse ADwin AF coil.")
     if not cfg.calibration_source.strip():
         raise ValueError("Import the station's AF wiring, voltage limits, and timing before calibration.")
-    bits = (cfg.axial_relay_bit, cfg.transverse_relay_bit)
-    if any(type(bit) is not int or not 0 <= bit <= 5 for bit in bits) or bits[0] == bits[1]:
-        raise ValueError("AF coil relay bits must be distinct ADwin-light-16 outputs in 0..5.")
+    if not valid_relay_masks(cfg.axial_relay_mask, cfg.transverse_relay_mask):
+        raise ValueError("AF coil relay masks must be distinct integer output words in 1..63.")
     monitor_max = _positive(f"{coil} monitor limit", getattr(cfg, f"{coil}_monitor_max_v"))
     ramp_max = _positive(f"{coil} ramp limit", getattr(cfg, f"{coil}_ramp_max_v"))
     drive_v = _positive("calibration drive", drive_v)

@@ -1004,15 +1004,12 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
             if self._controller is None:
                 board = AdwinBoardConfig(board_num=int(self._cfg.board) or 1,
                                          ramp_dac_chan=self._cfg.ramp_dac_chan,
-                                         monitor_adc_chan=self._cfg.monitor_adc_chan)
+                                         monitor_adc_chan=self._cfg.monitor_adc_chan,
+                                         axial_relay_mask=self._cfg.axial_relay_mask,
+                                         trans_relay_mask=self._cfg.transverse_relay_mask)
                 for name in ("bin_folder", "boot_file", "process_file"):
                     if getattr(self._cfg, name):
                         setattr(board, name, getattr(self._cfg, name))
-                if self._cfg.calibration_source:
-                    bits = (self._cfg.axial_relay_bit, self._cfg.transverse_relay_bit)
-                    if any(not 0 <= bit < 32 for bit in bits) or bits[0] == bits[1]:
-                        raise ValueError("AF axial/transverse relay bits must be distinct configured ADwin outputs.")
-                    board.axial_relay_bit, board.trans_relay_bit = bits
                 limits = AdwinCoilLimits()
                 if self._cfg.calibration_source:
                     limits = AdwinCoilLimits(self._cfg.axial_ramp_max_v, self._cfg.axial_monitor_max_v,

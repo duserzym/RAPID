@@ -41,7 +41,7 @@ class DenseCaptureContractsTests(unittest.TestCase):
         controller = self.controller()
         with patch("rapidpy_common.adwin_af.time.sleep"):
             capture = controller.run_dense_loopback(self.request())
-        self.assertEqual(self.journal[-2:], [("relay", 1), ("start", 1)])
+        self.assertEqual(self.journal[-2:], [("relay", 3), ("start", 3)])
         self.assertEqual(len(capture.adc_v), 2)
 
     def test_loopback_default_keeps_coil_relays_off(self):
@@ -49,6 +49,27 @@ class DenseCaptureContractsTests(unittest.TestCase):
         with patch("rapidpy_common.adwin_af.time.sleep"):
             controller.run_dense_loopback(self.request(active_coil="off"))
         self.assertEqual(self.journal[-1], ("start", 0))
+
+    def test_station_relay_words_are_exclusive_and_verified(self):
+        controller = self.controller()
+        with patch("rapidpy_common.adwin_af.time.sleep") as settle:
+            for coil, word in (("axial", 3), ("transverse", 5), ("off", 0)):
+                self.assertEqual(controller.set_af_relays(coil, one_chan_on=False), word)
+                controller.set_digout.assert_called_with(word)
+        self.assertEqual([call.args for call in settle.call_args_list], [(1.0,), (1.0,)])
+        controller.get_digout.side_effect = lambda: 7
+        with patch("rapidpy_common.adwin_af.time.sleep"):
+            with self.assertRaisesRegex(AdwinError, "relay readback"):
+                controller.set_af_relays("axial")
+        with self.assertRaisesRegex(AdwinError, "relay-off readback"):
+            controller.set_af_relays("off")
+
+    def test_board_rejects_invalid_relay_masks(self):
+        for axial, transverse in ((0, 5), (3, 64), (-1, 5), (3, 3), (True, 5), (3, "5")):
+            with self.subTest(axial=axial, transverse=transverse):
+                with self.assertRaisesRegex(AdwinError, "relay masks"):
+                    AdwinBoardConfig(axial_relay_mask=axial, trans_relay_mask=transverse)
+        AdwinBoardConfig(axial_relay_mask=63, trans_relay_mask=1)
 
     def test_unsupported_requests_fail_before_boot_relay_or_process_start(self):
         for changes in ({"amplitude_v": 11.}, {"amplitude_v": float("nan")}, {"io_rate_hz": 100000.},

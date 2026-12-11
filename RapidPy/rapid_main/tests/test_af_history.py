@@ -311,7 +311,7 @@ for i in range(16):
         config = self.root.parent / "config.json"
         config.write_text(json.dumps({"af_demag": {
             "enabled": True, "system": "ADWIN", "board": 1, "monitor_adc_chan": 1,
-            "axial_relay_bit": 0, "transverse_relay_bit": 1, "axial_calibrated": True,
+            "axial_relay_mask": 3, "transverse_relay_mask": 5, "axial_calibrated": True,
             "axial_frequency_hz": 800., "calibration_source": "fixture", "axial_calibration": [[1., 10.], [2., 20.]],
         }}), encoding="utf-8")
         saved_at = (datetime.now(timezone.utc) - timedelta(minutes=1)).timestamp()
