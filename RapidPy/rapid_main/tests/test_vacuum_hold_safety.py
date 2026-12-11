@@ -251,12 +251,13 @@ class VacuumUiSafetyTests(unittest.TestCase):
         lift.MainWindow._disconnect_vacuum(window)
         self.assertEqual(window._append.call_count, 2)
 
-    def test_failed_release_keeps_window_and_connections_open(self):
-        window = SimpleNamespace(_scan_worker=None, _station_outputs_held=lambda: True,
-                                 _release_vacuum_station=Mock(side_effect=HardwareSafetyError('lift still moving')),
-                                 _append=Mock(), controller=Mock(), vacuum=Mock())
-        event = Mock()
+    def test_close_defers_to_output_verification_before_disconnecting(self):
+        guard = Mock()
+        guard.handle_close.side_effect = lambda event: event.ignore()
+        window = SimpleNamespace(_scan_worker=None, _close_guard=guard, controller=Mock(), vacuum=Mock())
+        event = lift.QtGui.QCloseEvent()
         lift.MainWindow.closeEvent(window, event)
-        event.ignore.assert_called_once()
+        guard.handle_close.assert_called_once_with(event)
+        self.assertFalse(event.isAccepted())
         window.controller.disconnect.assert_not_called()
         window.vacuum.disconnect.assert_not_called()
