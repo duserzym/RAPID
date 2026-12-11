@@ -18,6 +18,8 @@ param(
 $ErrorActionPreference = 'Continue'
 $repo = Split-Path -Parent $PSScriptRoot
 $apps = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'windows_apps.psd1')
+# powershell -File passes 'a,b,c' as one string; accept commas either way.
+$Skip = @($Skip | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 if (-not $Python) {
     $venv = Join-Path $repo '.venv\Scripts\python.exe'
     $Python = if (Test-Path -LiteralPath $venv) { $venv } else { 'python.exe' }
