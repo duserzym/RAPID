@@ -437,13 +437,23 @@ QPlainTextEdit, QTextEdit, QTextBrowser {{
     selection-color: white;
 }}
 QGroupBox {{
-    background: rgba(255, 255, 255, 95);
-    border: 1px solid rgba(0, 0, 0, 22);
-    border-radius: 10px;
-    margin-top: 14px;
-    padding-top: 6px;
+    background: rgba(255, 255, 255, 168);
+    border: 1px solid rgba(122, 2, 25, 36);
+    border-radius: 12px;
+    margin-top: 4px;
+    padding: 26px 10px 10px 10px;
+    font-weight: 700;
 }}
-QGroupBox::title {{ subcontrol-origin: margin; left: 10px; padding: 0 4px; color: #4a3f42; font-weight: 600; }}
+QGroupBox::title {{
+    subcontrol-origin: border;
+    subcontrol-position: top left;
+    top: 7px;
+    left: 12px;
+    padding: 0 2px;
+    background: transparent;
+    color: {TOKENS.maroon};
+    font-weight: 700;
+}}
 QTabWidget::pane {{ background: rgba(255, 255, 255, 120); border: 1px solid rgba(0, 0, 0, 22); border-radius: 10px; }}
 QTabBar::tab {{
     background: rgba(255, 255, 255, 120);

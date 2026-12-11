@@ -56,6 +56,9 @@ class HardwareGuard:
         self.attempts = []
         self.active_test = None
         self.attempt_log = None
+        # Retain replaced Shiboken Qt types so C++ type-resolver tables never
+        # point at freed PyTypeObjects when an app-level eventFilter runs.
+        self._retained_qt_types = []
 
     def test_name(self):
         if self.active_test:
@@ -188,6 +191,11 @@ class HardwareGuard:
                     guard.block("Qt camera stream", url.toDisplayString())
                 super().setSource(source)
 
+        self._retained_qt_types.extend((
+            QtMultimedia.QCamera,
+            QtMultimedia.QMediaDevices,
+            QtMultimedia.QMediaPlayer,
+        ))
         QtMultimedia.QCamera = BlockedCamera
         QtMultimedia.QMediaDevices = NoMediaDevices
         QtMultimedia.QMediaPlayer = GuardedMediaPlayer
@@ -201,6 +209,7 @@ class HardwareGuard:
             def __init__(self, *args, **kwargs):
                 guard.block("Qt QPrinter", "native printer backend")
 
+        self._retained_qt_types.append(QtPrintSupport.QPrinter)
         QtPrintSupport.QPrinter = BlockedPrinter
 
     def guard_optional_drivers(self):

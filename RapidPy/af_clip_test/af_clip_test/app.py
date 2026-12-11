@@ -190,20 +190,24 @@ QWidget#glassBackdrop QFrame#plotContainer {{
     border-radius: 11px;
 }}
 QWidget#glassBackdrop QGroupBox {{
-    background: rgba(255, 255, 255, 0.34);
-    border: 1px solid rgba(255, 255, 255, 0.85);
+    background: rgba(255, 255, 255, 0.56);
+    border: 1px solid rgba(255, 255, 255, 0.88);
+    border-bottom-color: rgba(122, 2, 25, 0.14);
     border-radius: 12px;
-    margin-top: 10px;
-    padding: 7px 7px 6px 7px;
+    margin-top: 2px;
+    padding: 22px 7px 6px 7px;
     font-size: 11.5px;
     font-weight: 700;
 }}
 QWidget#glassBackdrop QGroupBox::title {{
-    subcontrol-origin: margin;
+    subcontrol-origin: border;
     subcontrol-position: top left;
+    top: 6px;
     left: 10px;
-    padding: 0 4px;
+    padding: 0 2px;
+    background: transparent;
     color: {GLASS.maroon};
+    font-weight: 700;
 }}
 QWidget#glassBackdrop QLineEdit,
 QWidget#glassBackdrop QSpinBox,
