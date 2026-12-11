@@ -103,6 +103,7 @@ def run_suite(args) -> int:
         os.environ["RAPID_CONFIG"] = str(Path(directory) / "config.json")
         os.environ["RAPID_SAFETY_STATE"] = str(Path(directory) / "hardware_safety.json")
         os.environ["RAPID_AF_HISTORY_DIR"] = str(Path(directory) / "af_history")
+        os.environ["RAPID_STATION_DATA_DIR"] = str(Path(directory) / "station_data")
         QtCore.QSettings.setDefaultFormat(QtCore.QSettings.IniFormat)
         QtCore.QSettings.setPath(QtCore.QSettings.IniFormat, QtCore.QSettings.UserScope, directory)
         original_settings = QtCore.QSettings

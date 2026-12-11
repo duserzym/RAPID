@@ -558,6 +558,7 @@
         description: [
           "Intended as a pre-flight hardware validation app before running AF demagnetisation routines.",
           "Supports high-density captures and exportable plots for troubleshooting DAC/ADC timing and digital lines.",
+          "The source update verifies outputs off at startup and close, recovers a responding board without rebooting it, and preserves manual relay and DAC settings until you clear them or start Self-Test or Sine Loopback. A board that reports it needs firmware can be booted with the configured BTL. These paths have been tested with fakes.",
           "The waveform controls in the source tree support cursor-centered time and voltage zoom, axis-specific pan and zoom, two-axis box zoom, and keyboard navigation. Use Fit, Home, or double-click to restore the full capture and automatic voltage scaling. The capture overview, 5 Periods, and sample readout work with the updated controls. Verified offscreen with synthetic captures.",
           "Firing history tags coils-off sine captures as ADwin loopback for comparison with amplifier and coil readback. The history integration has been tested with fakes."
         ],

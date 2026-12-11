@@ -2,9 +2,11 @@ import math
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 from types import SimpleNamespace
+from PySide6.QtTest import QTest
 
 from rapidpy_common.adwin_af import (AdwinAFController, AdwinBoardConfig, AdwinCoilLimits, AdwinDenseCaptureRequest,
                                      AdwinDenseCaptureResult, AdwinError, validate_dense_capture_request)
@@ -26,7 +28,7 @@ class DiagnosticFixture:
         self.ctrl = Mock()
         self.ctrl.board = AdwinBoardConfig()
         self.ctrl.limits = AdwinCoilLimits()
-        self.ctrl.test_version.return_value = 9
+        self.ctrl.test_version.return_value = 0
         self.ctrl.get_digout.return_value = 0
         self.ctrl.set_dac.return_value = None
 
@@ -234,19 +236,30 @@ class AuxiliaryUiTests(DiagnosticFixture, unittest.TestCase):
             window = comms.AdwinCommsApp()
         window._ctrl, window._booted = self.ctrl, True
         window._update_hw_enabled()
-        self.addCleanup(window.close)
+        self.addCleanup(self.close_comms, window)
         return window
+
+    def wait_for_comms(self, condition):
+        deadline = time.monotonic() + 3
+        while not condition() and time.monotonic() < deadline:
+            QTest.qWait(5)
+        self.assertTrue(condition(), "ADwin tester did not finish its background work.")
+
+    def close_comms(self, window):
+        window.close()
+        self.wait_for_comms(lambda: window._close_worker is None)
+        self.app.processEvents()
 
     def test_manual_outputs_lock_station_settings_and_reset_releases(self):
         window = self.make_comms()
         window._spin_dac_v.setValue(2)
         window._write_dac()
+        self.wait_for_comms(lambda: window._output_worker is None)
         self.assertTrue(window._outputs_owned())
         self.assertFalse(window._spin_board.isEnabled())
         self.assertTrue(window._btn_recover_outputs.isEnabled())
-        window._run_sig()
-        self.assertIsNone(window._worker)
         window._all_relays_off()
+        self.wait_for_comms(lambda: window._connect_worker is None)
         self.assertFalse(window._outputs_owned())
         self.assertTrue(window._spin_board.isEnabled())
         self.assertIsNone(self.store.pending())

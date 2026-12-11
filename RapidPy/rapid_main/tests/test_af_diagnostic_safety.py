@@ -8,7 +8,9 @@ from unittest.mock import Mock, patch
 import unittest
 
 from rapidpy_common.adwin_af import AdwinBoardConfig, AdwinCoilLimits, AdwinRampResult, AdwinDenseCaptureResult
-from rapidpy_common.af_diagnostic_safety import af_diagnostic_operation, recover_af_diagnostic, station_profile
+from rapidpy_common.af_diagnostic_safety import (
+    af_diagnostic_operation, recover_af_diagnostic, recover_af_diagnostic_by_boot, station_profile,
+)
 from rapidpy_common.hardware_safety import HardwareSafetyStore, HardwareSafetyError
 from rapid_main.hardware_contracts import QueueHardwareBackend
 from rapid_main.config import AppConfig
@@ -96,6 +98,47 @@ class AfDiagnosticSafetyTests(AfDiagnosticFixture, unittest.TestCase):
         with self.assertRaisesRegex(HardwareSafetyError, "Station wiring"):
             recover_af_diagnostic(self.controller, store=self.store)
         self.controller.recover_safe_field.assert_not_called()
+
+    def test_boot_recovery_verifies_outputs_before_clearing_existing_token(self):
+        token = self.store.begin("af_diagnostic", self.operation, station_profile(self.controller))
+        self.controller.test_version.return_value = 9
+        self.controller.recover_safe_field.side_effect = lambda: self.assertEqual(self.store.pending()["token"], token)
+        record = recover_af_diagnostic_by_boot(self.controller, store=self.store)
+        self.assertTrue(record.safe_state_confirmed)
+        self.assertIsNone(self.store.pending())
+        self.assertEqual([call[0] for call in self.controller.mock_calls],
+                         ["boot_board", "test_version", "recover_safe_field"])
+        self.assertEqual(self.store.read()["record"]["schema"], "rapidpy.af.diagnostic_recovery.v1")
+
+    def test_boot_recovery_failure_preserves_pending_token(self):
+        for step in ("boot_board", "recover_safe_field"):
+            with self.subTest(step=step):
+                store = HardwareSafetyStore(Path(self.directory.name) / f"{step}.json")
+                controller = Mock(board=self.controller.board, limits=self.controller.limits)
+                controller.test_version.return_value = 9
+                getattr(controller, step).side_effect = RuntimeError()
+                token = store.begin("af_diagnostic", self.operation, station_profile(controller))
+                with self.assertRaises(HardwareSafetyError):
+                    recover_af_diagnostic_by_boot(controller, store=store)
+                self.assertEqual(store.pending()["token"], token)
+                self.assertFalse(store.read()["record"]["safe_state_confirmed"])
+                if step == "boot_board":
+                    controller.recover_safe_field.assert_not_called()
+
+    def test_boot_recovery_refuses_main_treatment(self):
+        token = self.store.begin("af", {}, {})
+        with self.assertRaisesRegex(HardwareSafetyError, "main app"):
+            recover_af_diagnostic_by_boot(self.controller, store=self.store)
+        self.assertEqual(self.store.pending()["token"], token)
+        self.assertEqual(self.controller.mock_calls, [])
+
+    def test_boot_recovery_refuses_changed_profile(self):
+        token = self.store.begin("af_diagnostic", self.operation, station_profile(self.controller))
+        self.controller.board.boot_file = "other.btl"
+        with self.assertRaisesRegex(HardwareSafetyError, "Station wiring"):
+            recover_af_diagnostic_by_boot(self.controller, store=self.store)
+        self.assertEqual(self.store.pending()["token"], token)
+        self.assertEqual(self.controller.mock_calls, [])
 
     def test_main_app_routes_helper_recovery_to_tuner_without_io(self):
         self.store.begin("af_diagnostic", self.operation, station_profile(self.controller))
