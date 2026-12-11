@@ -15,9 +15,11 @@ from serial.tools import list_ports
 
 from rapid_main.glass_theme import TOKENS, apply_main_glass_theme, set_semantic_status
 from rapid_main.susceptibility_transport import SusceptibilitySerialClient
-from rapidpy_common.bartington import MS2_COMMAND_END, probe_ms2
+from rapidpy_common.bartington import MS2_COMMAND_END
 from rapidpy_common.ui import apply_liquid_glass_theme, apply_window_bounds_guard, set_app_icon
+from rapidpy_common.safety_ui import ask_close_unverified
 from .diagnostics import MODEM_INPUTS, MeterDiagnostics
+from .port_probe import DiagnosticReleaseError, probe_ms2
 from .meter import (
     CGS_UNITS, SI_UNITS, Measurement, MeasurementCsv, MeterSettings,
     port_options, read_meter, zero_settle_timeout,
@@ -108,6 +110,9 @@ class MeterWindow(QtWidgets.QWidget):
         self._csv = None
         self._busy = self._closing = self._faulted = self._logging = False
         self._listen_stop = None
+        self._diagnostic_stop = None
+        self._diagnostic_release = None
+        self._close_confirmed = False
         self._drift_step = ""
         self._sample = None
         self._next_reading = QtCore.QTimer(self, singleShot=True)
@@ -361,11 +366,12 @@ class MeterWindow(QtWidgets.QWidget):
         idle = not self._busy and not self._closing
         available = idle and not self._logging and not self._faulted and connected
         normal = available and not self._drift_step
+        needs_release = self._client is not None or self._diagnostic_release is not None
         for widget in (self.port, self.framing, self.import_button, self.test_button):
-            widget.setEnabled(idle and self._client is None)
-        self.connect_button.setText("Disconnect" if self._client is not None else "Connect")
+            widget.setEnabled(idle and not needs_release)
+        self.connect_button.setText("Disconnect" if needs_release else "Connect")
         self.connect_button.setEnabled(idle and not self._logging)
-        diagnostic_ready = idle and self._client is None
+        diagnostic_ready = idle and not needs_release
         for widget in (self.dtr, self.rts, self.loopback_button, self.probe_command,
                        self.probe_terminator, self.probe_button):
             widget.setEnabled(diagnostic_ready)
@@ -393,6 +399,7 @@ class MeterWindow(QtWidgets.QWidget):
     @QtCore.Slot(object, object)
     def _finish(self, future, callback) -> None:
         self._busy = False
+        self._diagnostic_stop = None
         if self._listen_stop is not None:
             self._listen_stop = None
             self._show_modem(None)
@@ -400,15 +407,22 @@ class MeterWindow(QtWidgets.QWidget):
             callback(future.result())
         except Exception as exc:
             message = str(exc)
+            if isinstance(exc, DiagnosticReleaseError):
+                self._diagnostic_release = exc
             if self._client is not None:
                 self._faulted = True
                 self._stop_logging()
                 self._clear_drift()
                 self.reading.setText("—")
-                message += " Disconnect before retrying."
+                if callback != self._disconnected:
+                    message += " Disconnect before retrying."
             self._report_error(message)
-            if callback == self._disconnected:
-                self._closing = False
+            if callback == self._disconnected and self._closing:
+                self._busy = True
+                choice = ask_close_unverified(self, f"Could not close the serial port. {message}")
+                self._busy = False
+                self._close_confirmed = choice == "close_anyway"
+                self._closing = choice != "cancel"
         self._sync_controls()
         if self._closing:
             self.close()
@@ -418,12 +432,13 @@ class MeterWindow(QtWidgets.QWidget):
         self._status(message, "error")
 
     def _prepare_diagnostics(self) -> MeterDiagnostics | None:
-        if self._busy or self._closing or self._client is not None:
+        if self._busy or self._closing or self._client is not None or self._diagnostic_release is not None:
             return None
         settings = replace(self._settings, port=self.port.currentData(), framing=self.framing.text().strip())
         try:
+            self._diagnostic_stop = Event()
             return MeterDiagnostics(settings.transport_config(), dtr=self.dtr.isChecked(),
-                                    rts=self.rts.isChecked(), raw_trace=self._trace)
+                                    rts=self.rts.isChecked(), raw_trace=self._trace, stop=self._diagnostic_stop)
         except (ValueError, TypeError, RuntimeError) as exc:
             self._report_error(str(exc))
             return None
@@ -499,9 +514,10 @@ class MeterWindow(QtWidgets.QWidget):
     def _test_connection(self) -> None:
         port = self.port.currentData()
         framing = self.framing.text().upper().replace(" ", "")
+        stop = self._diagnostic_stop = Event()
         self._submit(
             f"Testing {port} in the three MS2 serial modes. This can take up to 51 seconds…",
-            lambda: probe_ms2(port, preferred=framing, raw_trace=self._trace),
+            lambda: probe_ms2(port, preferred=framing, raw_trace=self._trace, stop_requested=stop.is_set),
             self._connection_tested,
         )
 
@@ -519,7 +535,7 @@ class MeterWindow(QtWidgets.QWidget):
         self._status(f"MS2 replied on {port} at {result.framing}. Click Connect to start measuring.", "ready")
 
     def _toggle_connection(self) -> None:
-        if self._client is not None:
+        if self._client is not None or self._diagnostic_release is not None:
             self._disconnect()
             return
         settings = replace(self._settings, port=self.port.currentData(), framing=self.framing.text().strip())
@@ -541,10 +557,13 @@ class MeterWindow(QtWidgets.QWidget):
     def _disconnect(self) -> None:
         self._stop_logging()
         self._clear_drift()
-        self._submit("Closing the serial port…", self._client.close, self._disconnected)
+        release = self._diagnostic_release
+        action = release.retry if release is not None else self._client.close
+        self._submit("Closing the serial port…", action, self._disconnected)
 
     def _disconnected(self, _result) -> None:
         self._client = None
+        self._diagnostic_release = None
         self._faulted = False
         self.reading.setText("—")
         self._status("Disconnected.")
@@ -707,12 +726,18 @@ class MeterWindow(QtWidgets.QWidget):
     def closeEvent(self, event) -> None:
         self._closing = True
         self._stop_logging()
+        self._next_reading.stop()
+        self._end_logging.stop()
         if self._listen_stop is not None:
             self._listen_stop.set()
+        if self._diagnostic_stop is not None:
+            self._diagnostic_stop.set()
         if self._busy:
+            self._status("Waiting for the current serial command to finish.", "warning")
+            self._sync_controls()
             event.ignore()
             return
-        if self._client is not None:
+        if not self._close_confirmed and (self._client is not None or self._diagnostic_release is not None):
             self._disconnect()
             event.ignore()
             return

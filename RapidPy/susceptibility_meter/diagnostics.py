@@ -1,13 +1,14 @@
 """Raw, single-port serial diagnostics for the MS2 commissioning panel."""
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from threading import Event
-from time import monotonic, sleep
+from time import monotonic
 
 from serial import Serial
 
 from rapid_main.susceptibility_transport import SusceptibilityTransportConfig
 from rapidpy_common.bartington import ms2_command, prepare_ms2_serial, write_ms2_bytes
+from .port_probe import diagnostic_connection
 
 
 LOOPBACK_PAYLOAD = b"RAPID MS2 loopback\r\n"
@@ -18,12 +19,13 @@ POLL_INTERVAL_S = 0.02
 
 class MeterDiagnostics:
     def __init__(self, config: SusceptibilityTransportConfig, *, dtr: bool, rts: bool,
-                 raw_trace: Callable[[str, bytes], None]) -> None:
+                 raw_trace: Callable[[str, bytes], None], stop: Event | None = None) -> None:
         config.validate()
         self.config = config
         self.dtr = dtr
         self.rts = rts
         self._trace = raw_trace
+        self._stop = stop if stop is not None else Event()
 
     @contextmanager
     def _connection(self) -> Iterator[Serial]:
@@ -34,9 +36,8 @@ class MeterDiagnostics:
             stopbits=config.stopbits, timeout=0, write_timeout=config.read_timeout_s,
             xonxoff=False, rtscts=False, dsrdtr=False,
         )
-        with closing(transport):
-            transport.open()
-            yield transport
+        with diagnostic_connection(transport) as connected:
+            yield connected
 
     def _receive(self, transport: Serial) -> bytes:
         data = transport.read(min(transport.in_waiting, 256))
@@ -46,6 +47,8 @@ class MeterDiagnostics:
 
     def listen(self, stop: Event, show_modem: Callable[[ModemState], None]) -> None:
         """Read bytes and report modem state changes until the operator stops."""
+        if stop.is_set():
+            return
         with self._connection() as transport:
             previous = None
             while not stop.is_set():
@@ -66,13 +69,17 @@ class MeterDiagnostics:
 
     def _exchange(self, payload: bytes, *, timeout_s: float) -> bytes:
         response = bytearray()
+        if self._stop.is_set():
+            return b""
         with self._connection() as transport:
+            if self._stop.is_set():
+                return b""
             write_ms2_bytes(transport, payload, self._trace)
             deadline = monotonic() + timeout_s
-            while monotonic() < deadline:
+            while not self._stop.is_set() and monotonic() < deadline:
                 data = self._receive(transport)
                 if data:
                     response.extend(data)
                 else:
-                    sleep(POLL_INTERVAL_S)
+                    self._stop.wait(POLL_INTERVAL_S)
         return bytes(response)
