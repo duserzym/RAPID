@@ -14,9 +14,8 @@ import threading
 import time
 from typing import Callable
 
-import serial
-
 from rapid_main.communication_log import CommunicationEvent, CommunicationLogger
+from rapidpy_common.bartington import MS2_COMMAND_END, ms2_command, prepare_ms2_serial
 
 
 class SusceptibilityTransportError(RuntimeError):
@@ -39,7 +38,7 @@ class SusceptibilityTransportConfig:
     def validate(self) -> None:
         if not str(self.port).strip():
             raise SusceptibilityTransportError("Susceptibility bridge serial port is not configured.")
-        if self.command_terminator not in {b"\r", b"\r\n"}:
+        if self.command_terminator not in {MS2_COMMAND_END, b"\r\n"}:
             raise SusceptibilityTransportError("Susceptibility command terminator must be CR or CRLF.")
         if int(self.baud) <= 0:
             raise SusceptibilityTransportError("Susceptibility bridge baud rate must be positive.")
@@ -145,11 +144,7 @@ class SusceptibilitySerialClient:
             )
 
     def _open_serial(self, *, port: str, **settings: object) -> object:
-        # Apply the VB6 control-line states before opening the Windows handle.
-        transport = serial.Serial(port=None, **settings)
-        transport.rts = False
-        transport.dtr = True
-        transport.port = port
+        transport = prepare_ms2_serial(port, dtr=True, rts=False, **settings)
         self._serial = transport
         transport.open()
         return transport
@@ -243,7 +238,7 @@ class SusceptibilitySerialClient:
     ) -> str:
         with self._lock:
             transport = self._require_connected()
-            payload = command.encode("ascii") + self.config.command_terminator
+            payload = ms2_command(command, self.config.command_terminator)
             try:
                 transport.rts = False
                 for method_name in ("reset_output_buffer", "reset_input_buffer"):

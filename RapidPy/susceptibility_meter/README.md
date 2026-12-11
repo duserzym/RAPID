@@ -11,6 +11,14 @@ and PyInstaller in the build environment, run
 `RapidPy\susceptibility_meter\build_windows.bat`. For a source checkout, run
 `python RapidPy/susceptibility_meter/main.py`.
 
+## Commission the serial link
+
+With the measurement connection closed, use **Diagnostics** to listen for a
+front-panel reading, check live modem inputs, verify the selected port with a
+pins 2–3 loopback, or send one M/Z probe. Use **Serial settings** for the meter's
+rear-selector framing. Follow the [commissioning checklist](COMMISSIONING.md)
+for the P4 mapping, cable pinout and probe settings.
+
 ## Connect and measure
 
 1. Select the cable's COM port. On the Berkeley station, the P4 breakout lead

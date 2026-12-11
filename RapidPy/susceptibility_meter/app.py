@@ -7,6 +7,7 @@ from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 import sys
+from threading import Event
 from time import monotonic
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -14,8 +15,9 @@ from serial.tools import list_ports
 
 from rapid_main.glass_theme import TOKENS, apply_main_glass_theme, set_semantic_status
 from rapid_main.susceptibility_transport import SusceptibilitySerialClient
-from rapidpy_common.bartington import probe_ms2
+from rapidpy_common.bartington import MS2_COMMAND_END, probe_ms2
 from rapidpy_common.ui import apply_liquid_glass_theme, set_app_icon
+from .diagnostics import MODEM_INPUTS, MeterDiagnostics
 from .meter import (
     CGS_UNITS, SI_UNITS, Measurement, MeasurementCsv, MeterSettings,
     port_options, read_meter, zero_settle_timeout,
@@ -93,6 +95,7 @@ class ReadingPlot(QtWidgets.QWidget):
 class MeterWindow(QtWidgets.QWidget):
     _completed = QtCore.Signal(object, object)
     _traffic = QtCore.Signal(str, str, object)
+    _modem = QtCore.Signal(object)
 
     def __init__(self, preferences: QtCore.QSettings | None = None, *, enumerate_ports=list_ports.comports,
                  client_factory=SusceptibilitySerialClient) -> None:
@@ -104,6 +107,7 @@ class MeterWindow(QtWidgets.QWidget):
         self._client = None
         self._csv = None
         self._busy = self._closing = self._faulted = self._logging = False
+        self._listen_stop = None
         self._drift_step = ""
         self._sample = None
         self._next_reading = QtCore.QTimer(self, singleShot=True)
@@ -112,6 +116,7 @@ class MeterWindow(QtWidgets.QWidget):
         self._end_logging.timeout.connect(self._stop_logging)
         self._completed.connect(self._finish, QtCore.Qt.ConnectionType.QueuedConnection)
         self._traffic.connect(self._show_traffic, QtCore.Qt.ConnectionType.QueuedConnection)
+        self._modem.connect(self._show_modem, QtCore.Qt.ConnectionType.QueuedConnection)
 
         self.setWindowTitle(TITLE)
         self.setObjectName("meterWindow")
@@ -162,6 +167,36 @@ class MeterWindow(QtWidgets.QWidget):
         self.status.setWordWrap(True)
         self.status.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         connection.addWidget(self.status)
+
+        diagnostics = self._card(layout, "Diagnostics")
+        row = QtWidgets.QHBoxLayout()
+        self.dtr = QtWidgets.QCheckBox("DTR high")
+        self.dtr.setChecked(True)
+        self.rts = QtWidgets.QCheckBox("RTS high")
+        self.listen_button = QtWidgets.QPushButton("Passive Listen")
+        self.listen_button.clicked.connect(self._toggle_listen)
+        self.loopback_button = QtWidgets.QPushButton("Loopback test…")
+        self.loopback_button.clicked.connect(self._test_loopback)
+        self.probe_command = QtWidgets.QComboBox()
+        self.probe_command.addItem("M (measure)", "M")
+        self.probe_command.addItem("Z (zero in air)", "Z")
+        self.probe_command.setAccessibleName("Single probe command")
+        self.probe_terminator = QtWidgets.QComboBox()
+        self.probe_terminator.addItem("CR", MS2_COMMAND_END)
+        self.probe_terminator.addItem("CRLF", b"\r\n")
+        self.probe_terminator.setAccessibleName("Probe command terminator")
+        self.probe_button = QtWidgets.QPushButton("Send one probe")
+        self.probe_button.setToolTip("Uses the selected port and serial settings above, including stop bits.")
+        self.probe_button.clicked.connect(self._send_probe)
+        for widget in (self.dtr, self.rts, self.listen_button, self.loopback_button,
+                       self.probe_command, self.probe_terminator, self.probe_button):
+            row.addWidget(widget)
+        row.addStretch()
+        diagnostics.addLayout(row)
+        self.modem_status = QtWidgets.QLabel()
+        self.modem_status.setObjectName("meterDetail")
+        self._show_modem(None)
+        diagnostics.addWidget(self.modem_status)
 
         actions = self._card(layout, "Measurements")
         row = QtWidgets.QHBoxLayout()
@@ -330,6 +365,13 @@ class MeterWindow(QtWidgets.QWidget):
             widget.setEnabled(idle and self._client is None)
         self.connect_button.setText("Disconnect" if self._client is not None else "Connect")
         self.connect_button.setEnabled(idle and not self._logging)
+        diagnostic_ready = idle and self._client is None
+        for widget in (self.dtr, self.rts, self.loopback_button, self.probe_command,
+                       self.probe_terminator, self.probe_button):
+            widget.setEnabled(diagnostic_ready)
+        self.listen_button.setText("Stop listening" if self._listen_stop is not None else "Passive Listen")
+        listening = self._listen_stop is not None and not self._listen_stop.is_set()
+        self.listen_button.setEnabled(diagnostic_ready or (listening and not self._closing))
         for widget in (self.zero_button, self.measure_button, self.lag_button):
             widget.setEnabled(normal)
         self.drift_button.setEnabled(available)
@@ -351,6 +393,9 @@ class MeterWindow(QtWidgets.QWidget):
     @QtCore.Slot(object, object)
     def _finish(self, future, callback) -> None:
         self._busy = False
+        if self._listen_stop is not None:
+            self._listen_stop = None
+            self._show_modem(None)
         try:
             callback(future.result())
         except Exception as exc:
@@ -361,13 +406,95 @@ class MeterWindow(QtWidgets.QWidget):
                 self._clear_drift()
                 self.reading.setText("—")
                 message += " Disconnect before retrying."
-            self.console.appendPlainText(f"ERROR {message}")
-            self._status(message, "error")
+            self._report_error(message)
             if callback == self._disconnected:
                 self._closing = False
         self._sync_controls()
         if self._closing:
             self.close()
+
+    def _report_error(self, message: str) -> None:
+        self.console.appendPlainText(f"ERROR {message}")
+        self._status(message, "error")
+
+    def _prepare_diagnostics(self) -> MeterDiagnostics | None:
+        if self._busy or self._closing or self._client is not None:
+            return None
+        settings = replace(self._settings, port=self.port.currentData(), framing=self.framing.text().strip())
+        try:
+            return MeterDiagnostics(settings.transport_config(), dtr=self.dtr.isChecked(),
+                                    rts=self.rts.isChecked(), raw_trace=self._trace)
+        except (ValueError, TypeError, RuntimeError) as exc:
+            self._report_error(str(exc))
+            return None
+
+    def _submit_diagnostic(self, diagnostic, action, operation, callback) -> None:
+        config = diagnostic.config
+        framing = f"{config.baud},{config.parity},{config.bytesize},{config.stopbits:g}"
+        self.console.appendPlainText(
+            f"{action} on {config.port}  {framing}  DTR={int(diagnostic.dtr)} RTS={int(diagnostic.rts)}"
+        )
+        self._submit(f"{action} on {config.port}…", operation, callback)
+
+    def _toggle_listen(self) -> None:
+        if self._listen_stop is not None:
+            self._listen_stop.set()
+            self._sync_controls()
+            return
+        diagnostic = self._prepare_diagnostics()
+        if diagnostic is None:
+            return
+        stop = self._listen_stop = Event()
+        self._submit_diagnostic(diagnostic, "Listening", lambda: diagnostic.listen(stop, self._modem.emit),
+                                lambda _: self._status("Passive listen stopped.", "ready"))
+
+    @QtCore.Slot(object)
+    def _show_modem(self, states) -> None:
+        values = ("—",) * len(MODEM_INPUTS) if states is None else tuple("High" if state else "Low" for state in states)
+        self.modem_status.setText("   ".join(f"{name} {value}" for name, value in zip(MODEM_INPUTS, values)))
+
+    def _test_loopback(self) -> None:
+        diagnostic = self._prepare_diagnostics()
+        if diagnostic is None:
+            return
+        port = diagnostic.config.port
+        answer = QtWidgets.QMessageBox.question(
+            self, "Confirm loopback plug",
+            f"Is the instrument disconnected and a loopback plug or paper clip joining only pins 2 and 3 "
+            f"on the octopus connector you selected as {port}?",
+            QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
+            QtWidgets.QMessageBox.StandardButton.No,
+        )
+        if answer != QtWidgets.QMessageBox.StandardButton.Yes:
+            return
+        self._submit_diagnostic(diagnostic, "Testing loopback", diagnostic.loopback, self._loopback_result)
+
+    def _loopback_result(self, passed: bool) -> None:
+        if passed:
+            self._status("Loopback passed. The test string echoed exactly.", "ready")
+        else:
+            self._status("Loopback failed. No exact echo. Check the pin short and COM mapping.", "warning")
+
+    def _send_probe(self) -> None:
+        diagnostic = self._prepare_diagnostics()
+        if diagnostic is None:
+            return
+        command = self.probe_command.currentData()
+        terminator = self.probe_terminator.currentData()
+        timeout = zero_settle_timeout(self.meter_units.currentText(), self.meter_range.currentText())
+        self._submit_diagnostic(
+            diagnostic, f"Waiting up to {timeout:g} s for {command} probe",
+            lambda: diagnostic.probe(command, terminator, timeout_s=timeout),
+            lambda reply: self._probe_result(command, reply),
+        )
+
+    def _probe_result(self, command: str, reply: bytes) -> None:
+        if reply:
+            self._status(f"{command} probe received {len(reply)} bytes. See the serial console.", "ready")
+        elif command == "Z":
+            self._status("Z sent. Silence is expected. Check the meter display for zero.", "ready")
+        else:
+            self._status("M probe received no bytes before timeout.", "warning")
 
     def _test_connection(self) -> None:
         port = self.port.currentData()
@@ -427,7 +554,9 @@ class MeterWindow(QtWidgets.QWidget):
 
     @QtCore.Slot(str, str, object)
     def _show_traffic(self, timestamp, direction, payload) -> None:
-        self.console.appendPlainText(f"{timestamp}  {direction}  {payload!r}")
+        for offset in range(0, len(payload), 16):
+            chunk = payload[offset:offset + 16]
+            self.console.appendPlainText(f"{timestamp}  {direction}  {chunk.hex(' ').upper()}  {chunk!r}")
 
     def _calibrate(self) -> None:
         self._submit("Calibrating lag with one measurement (up to 31 s)…",
@@ -578,6 +707,8 @@ class MeterWindow(QtWidgets.QWidget):
     def closeEvent(self, event) -> None:
         self._closing = True
         self._stop_logging()
+        if self._listen_stop is not None:
+            self._listen_stop.set()
         if self._busy:
             event.ignore()
             return
