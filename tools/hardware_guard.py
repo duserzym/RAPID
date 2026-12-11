@@ -288,6 +288,10 @@ def _run_child():
 
 
 if __name__ == "__main__":
+    if sys.platform == "win32":
+        import ctypes
+
+        ctypes.windll.kernel32.SetErrorMode(0x8003)
     # Tests in the child can import this module to use the already-installed guard.
     sys.modules["hardware_guard"] = sys.modules[__name__]
     _run_child()

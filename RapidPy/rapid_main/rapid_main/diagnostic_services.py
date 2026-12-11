@@ -19,6 +19,8 @@ from functools import wraps
 from dataclasses import dataclass, asdict
 from typing import Mapping, Protocol, runtime_checkable
 
+from rapidpy_common.af_history import coil_calibration, run_observed
+from rapidpy_common.af_readback_guard import AfCommissioningGuard, AfCommissioningSession, accepted_guard, simulate_guarded_peak
 from rapidpy_common.hardware import (
     HardwareError,
     MotorAxisConfig,
@@ -902,6 +904,13 @@ class AfDemagNoCommBackend(_BaseBackend, AfDemagBackend):
         return True
 
     def apply_af(self, command: AfDemagCommand) -> str:
+        if command.calibrated_ramp is not None:
+            ramp = command.calibrated_ramp
+            guard = accepted_guard(asdict(self._cfg), ramp.coil, ramp.frequency_hz)
+            if not isinstance(guard, AfCommissioningGuard):
+                simulate_guarded_peak(guard, ramp.ramp_peak_v)
+        elif self._cfg.enabled:
+            raise HardwareError("Accepted axial AF drive calibration is required to simulate an armed ramp.")
         self.commands.append(command)
         self._status = (
             f"AF requested: {command.field_mT:.3g} mT, "
@@ -935,6 +944,8 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         self._controller = controller
         self._last_result = None
         self._status = "AF ADwin backend not connected"
+        self.history_warning = None
+        self.commissioning = AfCommissioningSession()
         self._ramp_xml = []
         self._halt_check = None
         from .af_thermal import AfThermalProtection
@@ -969,6 +980,7 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
             self._status = f"AF ADwin backend unavailable: {exc}"
             raise HardwareUnavailableError(self._status) from exc
         self._status = f"AF ADwin backend connected (version probe {version})"
+        self._history_firmware = version
 
     def communication_events(self) -> tuple[CommunicationEvent, ...]:
         return tuple(self._communication_logger.transcript.events)
@@ -990,7 +1002,7 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
             raise HardwareError("AF calibration changed after treatment planning; rebuild the plan.")
         return self._apply_verified_ramp(ramp, cancelled=self._halt_check)
 
-    def _apply_verified_ramp(self, ramp, *, cancelled):
+    def _apply_verified_ramp(self, ramp, *, cancelled, history_operation="treatment"):
         request = AdwinRampRequest(
             slope_up=ramp.slope_up_vps,
             slope_down=ramp.slope_down_vps,
@@ -1008,7 +1020,10 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         self._communication_logger.sent(payload, detail=f"AF treatment {ramp.label}; coil={ramp.coil}; calibration={ramp.calibration_source}")
         try:
             options = {"should_cancel": cancelled} if cancelled is not None else {}
-            self._last_result = self._run_protected_ramp(request, field=f"{ramp.field_mT:g} mT", **options)
+            self._last_result = self._run_protected_ramp(
+                request, field=f"{ramp.field_mT:g} mT", commanded_peak_mT=ramp.field_mT,
+                history_operation=history_operation, **options,
+            )
             result_payload = _adwin_ramp_result_payload(self._last_result)
         except Exception as exc:
             self._status = f"AF treatment failed: {exc}"
@@ -1038,15 +1053,22 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
     def recover_cooler(self):
         self._thermal.recover_cooler()
 
-    def _run_protected_ramp(self, request, *, field="", **options):
+    def _run_protected_ramp(self, request, *, field="", commanded_peak_mT=None, history_operation="treatment", **options):
         if self._cfg.ramp_dac_chan != 1:
             raise HardwareError("The shipped native AF process requires DAC 1 for verified safe zero.")
         cancelled = options.get("should_cancel")
         if cancelled is not None and cancelled():
             raise InterruptedError("AF ramp cancelled before cooling.")
+        guard = self.validate_ramp_guard(request)
         with self.cooling():
             self._thermal.wait_before_ramp(cancelled)
-            result = self._controller.run_ramp(request, **options)
+            result = run_observed(
+                self._controller, self._controller.run_ramp, request, source="rapid_main", operation=history_operation,
+                firmware_version=self._history_firmware, commanded_peak_mT=commanded_peak_mT,
+                calibration=lambda: self._history_calibration(request.active_coil),
+                warning=self._report_history_warning, guard=guard,
+                capture_waveform=history_operation != "clean_coils", **options,
+            )
         times = getattr(self._controller, "last_ramp_times", None)
         if isinstance(times, tuple) and len(times) == 2:
             from .legacy_reports import af_ramp_xml
@@ -1056,6 +1078,27 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
             except (ValueError, TypeError, KeyError, AttributeError) as exc:
                 self._communication_logger.error(f"AF ramp XML could not be recorded: {exc}")
         return result
+
+    def validate_ramp_guard(self, request):
+        guard = self.admit_ramp_guard(request.active_coil, request.sine_freq_hz)
+        guard.register_limits(request, getattr(self._cfg, f"{request.active_coil}_ramp_max_v"))
+        return guard
+
+    def admit_ramp_guard(self, coil, frequency_hz, confirm=None):
+        guard = accepted_guard(asdict(self._cfg), coil, frequency_hz, session=self.commissioning)
+        if isinstance(guard, AfCommissioningGuard):
+            guard.require_acknowledgement(confirm)
+        return guard
+
+    def _history_calibration(self, coil):
+        if self._cfg.calibration_source and getattr(self._cfg, f"{coil}_calibrated", False):
+            return coil_calibration(self._cfg.calibration_source, getattr(self._cfg, f"{coil}_calibration"))
+        return None
+
+    def _report_history_warning(self, message):
+        self._communication_logger.info(message)
+        if self.history_warning is not None:
+            self.history_warning(message)
 
     def ramp_xml_entries(self):
         return tuple(self._ramp_xml)
@@ -1068,7 +1111,8 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         request = plan_af_calibration_ramp(coil, drive_v, self._cfg)
         self._communication_logger.sent(_adwin_ramp_request_payload(request), detail=f"AF calibration · {coil}")
         try:
-            result = self._run_protected_ramp(request, should_cancel=cancelled, capture_monitor_peak=True)
+            result = self._run_protected_ramp(request, should_cancel=cancelled, capture_monitor_peak=True,
+                                              history_operation="field_calibration")
             self._communication_logger.received(_adwin_ramp_result_payload(result), detail=f"AF calibration · {coil}")
         except Exception as exc:
             self._communication_logger.error(f"AF calibration failed: {exc}")

@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import uuid
 
 from rapidpy_common.af_diagnostic_safety import AfDiagnosticRecord, publish_diagnostic_record, station_profile
+from rapidpy_common.af_history import firing_context
 from rapidpy_common.hardware_safety import HardwareSafetyError, HardwareSafetyStore, default_safety_path
 
 from .af_treatment import plan_calibrated_af_ramp
@@ -57,6 +58,8 @@ class CleanCoilsService:
             replace(plan_calibrated_af_ramp("Clean Coils", getattr(cfg, f"{coil}_max_mT"), coil, cfg),
                     hold_ms=100, ramp_mode=2 if cfg.enable_analysis else 1)
             for coil in ("axial", "transverse"))
+        for ramp in ramps:
+            self.adapter.admit_ramp_guard(ramp.coil, ramp.frequency_hz)
         if cancelled():
             raise InterruptedError("Clean Coils cancelled before output.")
         operation = {"action": "clean_coils", "operator": operator, "ramps": [asdict(ramp) for ramp in ramps]}
@@ -68,7 +71,9 @@ class CleanCoilsService:
                 with self.adapter.cooling():
                     for ramp in ramps:
                         progress(f"Cleaning the {ramp.coil} coil")
-                        self.adapter._apply_verified_ramp(ramp, cancelled=cancelled)
+                        with firing_context(operator=operator, step="Clean Coils", pass_index=len(observations) + 1,
+                                            operation_token=token):
+                            self.adapter._apply_verified_ramp(ramp, cancelled=cancelled, history_operation="clean_coils")
                         observations.append({"coil": ramp.coil, "result": asdict(self.adapter._last_result)})
             except BaseException as exc:
                 error = str(exc)

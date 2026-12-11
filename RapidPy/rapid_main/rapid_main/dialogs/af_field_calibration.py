@@ -10,12 +10,13 @@ from ..transverse_scan import calibration_drive_points
 
 
 class AfFieldCalibrationDialog(QtWidgets.QDialog):
-    def __init__(self, parent, station, *, simulated):
+    def __init__(self, parent, station, *, simulated, admit_firing=None):
         super().__init__(parent)
         self.setWindowTitle("AF Field Calibration")
         self.resize(550, 450)
         self.station = station
         self.simulated = simulated
+        self._admit_firing = admit_firing
         self.worker = None
         self.result = None
         self._phase = "setup"
@@ -116,6 +117,8 @@ class AfFieldCalibrationDialog(QtWidgets.QDialog):
             calibration_drive_points(*inputs)
             if not self.simulated and self.port.value() == 0:
                 raise ValueError("Select the gaussmeter's USB serial port.")
+            if self._admit_firing is not None:
+                self._admit_firing(inputs[0])
         except ValueError as exc:
             self.message.setText(str(exc))
             return

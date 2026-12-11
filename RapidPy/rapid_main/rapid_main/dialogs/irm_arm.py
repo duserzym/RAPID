@@ -31,6 +31,7 @@ class IrmArmDialog(QtWidgets.QDialog):
         parent: QtWidgets.QWidget | None = None,
         backend: IrmArmBackend | None = None,
         manual_arm=None,
+        *, admit_treatments=None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("glassDialog")
@@ -40,6 +41,7 @@ class IrmArmDialog(QtWidgets.QDialog):
         self.setWindowFlags(self.windowFlags() & ~QtCore.Qt.WindowContextHelpButtonHint)
         self._backend = backend or IrmArmNoCommBackend()
         self._manual_arm = manual_arm
+        self._admit_treatments = admit_treatments
         self._task = None
         self._cancel = threading.Event()
         self._close_pending = False
@@ -209,6 +211,8 @@ class IrmArmDialog(QtWidgets.QDialog):
         if self._mode.currentIndex() == 1 and self._manual_arm is not None:
             sample = self._sample_id.text()
             peak, bias = float(self._arm_peak_af.value()), float(self._arm_bias.value())
+            if self._admit_treatments is not None and not self._admit_treatments((f"ARM{peak:g}MT_{bias:g}MT",)):
+                return
             self._start_task(lambda: self._manual_arm.apply(sample_id=sample, peak_af_mT=peak,
                              bias_mT=bias, should_cancel=self._cancel.is_set))
             return
