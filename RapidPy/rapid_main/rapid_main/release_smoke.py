@@ -378,9 +378,9 @@ def _check_sample_index_registry(window, root):
 
 
 def _check_instrument_monitor(window, app):
-    from PySide6 import QtCore
-    from rapid_main.dialogs.af_field_calibration import AfFieldCalibrationDialog
-    from rapid_main.transverse_scan import SimulatedTransverseScan
+    from PySide6 import QtCore, QtWidgets
+    from rapid_main.autocal import Coil, Mode, RunState
+    from rapid_main.autocal.simulation import VirtualClock
 
     panel = window._instrument_panel
     panel._record.click()
@@ -398,23 +398,41 @@ def _check_instrument_monitor(window, app):
     if recording.thread.is_alive() or recording.error or recording.count < 1:
         return False
 
-    dialog = AfFieldCalibrationDialog(window, SimulatedTransverseScan(), simulated=True)
+    window._launch_af_field_calibration()
+    calibration = window._calibration_panel._autocal_panel
+    calibration.coil_combo.setCurrentIndex(calibration.coil_combo.findData(Coil.TRANSVERSE))
+    if not calibration.start_btn.isEnabled():
+        return False
+
+    def confirm():
+        dialog = QtWidgets.QApplication.activeModalWidget()
+        dialog.confirm_btn.click()
+
+    previous_clock = window._autocal._simulation_clock
+    window._autocal._simulation_clock = VirtualClock()
     try:
-        dialog.coil.setCurrentIndex(1)
-        dialog.start.click()
+        QtCore.QTimer.singleShot(0, confirm)
+        calibration.start_btn.click()
         timer = QtCore.QElapsedTimer()
         timer.start()
-        while dialog.worker is not None and timer.elapsed() < 5000:
+        while calibration.is_active() and timer.elapsed() < 5000:
             app.processEvents()
             QtCore.QThread.msleep(10)
-        return (dialog.result is not None and dialog.result.simulated and dialog.result.coil == "transverse"
-                and dialog.table.rowCount() == 5 and not dialog.use.isEnabled())
+        report = calibration._current_report
+        status = window._calibration_panel.autocal_companion_status()
+        if report is not None:
+            calibration.to_approve_btn.click()
+        return (report is not None and report.state == RunState.COMPLETE and report.plan.mode == Mode.SIMULATED
+                and report.plan.coil == Coil.TRANSVERSE and len(report.points) == 5
+                and not calibration.approve_btn.isEnabled() and not calibration.apply_btn.isEnabled()
+                and status is not None
+                and len(status["points"]) == 5 and panel.presenter.reader is window._twin_reader)
     finally:
-        if dialog.worker is not None:
-            dialog._stop()
-            dialog.worker.wait(1000)
+        if calibration.is_active():
+            calibration.stop_sweep()
+            calibration._worker.wait(1000)
             app.processEvents()
-        dialog.deleteLater()
+        window._autocal._simulation_clock = previous_clock
 
 
 def _check_settings_backup(window, app, root):

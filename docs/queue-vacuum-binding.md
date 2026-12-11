@@ -42,7 +42,23 @@ from the coordinator before any release I/O. Native release attempts valve OFF
 Both fresh replies and both controller OFF states are required. Publication failure,
 partial enable, missing replies and failed release retain the original pending stage
 and unverified owner. An explicit OFF retry recovers the same token without replaying
-ON. Diagnostic Pump/Release/Disconnect cannot replace queue ownership.
+ON. The Vacuum panel cannot take outputs away from a live queue owner.
+
+## Manual MCC vacuum release
+
+In Hardware mode, open **Diagnostics → Vacuum** and choose **Release / all vacuum
+outputs OFF**. Secure any specimen independently before releasing vacuum. The
+action journals its intent under the exclusive station lease, switches the valve
+and pump OFF in that order, and verifies digital readback on the configured MCC
+bits. When serial vacuum is also configured, it requires positive serial OFF
+acknowledgements as well. After a crash, the action can clear the original vacuum
+stage without the restart shutdown attestations. The original queue remains
+pending for station recovery, and other unfinished queue stages are preserved.
+
+Physical output readback on the PCI-DAS6030 needs bench verification. With an
+empty rod and the station idle, use **Diagnostics → Read Configured DAQ Channel**
+with the imported station INI. Select `DO-0-CH5` (pump), `DO-0-CH6` (valve), and
+`DO-0-CH2` (cooler) to compare the AUX bit readings with the known driven states.
 
 Restart recovery obtains the original queue profile and exclusive lease. Recovered
 sessions and a lost/reopened live connection refuse enable and permit OFF recovery

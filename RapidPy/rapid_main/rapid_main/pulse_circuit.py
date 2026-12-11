@@ -6,6 +6,9 @@ import math
 import time
 import uuid
 
+from .twin.model import Channel, FieldKind, FieldPhase, ValueKind
+from .twin.producers import field_event, scope, pin_epoch
+
 from .pulse_irm import plan_pulse_irm
 
 
@@ -73,14 +76,21 @@ class PulseCircuitError(RuntimeError):
 class PulseCircuit:
     simulated = False
 
-    def __init__(self,cfg,daq,relays,*,should_cancel=None,sleep=time.sleep,monotonic=time.monotonic,clock=None):
+    def __init__(self,cfg,daq,relays,*,should_cancel=None,sleep=time.sleep,monotonic=time.monotonic,clock=None, twin_feed=None):
+        self._twin_feed = twin_feed
         self.cfg,self.daq,self.relays = cfg,daq,relays
         self.should_cancel = should_cancel or (lambda:False)
         self.sleep,self.monotonic = sleep,monotonic
         self.clock = clock or (lambda:datetime.now(timezone.utc))
 
+    @pin_epoch
     def recover_safe_state(self,*,sample_id,run_id,clear_relays=True):
         """Zero/bleed only: never charge or assert the active-low fire switch."""
+        with scope(self, Channel.IRM, "pulse_recovery", child=True) as operation_id:
+            field_event(self, "start", FieldKind.IRM, FieldPhase.DISCHARGE, operation_id, sample_id=sample_id)
+            return self._recover(sample_id, run_id, clear_relays, operation_id)
+
+    def _recover(self, sample_id, run_id, clear_relays, operation_id):
         if type(clear_relays) is not bool:
             raise ValueError('Relay recovery permission must be explicit.')
         phases,readings,errors = [],[],[]
@@ -136,21 +146,40 @@ class PulseCircuit:
                         "relay_board","discharged_max_v","discharge_timeout_s")}
             record = PulseCircuitRecord(record.treatment_id,sample_id,run_id,None,tuple(phases),tuple(readings),False,
                          discharged,discharged and not errors,"",tuple(errors),configuration_json=json.dumps(snapshot,allow_nan=False))
+        self._observe_circuit_result(record, operation_id)
         if errors:
             raise PulseCircuitError(record)
         return record
 
+    @pin_epoch
     def execute(self,plan,*,sample_id,run_id,position_for_pulse=None):
+        with scope(self, Channel.IRM, "pulse", child=True) as operation_id:
+            return self._execute(plan, sample_id, run_id, position_for_pulse, operation_id)
+
+    def _execute(self, plan, sample_id, run_id, position_for_pulse, operation_id):
         phases,readings,cleanup = [],[],[]
+        field_event(self, "request", FieldKind.IRM, FieldPhase.REQUESTED, operation_id, kind=ValueKind.REQUESTED,
+                    sample_id=sample_id, target_mT=plan.field_mT, coil=plan.coil)
+        def observe(name, phase, **details):
+            field_event(self, name, FieldKind.IRM, phase, operation_id, sample_id=sample_id,
+                        target_mT=plan.field_mT, coil=plan.coil, **details)
         fired,discharged,started,error = False,False,False,""
         residual_pulses_completed = 0
         def phase(name,operation):
             try:
                 value = operation()
                 phases.append(PulsePhase(name,self.clock().isoformat(),True,str(value)))
+                if operation_id is not None:
+                    if name in ("charge_readback", "pre_fire_readback", "discharge_readback"):
+                        phase_kind = FieldPhase.DISCHARGE if name == "discharge_readback" else FieldPhase.CHARGE
+                        observe(f"{name}:{len(phases)}", phase_kind, capacitor_v=value, detail=name)
+                    elif name == "fire_on" or (name.startswith("residual_fire_") and not name.startswith("residual_fire_off")):
+                        observe(f"phase_exit:{name}", FieldPhase.FIRE, at_load=name != "fire_on",
+                                capacitor_v=readings[-1] if readings else None, detail=name)
                 return value
             except Exception as exc:
                 phases.append(PulsePhase(name,self.clock().isoformat(),False,str(exc)))
+                observe(f"phase_exit:{name}:{len(phases)}", FieldPhase.FAULT, ok=False, detail=str(exc))
                 raise
         def cancel():
             if self.should_cancel():
@@ -182,6 +211,9 @@ class PulseCircuit:
                 temperature = raw*self.cfg.temperature_slope-self.cfg.temperature_offset
                 if not math.isfinite(raw) or not math.isfinite(temperature) or abs(self.cfg.temperature_offset+temperature)<20:
                     raise RuntimeError("Pulse coil temperature sensor is invalid or zeroed.")
+                if operation_id is not None:
+                    observe(f"temperature:{len(phases)}:{channel}", FieldPhase.CHARGE,
+                            temperature_c=(temperature,), detail=f"Temperature channel {channel}")
                 if temperature>=self.cfg.temperature_hot_c:
                     raise RuntimeError(f"Pulse coil temperature {temperature:g} C exceeds the configured hot threshold.")
             return "Enabled temperature sensors are below the hot threshold."
@@ -304,6 +336,15 @@ class PulseCircuit:
                                     fired,discharged,started and discharged and not cleanup,error,tuple(cleanup),configuration_json=configuration_json,
                                     schema="rapidpy.irm.zero_field.v1" if plan.operation == "zero_field" else "rapidpy.irm.pulse.v1",
                                     residual_pulses_completed=residual_pulses_completed)
+        self._observe_circuit_result(record, operation_id)
         if error or cleanup:
             raise PulseCircuitError(record)
         return record
+
+    def _observe_circuit_result(self, record, operation_id):
+        failed = bool(record.error or record.cleanup_errors)
+        field_event(self, "fault" if failed else "off", FieldKind.IRM, FieldPhase.FAULT if failed else FieldPhase.OFF,
+                    operation_id, sample_id=record.sample_id, ok=not failed,
+                    output_off_verified=record.safe_state_confirmed,
+                    capacitor_v=record.capacitor_readings_v[-1] if record.capacitor_readings_v else None,
+                    detail=record.error or "; ".join(record.cleanup_errors))

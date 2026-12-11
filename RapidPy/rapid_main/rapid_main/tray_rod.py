@@ -113,6 +113,11 @@ class TrayRodScan:
             backend._sample_name = original_sample
         except Exception as exc:
             evidence['pending_queue_token'] = session.token
+            try:
+                with backend.queue_worker_claim():
+                    backend.stop_queue_cooling()
+            except Exception as cleanup:
+                raise HardwareSafetyError(f'{exc} Queue cooler OFF remains unverified: {cleanup}') from exc
             raise HardwareSafetyError(f'{exc} Use the original interrupted queue recovery before further motion.') from exc
         finally:
             backend.set_halt_check(original_cancel)

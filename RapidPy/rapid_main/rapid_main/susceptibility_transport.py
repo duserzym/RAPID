@@ -107,7 +107,7 @@ class SusceptibilitySerialClient:
                 self.close()  # Settle a retained original handle before replacement.
             try:
                 transport = self._serial_factory(
-                    port=str(self.config.port),
+                    port=None,
                     baudrate=int(self.config.baud),
                     bytesize=int(self.config.bytesize),
                     parity=str(self.config.parity).upper(),
@@ -119,6 +119,9 @@ class SusceptibilitySerialClient:
                     dsrdtr=False,
                 )
                 self._serial = transport
+                transport.port = str(self.config.port)
+                transport.rts = False
+                transport.open()
                 if getattr(transport, 'is_open', None) is not True:
                     raise SusceptibilityTransportError('Serial transport did not report an open connection.')
             except Exception as exc:

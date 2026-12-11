@@ -4,13 +4,14 @@ from contextlib import nullcontext
 from dataclasses import asdict, replace
 import json
 import os
+from threading import Event
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 from rapidpy_common import af_history
 from rapidpy_common.adwin_af import (
-    AdwinAFController, AdwinBoardConfig, AdwinCoilLimits, AdwinDenseCaptureRequest, AdwinRampRequest,
+    AdwinAFController, AdwinBoardConfig, AdwinCoilLimits, AdwinDenseCaptureRequest, AdwinRampCancelled, AdwinRampRequest,
 )
 from rapidpy_common.af_readback_guard import (
     AfCommissioningSession, AfReadbackAbort, accepted_guard, commissioning_drive_calibration,
@@ -103,14 +104,65 @@ class RampFake:
 class AfReadbackGuardTests(unittest.TestCase):
     request = AdwinRampRequest(1., 1., .5, 100., .5, "axial", ramp_mode=2, hold_ms=100, io_rate_hz=10000.)
 
-    def run_fake(self, board, *, guard=None, warning=None, capture=True, writer=None, request=None):
+    def test_blocked_observer_cannot_delay_guard_or_cancel_polling(self):
+        baseline, observed = RampFake(1.), RampFake(1.)
+        observer_entered, release_observer, observer_finished = Event(), Event(), Event()
+        guard_polled = Mock()
+
+        def observer(*_):
+            observer_entered.set()
+            release_observer.wait(3)
+            observer_finished.set()
+
+        def cancel_after_poll(board):
+            if board.polls == 0 and board.running and board is observed:
+                self.assertTrue(observer_entered.wait(1))
+            return board.polls == 1
+
+        try:
+            for board in (baseline, observed):
+                board.controller._poll_readback_guard = guard_polled
+                with (patch("rapidpy_common.adwin_af.time.sleep", side_effect=board.sleep),
+                      patch("rapidpy_common.adwin_af.time.monotonic", side_effect=lambda: board.now),
+                      self.assertRaises(AdwinRampCancelled)):
+                    board.controller.run_ramp(self.request, should_cancel=lambda: cancel_after_poll(board),
+                                              observer=observer if board is observed else None)
+            self.assertEqual(observed.traffic, baseline.traffic)
+            self.assertEqual(guard_polled.call_count, 2)
+            self.assertFalse(observer_finished.is_set())
+        finally:
+            release_observer.set()
+
+    def test_observer_delivers_ordered_snapshots_and_logs_errors(self):
+        board = RampFake(1.)
+        received = []
+        delivered = Event()
+
+        def observer(event, request, result, captured):
+            received.append((event, request, result, captured))
+            if event == "start":
+                raise RuntimeError("observer failure")
+            delivered.set()
+
+        with (patch("rapidpy_common.adwin_af.time.sleep", side_effect=board.sleep),
+              self.assertLogs("rapidpy_common.adwin_af", level="ERROR") as logs):
+            result = board.controller.run_ramp(self.request, observer=observer)
+            self.assertTrue(delivered.wait(1))
+        self.assertEqual(received, [("start", self.request, None, False), ("result", self.request, result, False)])
+        self.assertIsNot(received[-1][1], self.request)
+        self.assertIsNot(received[-1][2], result)
+        self.assertIn("observer failure", logs.output[0])
+
+    def run_fake(self, board, *, guard=None, warning=None, capture=True, writer=None, request=None,
+                 capture_monitor_peak=False):
         controller = board.controller
         with (patch("rapidpy_common.adwin_af.time.sleep", side_effect=board.sleep),
               patch("rapidpy_common.adwin_af.time.monotonic", side_effect=lambda: board.now),
               patch.object(af_history, "_WRITER", writer or Mock()),
               patch.dict(os.environ, {"RAPID_AF_HISTORY_DISABLED": "0"})):
             return af_history.run_observed(controller, controller.run_ramp, request or self.request, source="rapid_main",
-                                           operation="treatment", guard=guard, capture_waveform=capture, warning=warning)
+                                           operation="treatment", guard=guard, capture_waveform=capture, warning=warning,
+                                           capture_monitor_peak=capture_monitor_peak)
 
     def test_underreading_aborts_through_verified_safe_field_and_records_cause(self):
         board = RampFake(.6, nominal_limit=5.)
@@ -153,6 +205,21 @@ class AfReadbackGuardTests(unittest.TestCase):
         )
         self.assertEqual(actual, expected)
         self.assertEqual(board.bulk_reads, [(31, 1, 120, ("read_par", 8)), (32, 1, 120, ("read_par", 8))])
+
+    def test_calibration_guard_checks_the_same_adc_buffer_retained_by_history(self):
+        guard = accepted_guard(asdict(configured_af()), "axial", 100.)
+        for mode in (2, 3):
+            with self.subTest(mode=mode):
+                board, writer = RampFake(1.), Mock()
+                request = replace(self.request, ramp_mode=mode)
+                # Live firmware telemetry looks healthy. The complete ADC capture is flat.
+                with self.assertRaisesRegex(AfReadbackAbort, "monitor too low"):
+                    self.run_fake(board, guard=guard, writer=writer, request=request, capture_monitor_peak=True)
+                self.assertTrue(board.controller.last_safe_field_recovery["safe_state_confirmed"])
+                self.assertEqual([entry[:3] for entry in board.bulk_reads], [(31, 1, 120), (32, 1, 120)])
+                observed = writer.submit.call_args.args[0]
+                self.assertEqual(len(observed.counts), 120)
+                self.assertEqual(observed.metadata["guard_monitor_peak_v"], 0.)
 
     def test_failed_monitor_buffer_warns_without_failing_firing(self):
         board = RampFake(1.)

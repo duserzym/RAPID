@@ -7,8 +7,9 @@ from copy import deepcopy
 import os
 import subprocess
 import uuid
+from contextlib import contextmanager, nullcontext
 from time import monotonic
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -25,6 +26,10 @@ from rapidpy_common.ui import (
 )
 
 from . import software_version
+from .autocal import CalibrationService, Mode as CalibrationMode, Operation, StationSnapshot
+from .autocal.evidence import file_digest
+from .autocal.simulation import seed_practice_station
+from .autocal.station import NativeStation, ThermalGuard
 from .companion import CompanionBridge, load_station_address, save_station_address
 from .config import AppConfig
 from .data_model import SampleIndexRegistration, SampleIndexRegistrations
@@ -51,9 +56,16 @@ from .diagnostic_services import (
     require_squid_ready,
     require_vacuum_ready,
 )
-from .device_ownership import DeviceOwnershipError, DeviceOwnershipManager
+from .device_ownership import DeviceOwnershipError, DeviceOwnershipManager, busy_message
 from .update_gate import busy_reason, install_in_progress, track_external_process
 from .instrument_monitor import InstrumentMonitor
+from .twin import TwinFeed, TwinStore, geometry_from_config, render_state
+from .twin.companion_payload import encode_twin
+from .twin.model import (
+    Mode as TwinMode, Provenance, Source, SquidEvent, SquidEventKind, SquidReading,
+    VacuumReading, ValueKind, WorkflowReading,
+)
+from rapidpy_common.hardware import HardwareError
 from .panels.instrument_monitor import InstrumentMonitorPanel
 from rapidpy_common.notify import (
     CODE_GREEN,
@@ -523,11 +535,28 @@ class MainWindow(QtWidgets.QMainWindow):
         self._external_process_leases: dict[int, tuple[object, list[object], QtCore.QTimer]] = {}
         from rapidpy_common.af_readback_guard import AfCommissioningSession
         self._af_commissioning = AfCommissioningSession(self.af_commissioning_notice.emit)
+        self._publish_autocal_snapshot()
+        self._autocal = CalibrationService(
+            lambda: self._autocal_snapshot,
+            station_factory=self._make_autocal_station,
+            lease=self._acquire_autocal_station,
+            blocker=self._autocal_owner_blocker,
+            admit_ramps=self._admit_autocal_ramps,
+        )
+        self._autocal.reconcile_apply(self.config)
+        self._twin_now = monotonic
+        self._twin_store = TwinStore(geometry_from_config(self.config, revision=1), self._twin_mode())
+        self._twin_reader = self._twin_store.reader
+        self._twin_feeds = {}
+        self._twin_run = None
+        self._instrument_monitor.reset(self.config.calibration)
         self._rebuild_diagnostic_backends(nocomm=bool(self.config.general.nocomm))
         self._measurement_backend: MeasurementAutomationBackend = build_measurement_backend(
             self.config,
             susceptibility_backend=self._susceptibility_backend,
         )
+        self._bind_measurement_af_admission()
+        self._bind_twin_feeds()
         self._wire_af_history_warnings()
 
         # Runtime estimator — initialised from config step times
@@ -569,7 +598,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self._companion: CompanionBridge | None = None
         self._companion_dialog = None
         self._companion_run_epoch = 0
-        self._companion_af_dialog = None
         self._companion_diagnostics: list[dict[str, str]] = []
 
         # Live countdown timer (1 Hz, used when a run is active)
@@ -600,7 +628,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._nocomm_btn.blockSignals(True)
         self._nocomm_btn.setChecked(self.config.general.nocomm)
         self._nocomm_btn.blockSignals(False)
-        self._on_nocomm_toggled(self.config.general.nocomm)
+        self.set_flow_state(self._workflow_state)
+        self._update_operating_mode_display()
+        reason = self._autocal.station_state().reason
+        if reason:
+            self.set_status(reason)
 
         self._diagnostic_timer = QtCore.QTimer(self)
         self._diagnostic_timer.setInterval(10_000)
@@ -887,10 +919,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self._measurement.sample_run_finished.connect(self._on_queue_sample_finished)
         self._settings_panel    = SettingsPanel()
         self._calibration_panel = CalibrationCenterPanel(
-            self, backend_provider=lambda: self.measurement_backend(), rod_scan_provider=self._prepare_rod_scan
+            self, backend_provider=lambda: self.measurement_backend(), rod_scan_provider=self._prepare_rod_scan,
+            autocal_service=self._autocal, close_with_config=self._restore_settings_and_close,
         )
         self._calibration_panel.rod_scan_recovery_required.connect(self._on_rod_scan_recovery_required)
         self._calibration_panel.thermal_plan_recorded.connect(self._install_thermal_plan)
+        self._calibration_panel.autocal_sweep_started.connect(self._advance_companion_run_epoch)
         for (icon, label, _idx), key, panel in zip(_NAV_ITEMS, _PANEL_KEYS, (
             self._dashboard,
             self._sample_queue,
@@ -934,6 +968,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._instrument_panel = InstrumentMonitorPanel(
             self._instrument_monitor, lambda: self.config, lambda: (self._workflow_state, self._current_treatment),
             self._active_measurement_cup, root,
+            twin_reader=self._twin_reader, now=self._twin_now,
         )
         layout.addWidget(self._instrument_panel)
         layout.addWidget(splitter, 1)
@@ -1157,6 +1192,10 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._shutdown_cleanup_requested:
             self.set_status('Shutdown is already in progress.')
             return False
+        reason = self._calibration_admission_reason()
+        if reason:
+            self.set_status(reason)
+            return False
         if self._queue_preparation is not None or self._queue_starting:
             self.set_status('Wait for the current queue preparation to finish.')
             return False
@@ -1286,6 +1325,10 @@ class MainWindow(QtWidgets.QMainWindow):
         return True
 
     def _admit_prepared_queue(self, prepared: PreparedQueue) -> bool:
+        reason = self._calibration_admission_reason()
+        if reason:
+            self.set_status(reason)
+            return False
         samples, options = prepared.samples, prepared.options
         self._queue_paused = False
         self._queue_active = False
@@ -1360,6 +1403,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self._queue_active = True
         self._companion_run_epoch += 1
+        self._sync_twin_geometry(start="queue")
         self._queue_pos = 0
         self._queue_last_warnings = []
         self._queue_current_sample = None
@@ -1491,6 +1535,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._queue_native_startup, self._queue_native_session = startup, startup.session
             self._queue_active = True
             self._companion_run_epoch += 1
+            self._sync_twin_geometry(start="queue")
             self._queue_loaded_command = None
             self._queue_meas_pending_start = False
             self._save_queue_state()
@@ -1596,6 +1641,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._save_queue_state()
         if state:
             self.set_flow_state(state)
+        if released and getattr(self, "_twin_run", None) == "queue":
+            self._sync_twin_geometry(finish=True)
         if reason is not None:
             self.set_status(reason)
         self._notify_queue_terminal(state, reason)
@@ -2242,6 +2289,7 @@ class MainWindow(QtWidgets.QMainWindow):
         return missing
 
     def _set_queue_position_status(self, command_type: str, command: QueueCommand) -> None:
+        self._publish_twin_workflow(detail=f"{command_type} command completed")
         if self._queue_native_session is not None and command_type in {'Goto', 'NativeTrayConfirmed'}:
             self.set_position('Loading corner')
             self.set_status('Tray confirmation recorded.' if command_type == 'NativeTrayConfirmed'
@@ -2286,9 +2334,11 @@ class MainWindow(QtWidgets.QMainWindow):
                         or vacuum.is_pump_on() is not True or vacuum.is_valve_connected() is not expected_grip
                         or root['profile']['stage_profiles']['vacuum'] != vacuum.queue_station_binding()
                         or (root['stage'] is not None and root['stage']['status'] == 'pending')):
+                    self._publish_twin_vacuum_fault("Original native queue vacuum state or stage is unverified.")
                     return 'Original native queue vacuum state or stage is unverified.'
                 return None
             except Exception as exc:
+                self._publish_twin_vacuum_fault(str(exc))
                 return str(exc)
         try:
             require_vacuum_ready(
@@ -2357,12 +2407,215 @@ class MainWindow(QtWidgets.QMainWindow):
         """Return the active workflow backend."""
         return self._measurement_backend
 
+    def _publish_autocal_snapshot(self):
+        config = deepcopy(self.config)
+        mode = CalibrationMode.SIMULATED if config.general.nocomm else CalibrationMode.LIVE
+        if mode == CalibrationMode.SIMULATED and (
+            config.motor_station.lift_counts_per_cm is None or not config.af_demag.calibration_source
+        ):
+            seed_practice_station(config)
+        thermal = mode == CalibrationMode.LIVE and bool(config.af_demag.temperature_inputs)
+        self._autocal_snapshot = StationSnapshot(
+            config, mode, config.general.operator, identity=config.general.lab_name,
+            thermal_required=thermal, thermal_limit_c=config.af_demag.temperature_hot if thermal else None,
+            thermal_max_age_s=1.0 if thermal else None,
+        )
+
+    def _autocal_owner_blocker(self, operation, token):
+        """Worker-safe admission using app state and the shared lease manager."""
+        if self._shutdown_cleanup_requested:
+            return "Shutdown cleanup is in progress."
+        if install_in_progress(self):
+            return "RAPID is installing an update."
+        if (getattr(self, "_queue_preparation", None) is not None
+                or getattr(self, "_queue_starting", False)
+                or getattr(self, "_queue_active", False)):
+            return "Wait for the queue to finish."
+        if operation != Operation.NONE and self._autocal_snapshot.mode == CalibrationMode.LIVE:
+            backend = getattr(self, "_measurement_backend", None)
+            from rapidpy_common.hardware_safety import HardwareSafetyError
+            try:
+                if any(getattr(backend, name, False) is True
+                       for name in ("has_unresolved_pulse_fault", "has_unresolved_rotation_fault")):
+                    return "Verify the original pulse or rotation safe state before AF calibration."
+            except HardwareSafetyError as exc:
+                return str(exc)
+        autocal_owner = f"automated_calibration_{token}" if token is not None else None
+        with self._ownership._lock:
+            for resource, (owner, _) in self._ownership._owners.items():
+                if owner != autocal_owner:
+                    return busy_message(resource, owner, "automated_calibration")
+        return ""
+
+    @contextmanager
+    def _acquire_autocal_station(self, resources, operation, token):
+        try:
+            with self._autocal.ownership_gate():
+                reason = self._autocal_owner_blocker(operation, token)
+                if reason:
+                    raise DeviceOwnershipError(reason)
+                lease = self._ownership.acquire_many(
+                    resources, f"automated_calibration_{token}", allow_reentrant=False)
+        except DeviceOwnershipError as exc:
+            raise HardwareError(str(exc)) from exc
+        try:
+            yield
+        finally:
+            lease.release()
+
+    def _make_autocal_station(self, snapshot):
+        from .transverse_scan import NativeTransverseScan
+
+        scan = NativeTransverseScan(snapshot.config, self._dc_motor_backend, self._af_demag_backend)
+        thermal = None
+        if snapshot.thermal_required:
+            def read_temperature():
+                observed = monotonic()
+                value = scan.af._thermal.read_temperature_c()
+                return (value, observed) if value is not None else None
+
+            thermal = ThermalGuard(read_temperature, snapshot.thermal_limit_c, snapshot.thermal_max_age_s)
+        expected = snapshot.config.af_demag.calibration_capture_sha256
+
+        def capture_qualified():
+            if not isinstance(expected, str) or not expected:
+                return False
+            controller = scan.af._controller
+            try:
+                path = Path(controller._resolve_file(controller.board.process_file))
+                return file_digest(path) == expected.lower()
+            except (OSError, RuntimeError, ValueError, TypeError):
+                return False
+
+        return NativeStation(scan, thermal=thermal, calibrated_capture_qualified=capture_qualified)
+
+    def _calibration_admission_reason(self, *, recovery_owner=False):
+        service = getattr(self, "_autocal", None)
+        if service is None:
+            return ""
+        panel = getattr(self, "_calibration_panel", None)
+        if getattr(panel, "autocal_active", lambda: False)():
+            return "An automated calibration operation is in progress."
+        with service.ownership_gate():
+            return service.station_admission_reason(recovery_owner=recovery_owner)
+
+    def _bind_measurement_af_admission(self):
+        setter = getattr(type(self._measurement_backend), "set_af_admission", None)
+        if setter is not None:
+            setter(self._measurement_backend, self._autocal.af_admission_reason)
+
+    def _twin_mode(self):
+        return TwinMode.SIMULATED if self.config.general.nocomm else TwinMode.LIVE
+
+    def _sync_twin_geometry(self, *, start=None, finish=False, reset=False, bind=True):
+        store = self._twin_store
+        try:
+            previous = store.snapshot().geometry
+            geometry = geometry_from_config(self.config, revision=previous.revision)
+            if geometry != previous:
+                geometry = replace(geometry, revision=previous.revision + 1)
+        except Exception:
+            store.record_feed_error()
+            geometry = store.snapshot().geometry
+        if start is not None or reset:
+            self._twin_run = start
+            store.reset(geometry=geometry, mode=self._twin_mode())
+            if bind:
+                self._bind_twin_feeds()
+                self._publish_twin_workflow()
+        elif finish:
+            self._twin_run = None
+            store.update_geometry(geometry)
+            self._bind_twin_feeds(measurement=False)
+
+    def _bind_twin_feeds(self, *, measurement=True, detached=False):
+        """Attach passive producers to one epoch and retire the preceding bindings."""
+        store = self._twin_store
+        for feed in self._twin_feeds.values():
+            feed.retire()
+        self._twin_feeds = {}
+        snapshot = store.snapshot()
+        provenance = Provenance[snapshot.mode.name]
+
+        def feed(key, source):
+            if detached:
+                return None
+            try:
+                binding = TwinFeed(store, epoch=snapshot.epoch, source=source, source_session=uuid.uuid4().hex,
+                                   provenance=provenance, now=self._twin_now)
+            except Exception:
+                store.record_feed_error()
+                return None
+            self._twin_feeds[key] = binding
+            return binding
+
+        def attach(owner, method, payload):
+            setter = getattr(type(owner), method, None)
+            if setter is not None:
+                try:
+                    setter(owner, payload)
+                except Exception:
+                    store.record_feed_error()
+
+        backend = self._measurement_backend
+        attach(backend, "set_instrument_monitor", None if detached else self._instrument_monitor)
+        if isinstance(backend, QueueHardwareBackend):
+            sources = (Source.MOTOR, Source.CHANGER, Source.VACUUM, Source.AF, Source.IRM,
+                       Source.ARM, Source.SQUID, Source.SUSCEPTIBILITY, Source.WORKFLOW, Source.CAPTURE)
+            attach(backend, "set_twin_feeds",
+                   {source: feed(source, source) for source in sources} if measurement and not detached else None)
+        else:
+            attach(backend, "set_twin_feed", feed(Source.SIMULATOR, Source.SIMULATOR) if measurement else None)
+
+        diagnostic_source = Source.SIMULATOR if snapshot.mode == TwinMode.SIMULATED else Source.DIAGNOSTIC
+        for name in ("_dc_motor_backend", "_af_demag_backend", "_irm_arm_backend",
+                     "_vacuum_backend", "_squid_backend", "_susceptibility_backend"):
+            attach(getattr(self, name), "set_twin_feed", feed(name, diagnostic_source))
+        for source in (Source.WORKFLOW, Source.IDLE, Source.VACUUM):
+            feed(("app", source), source)
+        if measurement:
+            feed("measurement_worker", Source.SIMULATOR if snapshot.mode == TwinMode.SIMULATED else Source.WORKFLOW)
+
+    def measurement_twin_feed(self):
+        return self._twin_feeds.get("measurement_worker")
+
+    def _publish_twin_workflow(self, *, detail=""):
+        feed = getattr(self, "_twin_feeds", {}).get(("app", Source.WORKFLOW))
+        if feed is None:
+            return
+
+        def build(stamp):
+            cup = self._active_measurement_cup()
+            labels = getattr(self, "_run_sequence_labels", None)
+            return WorkflowReading(
+                stamp, run_id=getattr(self, "_queue_execution_id", None) if self._queue_active else None,
+                sample_id=cup[1] if cup else None if self._current_sample == "UNKNOWN" else self._current_sample,
+                step_index=self._run_current_idx + 1 if labels else None, step_count=len(labels) if labels else None,
+                phase=self._workflow_state, label=None if self._current_treatment == "—" else self._current_treatment,
+                queue_index=(self._queue_pos or None) if self._queue_active else None,
+                queue_count=len(self._queue_plan) if self._queue_active else None,
+                cup=cup[0] if cup else None, detail=detail,
+            )
+
+        feed.emit("workflow_context", build, kind=ValueKind.REQUESTED)
+
+    def _publish_twin_vacuum_fault(self, reason):
+        feed = getattr(self, "_twin_feeds", {}).get(("app", Source.VACUUM))
+        if feed is not None:
+            feed.emit("fault", lambda stamp: VacuumReading(stamp, fault=True, detail=reason),
+                      kind=ValueKind.OBSERVED)
+
     def acquire_measurement_device(self, owner: str, *, allow_reentrant: bool = True) -> object:
         """Acquire the shared measurement device lease for the provided owner.
 
         Callers hold the returned lease and must call ``release()`` after completion.
         """
-        return self.acquire_device("measurement", owner, allow_reentrant=allow_reentrant)
+        new_run = (owner == "measurement_panel" and hasattr(self, "_twin_store")
+                   and self._ownership.owner_of("measurement") != owner)
+        lease = self.acquire_device("measurement", owner, allow_reentrant=allow_reentrant)
+        if new_run:
+            self._sync_twin_geometry(start="measurement")
+        return lease
 
     def acquire_device(
         self,
@@ -2372,33 +2625,55 @@ class MainWindow(QtWidgets.QMainWindow):
         allow_reentrant: bool = True,
     ) -> object:
         """Acquire a shared device lease used to prevent concurrent hardware ownership."""
+        service = getattr(self, "_autocal", None)
+        with service.ownership_gate() if service is not None else nullcontext():
+            MainWindow._check_device_admission(self, resource, owner)
+            return self._ownership.acquire(resource, owner, allow_reentrant=allow_reentrant)
+
+    def _check_device_admission(self, resource, owner):
         if getattr(self, '_shutdown_cleanup_requested', False):
             raise DeviceOwnershipError('Shutdown cleanup is in progress; wait for active hardware owners to finish.')
+        if install_in_progress(self):
+            raise DeviceOwnershipError("RAPID is installing an update.")
         backend = getattr(self,"_measurement_backend",None)
         from rapidpy_common.hardware_safety import HardwareSafetyError
         try:
             dc_recovery = resource == 'changer' and owner == 'dc_motors_panel' and getattr(getattr(self, '_dc_motor_backend', None), 'can_recover_pending', False) is True
-            vacuum_recovery = resource == 'vacuum' and owner == 'vacuum_panel' and getattr(getattr(self, '_vacuum_backend', None), 'can_recover_pending', False) is True
+            vacuum = getattr(self, '_vacuum_backend', None)
+            vacuum_recovery = resource == 'vacuum' and owner == 'vacuum_panel' and getattr(vacuum, 'can_recover_pending', False) is True
+            mcc_safe_off = (resource == 'vacuum' and owner == 'vacuum_panel'
+                            and getattr(vacuum, 'manual_mcc_release_available', False) is True)
             irm_recovery = resource == 'af_demag' and owner == 'irm_panel'
+            treatment_recovery = owner == 'irm_panel' and resource in {'measurement', 'changer', 'af_demag', 'irm'} and MainWindow._can_recover_manual_treatment(backend)
+            transverse_recovery = False
+            if resource == 'transverse_probe':
+                from .transverse_scan import HELPER, has_pending_transverse_recovery
+                store = getattr(getattr(self, '_dc_motor_backend', None), '_safety_store', None)
+                transverse_recovery = owner == HELPER and store is not None and has_pending_transverse_recovery(store)
             unresolved = any(getattr(backend, name, False) is True for name in ('has_unresolved_hardware_fault', 'has_unresolved_pulse_fault', 'has_unresolved_rotation_fault'))
         except HardwareSafetyError as exc:
             raise DeviceOwnershipError(str(exc)) from exc
+        recovery_owner = dc_recovery or vacuum_recovery or treatment_recovery or transverse_recovery
+        reason = MainWindow._calibration_admission_reason(self, recovery_owner=recovery_owner or mcc_safe_off)
+        if reason:
+            raise DeviceOwnershipError(reason)
         native_reentrant = owner == 'queue_workflow' and self._allows_native_queue_reentrant(resource, owner)
-        if resource in {'measurement', 'changer', 'af_demag', 'vacuum', 'squid', 'susceptibility'} and not (irm_recovery or dc_recovery or vacuum_recovery or native_reentrant) and unresolved:
+        if resource in {'measurement', 'changer', 'af_demag', 'vacuum', 'squid', 'susceptibility'} and not (irm_recovery or recovery_owner or native_reentrant) and unresolved:
             raise DeviceOwnershipError("Hardware safe state is unverified. Recover the unfinished operation with its original panel or helper before using other controls.")
-        return self._ownership.acquire(resource, owner, allow_reentrant=allow_reentrant)
 
     def acquire_devices(self, resources, owner, *, allow_reentrant=True):
         """Validate each fault guard, then atomically reserve the whole circuit."""
         resources = tuple(resources)
-        probes = []
-        try:
+        new_run = (owner == "measurement_panel" and "measurement" in resources and hasattr(self, "_twin_store")
+                   and self._ownership.owner_of("measurement") != owner)
+        service = getattr(self, "_autocal", None)
+        with service.ownership_gate() if service is not None else nullcontext():
             for resource in resources:
-                probes.append(self.acquire_device(resource, owner, allow_reentrant=allow_reentrant))
-        finally:
-            for probe in reversed(probes):
-                probe.release()
-        return self._ownership.acquire_many(resources, owner, allow_reentrant=allow_reentrant)
+                MainWindow._check_device_admission(self, resource, owner)
+            lease = self._ownership.acquire_many(resources, owner, allow_reentrant=allow_reentrant)
+        if new_run:
+            self._sync_twin_geometry(start="measurement")
+        return lease
 
     def _allows_native_queue_reentrant(self, resource, owner):
         session = self._queue_native_session
@@ -2447,6 +2722,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._update_runtime_display(current_idx=0, running=True)
         self.set_flow_state("running")
 
+    def _advance_companion_run_epoch(self):
+        self._companion_run_epoch += 1
+
     def stop_run(self) -> None:
         """End the measurement run — stop the countdown timer."""
         self._run_timer.stop()
@@ -2455,6 +2733,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._run_current_idx = 0
         self._update_runtime_display(running=False)
         self.set_flow_state("idle")
+        if getattr(self, "_twin_run", None) == "measurement":
+            self._sync_twin_geometry(finish=True)
 
     def advance_step(self) -> None:
         """Call after each step completes to increment the countdown index."""
@@ -2717,6 +2997,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self._af_demag_backend.admit_ramp_guard(coil, getattr(cfg, f"{coil}_frequency_hz"),
                                                self._confirm_af_commissioning)
 
+    def _admit_autocal_ramps(self, plan, *, interactive):
+        backend = self._af_demag_backend
+        if not isinstance(backend, AfDemagBackendAdapter):
+            raise ValueError("A connected ADwin AF adapter is required for live automated calibration.")
+        confirm = self._confirm_af_commissioning if interactive else None
+        for point in plan.points:
+            request = (backend.calibrated_ramp_request(point.ramp) if plan.request.procedure_id.verifies
+                       else point.ramp.request())
+            backend.validate_ramp_guard(request, confirm=confirm)
+
     def _rebuild_diagnostic_backends(self, *, nocomm: bool) -> None:
         """Build the diagnostic backends, failing closed in hardware mode.
 
@@ -2725,9 +3015,11 @@ class MainWindow(QtWidgets.QMainWindow):
         simulator, so the diagnostics windows stay usable while queue and
         measurement preflight still block.
         """
+        instrument_ports = self.config.instrument_serial_ports()
+        del instrument_ports["vacuum"]
         self._vacuum_backend = build_backend_or_unavailable(
             "Vacuum", build_vacuum_backend, self.config.vacuum, nocomm=nocomm,
-            squid_port=self.config.squid.port,
+            instrument_ports=instrument_ports,
         )
         self._irm_arm_backend = build_backend_or_unavailable(
             "IRM/ARM", build_irm_arm_backend, self.config.irm_arm, nocomm=nocomm
@@ -2735,6 +3027,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self._af_demag_backend = build_backend_or_unavailable(
             "AF demagnetizer", build_af_demag_backend, self.config.af_demag, nocomm=nocomm
         )
+        service = getattr(self, "_autocal", None)
+        if service is not None:
+            service.revoke_challenges()
+            setter = getattr(type(self._af_demag_backend), "set_af_admission", None)
+            if setter is not None:
+                setter(self._af_demag_backend, service.af_admission_reason)
         self._squid_backend = build_backend_or_unavailable(
             "SQUID", build_squid_backend, self.config.squid, nocomm=nocomm
         )
@@ -2762,7 +3060,15 @@ class MainWindow(QtWidgets.QMainWindow):
         )
 
     # ── No-Comm toggle ────────────────────────────────────────────────────────
-    def _operating_mode_change_blocker(self, on):
+    def _operating_mode_change_blocker(self, on, *, restored=None):
+        service = getattr(self, "_autocal", None)
+        if service is not None:
+            reason = service.apply_intent_reason(restored) or service.recovery_admission_reason()
+            if reason:
+                return reason
+            reason = self._autocal_owner_blocker(Operation.NONE, None)
+            if reason:
+                return reason
         idle_read = getattr(self, '_idle_squid_thread', None)
         if idle_read is not None and idle_read.is_alive():
             return 'Wait for the current idle SQUID reading before changing settings.'
@@ -2772,38 +3078,50 @@ class MainWindow(QtWidgets.QMainWindow):
             return 'Close hardware diagnostics and finish active work before changing operator or operating mode.'
         from rapidpy_common.hardware_safety import HardwareSafetyStore, default_safety_path, HardwareSafetyError
         try:
-            if HardwareSafetyStore(default_safety_path()).pending() is not None and on:
+            pending = HardwareSafetyStore(default_safety_path()).pending()
+            if pending and on:
                 return 'Recover the unfinished hardware operation before entering No-Comm. Hardware mode remains available for original-panel recovery.'
+            if pending and restored is not None:
+                return "Recover the unfinished hardware operation before saving replacement settings."
         except HardwareSafetyError as exc:
             return str(exc)
         return ''
 
     def _on_nocomm_toggled(self, on: bool) -> None:
-        reason = self._operating_mode_change_blocker(on)
-        if reason:
-            self._nocomm_btn.blockSignals(True)
-            self._nocomm_btn.setChecked(bool(self.config.general.nocomm))
-            self._nocomm_btn.blockSignals(False)
-            self.set_status(reason)
-            return
-        self.config.general.nocomm = bool(on)
-        self._stop_companion_sharing()
-        self.config.save()
-        self._rebuild_diagnostic_backends(nocomm=bool(on))
-        self._measurement_backend = build_measurement_backend(
-            self.config,
-            susceptibility_backend=self._susceptibility_backend,
-        )
-        self._wire_af_history_warnings()
-        monitor = getattr(self, "_instrument_monitor", None)
-        if monitor is not None:
-            if monitor.recording is not None:
-                monitor.recording.stop()
-            monitor.reset(self.config.calibration)
-            attach = getattr(self._measurement_backend, "set_instrument_monitor", None)
-            if callable(attach):
-                attach(monitor)
+        with self._autocal.ownership_gate():
+            reason = self._operating_mode_change_blocker(on)
+            if reason:
+                self._nocomm_btn.blockSignals(True)
+                self._nocomm_btn.setChecked(bool(self.config.general.nocomm))
+                self._nocomm_btn.blockSignals(False)
+                self.set_status(reason)
+                return
+            self.config.general.nocomm = bool(on)
+            self._stop_companion_sharing()
+            self.config.save()
+            self._publish_autocal_snapshot()
+            self._sync_twin_geometry(reset=True, bind=False)
+            self._rebuild_diagnostic_backends(nocomm=bool(on))
+            self._measurement_backend = build_measurement_backend(
+                self.config,
+                susceptibility_backend=self._susceptibility_backend,
+            )
+            self._bind_measurement_af_admission()
+            self._wire_af_history_warnings()
+            self._autocal.refresh_station_state()
+            monitor = getattr(self, "_instrument_monitor", None)
+            if monitor is not None:
+                if monitor.recording is not None:
+                    monitor.recording.stop()
+                monitor.reset(self.config.calibration)
+            self._bind_twin_feeds()
         self.set_flow_state(self._workflow_state)
+        self._update_operating_mode_display()
+        if hasattr(self, "_dashboard"):
+            self._refresh_dashboard_diagnostics()
+
+    def _update_operating_mode_display(self):
+        on = bool(self.config.general.nocomm)
         mode = "No-Comm simulation" if on else "hardware"
         self.set_status(f"Operating mode changed to {mode}.")
         self._usb234_test_action.setEnabled(not on)
@@ -2811,8 +3129,6 @@ class MainWindow(QtWidgets.QMainWindow):
             action = getattr(self, name, None)
             if action is not None:
                 action.setEnabled(bool(on))
-        if hasattr(self, "_dashboard"):
-            self._refresh_dashboard_diagnostics()
 
     def _observe_idle_squid(self):
         if install_in_progress(self) or self._shutdown_cleanup_requested or self._has_active_automation() or self._owned_dialog_leases:
@@ -2820,13 +3136,18 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._idle_squid_thread is not None and self._idle_squid_thread.is_alive():
             return
         monitor = self._instrument_monitor
+        feed = getattr(self, "_twin_feeds", {}).get(("app", Source.IDLE))
         pending = self._idle_squid_connection
         if pending is not None:
             self._release_idle_squid(*pending)
             return
         if self.config.general.nocomm:
             if getattr(self._squid_backend, "simulated", False) is True:
-                monitor.simulated_reading("Idle SQUID", self._squid_backend.read_squid())
+                moment = self._squid_backend.read_squid()
+                monitor.simulated_reading("Idle SQUID", moment)
+                if feed is not None:
+                    feed.emit("idle_xyz", lambda stamp: SquidReading(stamp, role="Idle SQUID",
+                              moment_emu=tuple(moment)), kind=ValueKind.OBSERVED)
             return
         if not self._instrument_panel.idle_watch.isChecked():
             return
@@ -2844,11 +3165,20 @@ class MainWindow(QtWidgets.QMainWindow):
                 backend.connect_for_acquisition()
                 client = backend.raw_client
                 client.latch("A")
+                if feed is not None:
+                    feed.emit("latch", lambda stamp: SquidEvent(stamp, SquidEventKind.LATCH, latch_id="A"),
+                              kind=ValueKind.OBSERVED)
                 axes = tuple(client.read_axis(axis) for axis in "XYZ")
                 gains = (calibration.cal_x, calibration.cal_y, calibration.cal_z)
                 moment = tuple(axis.raw_value * gain * calibration.range_factor for axis, gain in zip(axes, gains))
                 monitor.publish("Idle SQUID", simulated=False, volts=tuple(axis.dvm for axis in axes),
                                 moment=moment if all(gains) and calibration.range_factor > 0 else None)
+                if feed is not None:
+                    feed.emit("idle_xyz", lambda stamp: SquidReading(
+                        stamp, role="Idle SQUID", latch_id="A", dvm_v=tuple(axis.dvm for axis in axes),
+                        raw_xyz=tuple(axis.raw_value for axis in axes),
+                        moment_emu=moment if all(gains) and calibration.range_factor > 0 else None,
+                    ), kind=ValueKind.OBSERVED)
                 monitor.idle_error = ""
             except Exception as exc:
                 monitor.idle_error = f"Idle SQUID unavailable · {exc}"
@@ -2880,6 +3210,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 backend=self._dc_motor_backend,
                 port=(self.config.changer.port or "COM3").strip(),
                 baud=int(self.config.changer.baud or 9600),
+                recovery_only=bool(self._calibration_admission_reason()),
             ),
             modal=False,
         )
@@ -2996,17 +3327,26 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         return True
 
+    @staticmethod
+    def _can_recover_manual_treatment(backend):
+        durable_family = getattr(backend, '_durable_fault_family', lambda: '')()
+        if durable_family:
+            return durable_family in {'af', 'arm', 'pulse', 'rrm'}
+        return any(getattr(backend, name, False) is True for name in (
+            'has_unresolved_pulse_fault', 'has_unresolved_rotation_fault'))
+
     def _launch_irm(self) -> None:
         leases = []
         try:
-            for resource in ("measurement", "changer", "af_demag", "irm"):
-                leases.append(self.acquire_device(resource, "irm_panel", allow_reentrant=False))
+            leases.append(self.acquire_devices(("measurement", "changer", "af_demag", "irm"),
+                                               "irm_panel", allow_reentrant=False))
             from .manual_treatment import ManualArmTreatment
             manual_arm = None
             if not self.config.general.nocomm:
                 manual_arm = ManualArmTreatment(self._measurement_backend, Path(self.config.general.data_dir) / "manual_treatments")
             dialog = IrmArmDialog(self, backend=manual_arm or self._irm_arm_backend, manual_arm=manual_arm,
-                                  admit_treatments=self.admit_treatment_plan)
+                                  admit_treatments=self.admit_treatment_plan,
+                                  recovery_only=MainWindow._can_recover_manual_treatment(self._measurement_backend))
             dialog.setWindowIcon(self.windowIcon())
             dialog.exec()
         except (DeviceOwnershipError, RuntimeError) as exc:
@@ -3026,7 +3366,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._run_owned_dialog(
             "vacuum",
             "vacuum_panel",
-            lambda owner: VacuumDialog(owner, backend=self._vacuum_backend),
+            lambda owner: VacuumDialog(owner, backend=self._vacuum_backend,
+                                       recovery_only=bool(self._calibration_admission_reason())),
             modal=False,
         )
 
@@ -3199,61 +3540,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 lease.release()
 
     def _launch_af_field_calibration(self) -> None:
-        from .dialogs.af_field_calibration import AfFieldCalibrationDialog
-        from .transverse_scan import HELPER, NativeTransverseScan, SimulatedTransverseScan
-
-        if self._shutdown_cleanup_requested or self._has_active_automation():
-            self.set_status("Wait for the active workflow before calibrating an AF coil.")
-            return
-        simulated = self.config.general.nocomm
-        source_config = self.config
-        lease = None
-        try:
-            if simulated:
-                station = SimulatedTransverseScan()
-            else:
-                if not self.config.general.operator.strip():
-                    raise ValueError("Sign in before calibrating the live AF coil.")
-                station = NativeTransverseScan(self.config, self._dc_motor_backend, self._af_demag_backend)
-            resources = ("measurement", "changer", "af_demag", "gaussmeter")
-            if not simulated and station.pending_recovery():
-                lease = self._ownership.acquire_many(resources, HELPER, allow_reentrant=False)
-            else:
-                lease = self.acquire_devices(resources, HELPER, allow_reentrant=False)
-            dialog = AfFieldCalibrationDialog(self, station, simulated=simulated,
-                                              admit_firing=None if simulated else self._admit_diagnostic_af)
-            self._companion_af_dialog = dialog
-            try:
-                accepted = dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted
-            finally:
-                self._companion_af_dialog = None
-            result = dialog.result
-            dialog.deleteLater()
-        except Exception as exc:
-            QtWidgets.QMessageBox.warning(self, "AF Field Calibration", str(exc))
-            return
-        finally:
-            if lease is not None:
-                lease.release()
-        if (not accepted or result is None or result.simulated or self.config is not source_config
-                or self.config.general.nocomm):
-            return
-        restored = deepcopy(source_config)
-        af = restored.af_demag
-        coil = result.coil
-        curve = [[monitor, field] for _, monitor, field in result.points]
-        existing_max = getattr(af, f"{coil}_max_mT")
-        field_max = min(curve[-1][1], existing_max) if existing_max > 0 else curve[-1][1]
-        if field_max <= curve[0][1]:
-            QtWidgets.QMessageBox.warning(self, "AF Field Calibration", "The measured curve has no usable range within the station field limit.")
-            return
-        setattr(af, f"{coil}_calibration", curve)
-        setattr(af, f"{coil}_drive_calibration", [list(point) for point in result.points])
-        setattr(af, f"{coil}_min_mT", curve[0][1])
-        setattr(af, f"{coil}_max_mT", field_max)
-        setattr(af, f"{coil}_calibrated", True)
-        af.calibration_source = f"{af.calibration_source} · {coil} {result.record_id}"
-        self._restore_settings_and_close(restored)
+        self._autocal.refresh_station_state()
+        self._nav_select(5)
+        self._calibration_panel.open_automated_calibration()
 
     def _launch_vrm(self) -> None:
         reason = vrm_launch_block_reason(
@@ -3757,6 +4046,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 QtWidgets.QMessageBox.critical(self, "Restore Settings Backup", f"Restore could not be saved:\n{exc}")
                 return
         super().closeEvent(event)
+        if event.isAccepted() and hasattr(self, "_twin_store"):
+            self._bind_twin_feeds(detached=True)
+            if panel is not None:
+                panel.close_twin_page()
 
     @QtCore.Slot()
     def _retry_shutdown(self):
@@ -3777,12 +4070,19 @@ class MainWindow(QtWidgets.QMainWindow):
         measurement_active = bool(
             hasattr(self._measurement, "is_active") and self._measurement.is_active()
         )
-        return (measurement_active or bool(self._queue_active) or self._queue_preparation is not None
+        return (measurement_active or self._autocal_active()
+                or bool(self._queue_active) or self._queue_preparation is not None
                 or self._queue_starting
                 or getattr(getattr(self, '_calibration_panel', None), 'rod_scan_active', False)
                 or getattr(getattr(self, '_owned_dialogs', {}).get('transverse_probe'), 'active', False)
                 or self._queue_command_thread is not None
                 or self._queue_native_session is not None)
+
+    def _autocal_active(self):
+        panel = getattr(self, "_calibration_panel", None)
+        service = getattr(self, "_autocal", None)
+        return (getattr(panel, "autocal_active", lambda: False)()
+                or (service is not None and service.station_state().active_operation != Operation.NONE))
 
     def _confirm_shutdown(self, *, prompt: bool = True, on_close: bool = False) -> bool:
         """Prompt the operator to confirm shutdown and safely halt active workflow."""
@@ -3793,12 +4093,14 @@ class MainWindow(QtWidgets.QMainWindow):
                 return False
 
         active = self._has_active_automation()
+        autocal_active = self._autocal_active()
         if prompt and active:
-            active_message = (
-                'Shutdown will stop the scan and wait for verified motor settlement.'
-                if getattr(getattr(self, '_calibration_panel', None), 'rod_scan_active', False)
-                else 'Shutdown will halt the active measurement or queue run.'
-            )
+            if autocal_active:
+                active_message = "Shutdown will stop the AF sweep and wait for station cleanup."
+            elif getattr(getattr(self, '_calibration_panel', None), 'rod_scan_active', False):
+                active_message = 'Shutdown will stop the scan and wait for verified motor settlement.'
+            else:
+                active_message = 'Shutdown will halt the active measurement or queue run.'
             if (
                 QtWidgets.QMessageBox.question(
                     self,
@@ -3825,7 +4127,9 @@ class MainWindow(QtWidgets.QMainWindow):
             ):
                 return False
 
-        if active:
+        if autocal_active:
+            self._calibration_panel.stop_autocal()
+        elif active:
             self.halt_measurement()
         return True
 
@@ -3835,20 +4139,30 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _restore_settings_and_close(self, restored: AppConfig) -> bool:
         """Save restored settings at shutdown so active backends keep one configuration."""
-        if not self._sequence.confirm_discard_changes():
-            return False
-        reason = self._operating_mode_change_blocker(restored.general.nocomm)
-        if reason:
-            QtWidgets.QMessageBox.warning(self, "Restore Settings Backup", reason)
-            return False
-        self._settings_to_restore = restored
+        service = self._autocal
+        applying = bool(service.apply_intent_reason()) and not service.apply_intent_reason(restored)
+        closed = False
         try:
+            if not self._sequence.confirm_discard_changes():
+                return False
+            with service.ownership_gate():
+                reason = self._operating_mode_change_blocker(restored.general.nocomm, restored=restored)
+                if not reason:
+                    self._settings_to_restore = restored
+                    self._shutdown_cleanup_requested = True
+            if reason:
+                QtWidgets.QMessageBox.warning(self, "Restore Settings Backup", reason)
+                return False
+            self._instrument_panel.set_settings_pending(True)
             closed = self.close()
             if not closed and self._shutdown_cleanup_requested:
                 self._diagnostic_shutdown_blocked("Settings restore cancelled because the session could not close.")
             return closed
         finally:
             self._settings_to_restore = None
+            self._instrument_panel.set_settings_pending(False)
+            if applying and not closed:
+                service.reconcile_apply(AppConfig.load(service.config_path))
 
     def _restore_layout_state(self) -> None:
         geometry = self._settings.value("ui/window_geometry")
@@ -4100,19 +4414,20 @@ class MainWindow(QtWidgets.QMainWindow):
         dialog.set_nocomm(bool(self.config.general.nocomm))
         if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted:
             return
-        reason = self._operating_mode_change_blocker(bool(dialog.nocomm))
-        if reason:
-            self.set_status(reason)
-            return
-        self.config.general.operator = dialog.operator_name
-        self.config.general.operator_email = getattr(dialog, "operator_email", "")
-        self.config.general.nocomm = bool(dialog.nocomm)
-        self.config.save()
-        self._settings_panel.load_from_config(self.config)
-        self._nocomm_btn.blockSignals(True)
-        self._nocomm_btn.setChecked(bool(dialog.nocomm))
-        self._nocomm_btn.blockSignals(False)
-        self._on_nocomm_toggled(bool(dialog.nocomm))
+        with self._autocal.ownership_gate():
+            reason = self._operating_mode_change_blocker(bool(dialog.nocomm))
+            if reason:
+                self.set_status(reason)
+                return
+            self.config.general.operator = dialog.operator_name
+            self.config.general.operator_email = getattr(dialog, "operator_email", "")
+            self.config.general.nocomm = bool(dialog.nocomm)
+            self.config.save()
+            self._settings_panel.load_from_config(self.config)
+            self._nocomm_btn.blockSignals(True)
+            self._nocomm_btn.setChecked(bool(dialog.nocomm))
+            self._nocomm_btn.blockSignals(False)
+            self._on_nocomm_toggled(bool(dialog.nocomm))
         self.set_status(f"Operator changed to {dialog.operator_name}.")
         self.log_event(f"Operator session changed to {dialog.operator_name}.")
 
@@ -4316,8 +4631,10 @@ class MainWindow(QtWidgets.QMainWindow):
                      "volts": sample.volts, "moment_emu": sample.moment_emu,
                      "stale": monotonic() - observed > 3}
         cup = self._active_measurement_cup()
-        calibration = self._companion_af_dialog
-        return self._companion_run_epoch, {
+        calibration = self._calibration_panel.autocal_companion_status()
+        if control_available and self._companion_can_stop_autocal():
+            commands.append("stop_af_calibration")
+        state = {
             "station": str(self.config.general.lab_name)[:120],
             "mode": "simulation" if self.config.general.nocomm else "hardware",
             "phase": "paused" if paused and available else self._workflow_state,
@@ -4330,12 +4647,32 @@ class MainWindow(QtWidgets.QMainWindow):
             "source_cup": {"number": cup[0], "specimen": cup[1][:120]} if cup else None,
             "instrument": {"motion": panel.companion_motion(positions), "squid": squid,
                            "baseline": panel.baseline_status(),
-                           "af_calibration": calibration.companion_status() if calibration is not None else None},
+                           "af_calibration": calibration},
         }
+        if hasattr(self, "_twin_reader"):
+            try:
+                state["instrument"]["twin"] = encode_twin(
+                    render_state(self._twin_reader.snapshot(), now_s=self._twin_now()))
+            except Exception:
+                state["instrument"]["twin"] = None
+        return self._companion_run_epoch, state
+
+    def _companion_can_stop_autocal(self):
+        return (not self._shutdown_cleanup_requested and self._queue_pending_finalize is None
+                and not install_in_progress(self)
+                and QtWidgets.QApplication.activeModalWidget() is None
+                and self._calibration_panel.autocal_can_stop())
 
     def _dispatch_companion_command(self, action: str) -> None:
         if install_in_progress(self):
             raise RuntimeError("RAPID is installing an update.")
+        if action == "stop_af_calibration":
+            if (self._companion is None or not self._companion.control_enabled
+                    or not self._companion_can_stop_autocal()):
+                raise RuntimeError("The AF sweep cannot be stopped from Companion right now.")
+            self._calibration_panel.stop_autocal()
+            self.log_event("Mobile Companion requested AF calibration stop.")
+            return
         if action in {"start_baseline", "stop_baseline"}:
             if not self._instrument_panel.set_baseline_recording(action == "start_baseline"):
                 raise RuntimeError("The requested baseline state is unavailable.")
@@ -4757,6 +5094,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def set_sample(self, name: str) -> None:
         self._current_sample = name or "UNKNOWN"
+        self._publish_twin_workflow()
         self._sb_sample.setText(f"Sample: {name}")
         self._sample_hdr.setText(f"Sample: {name}")
         self._sync_dashboard_run_state()
@@ -4764,6 +5102,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def set_step(self, step: str) -> None:
         self._current_step = step or "—"
         self._current_treatment = step or "—"
+        self._publish_twin_workflow()
         self._step_hdr.setText(f"Step: {step}")
         self._sync_dashboard_run_state()
 
@@ -4773,6 +5112,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def set_flow_state(self, state: str) -> None:
         """Update the top-of-screen workflow label from a phase name."""
         self._workflow_state = state
+        self._publish_twin_workflow()
         retry_action = getattr(self, '_retry_queue_close_action', None)
         if retry_action is not None:
             retry_action.setEnabled(self._queue_native_session is not None and not self._queue_active

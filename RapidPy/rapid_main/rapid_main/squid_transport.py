@@ -19,6 +19,9 @@ producing synthetic numbers.
 """
 from __future__ import annotations
 
+from .twin.model import SquidEventKind, SquidReading, ValueKind
+from .twin.producers import emit, squid_event
+
 from contextlib import contextmanager
 from dataclasses import dataclass
 import math
@@ -81,12 +84,14 @@ class RawSquidTransport:
         *,
         config: SquidTransportConfig,
         communication_logger: CommunicationLogger | None = None,
+        twin_feed=None,
     ) -> None:
         self._client = client
         self._config = config
         self._communication_logger = communication_logger or CommunicationLogger(
             "SQUID-2G", port=config.port
         )
+        self._twin_feed = twin_feed
         self._latch_serial = 0
         self._latch_id = ""
 
@@ -117,6 +122,7 @@ class RawSquidTransport:
             raise
         for command in commands:
             self._communication_logger.sent(command, detail=f"clear/reset axis={axis}")
+        squid_event(self, SquidEventKind.RESET, axis=axis)
 
     def set_range(self, axis: str, range_label: str) -> None:
         self._require_connected()
@@ -131,6 +137,8 @@ class RawSquidTransport:
             self._communication_logger.sent(
                 command, detail=f"set range axis={axis} range={range_label}"
             )
+
+        squid_event(self, SquidEventKind.RANGE, kind=ValueKind.REQUESTED, axis=axis, range_label=range_label)
 
     def latch(self, axis: str = "A", *, settle: bool = False) -> LatchResult:
         self._require_connected()
@@ -148,6 +156,7 @@ class RawSquidTransport:
             self._communication_logger.sent(
                 command, detail=f"latch axis={axis} latch_id={self._latch_id}"
             )
+        squid_event(self, SquidEventKind.LATCH, axis=axis, latch_id=self._latch_id)
         return LatchResult(latch_id=self._latch_id, commands=tuple(commands))
 
     def read_axis(self, axis: str) -> AxisReply:
@@ -170,7 +179,7 @@ class RawSquidTransport:
         self._communication_logger.received(sample.count_reply, detail=f"counter {detail}")
         self._communication_logger.sent(sample.data_command, detail=f"data {detail}")
         self._communication_logger.received(sample.data_reply, detail=f"data {detail}")
-        return AxisReply(
+        reply = AxisReply(
             counts=float(sample.counts),
             dvm=float(sample.dvm),
             latch_id=self._latch_id,
@@ -180,6 +189,11 @@ class RawSquidTransport:
             data_command=str(sample.data_command),
             data_reply=str(sample.data_reply),
         )
+        emit(self, f"axis:{axis}", lambda stamp: SquidReading(
+            stamp, latch_id=reply.latch_id, role=f"raw {axis}", axis=axis,
+            axis_count=reply.counts, axis_dvm_v=reply.dvm, axis_range=reply.range_value,
+        ))
+        return reply
 
     def _require_connected(self) -> None:
         if not self.is_connected():

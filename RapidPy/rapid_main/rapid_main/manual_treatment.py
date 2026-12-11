@@ -7,11 +7,13 @@ from pathlib import Path
 import uuid
 
 from .af_treatment import write_af_treatment_record
+from .twin.model import Source, ValueKind, WorkflowReading
 
 
 class ManualArmTreatment:
     simulated = False
-    def __init__(self, backend, output_root):
+    def __init__(self, backend, output_root, *, twin_feed=None):
+        self._twin_feed = twin_feed
         self.backend = backend
         self.output_root = Path(output_root)
 
@@ -57,6 +59,17 @@ class ManualArmTreatment:
         folder.mkdir(parents=True, exist_ok=False)
         index_path = folder / "artifact_index.json"
         index_path.write_text(json.dumps({"run_id": run_id, "state": "started", "artifacts": []}) + "\n", encoding="utf-8")
+        feed = self._twin_feed
+        if feed is None:
+            feed = getattr(self.backend, "__dict__", {}).get("_twin_feeds", {}).get(Source.WORKFLOW)
+
+        def observe(phase, *, confirmed, detail=""):
+            if feed is not None:
+                feed.emit(phase, lambda stamp: WorkflowReading(
+                    stamp, run_id=run_id, sample_id=sample_id.strip(), label=label,
+                    phase=phase, confirmed=confirmed, detail=detail,
+                ), kind=ValueKind.OBSERVED if confirmed else ValueKind.REQUESTED)
+
         record_attribute = "af_treatment_records" if kind=="ARM" else "pulse_treatment_records"
         start = len(getattr(self.backend,record_attribute))
         previous_halt = self.backend._halt_check
@@ -66,6 +79,7 @@ class ManualArmTreatment:
         try:
             self.backend.set_measurement_context(sample_name=sample_id.strip(), run_id=run_id, treatment_label=label)
             self.backend.set_halt_check(should_cancel)
+            observe("manual_treatment", confirmed=False)
             self.backend.set_demag_step(label)
         except Exception as exc:
             error = exc
@@ -97,6 +111,10 @@ class ManualArmTreatment:
                        "error": str(error) if error else "", "publication_errors": publication_errors,
                        "artifacts": artifacts}
             index_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        if publication_errors or error:
+            observe("error", confirmed=True, detail=payload["error"] or publication_errors[0])
+        else:
+            observe("manual_treatment_completed", confirmed=True)
         if publication_errors:
             raise RuntimeError(f"{error or kind+' treatment'}; evidence publication failed: " + "; ".join(publication_errors)) from error
         if error:

@@ -21,6 +21,8 @@ from rapid_main.communication_log import CommunicationLogger
 from rapid_main.config import AppConfig
 from rapid_main.queue_compiler import validate_average_count
 from rapidpy_common.af_history import firing_context
+from .twin.model import Axis, ChangerReading, Source, SquidReading, SusceptibilityReading, ValueKind, WorkflowReading
+from .twin.producers import MotorFeedObserver, emit
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from rapid_main.holder_measurement import HolderMeasurementOutcome
@@ -226,22 +228,31 @@ class NoCommBackend:
 
     simulated = True
 
-    def __init__(self, config=None) -> None:
+    def __init__(self, config=None, *, twin_feed=None) -> None:
+        self._twin_feed = twin_feed
         self._step_count = 0
         self._current_hole = 0
         self._flipped = False
         self._config = config
 
+    def set_twin_feed(self, feed):
+        self._twin_feed = feed
+
     def read_squid(self) -> tuple[float, float, float]:
         x = 1.23e-6 * math.exp(-self._step_count * 0.15) * math.cos(math.radians(self._step_count * 12.5))
         y = 1.23e-6 * math.exp(-self._step_count * 0.15) * math.sin(math.radians(self._step_count * 12.5))
         z = 0.5e-6 * math.exp(-self._step_count * 0.15)
-        return (x, y, z)
+        vector = (x, y, z)
+        emit(self, "squid", lambda stamp: SquidReading(stamp, role="Measurement", moment_emu=vector))
+        return vector
 
     def set_demag_step(self, label: str) -> None:
         if self._config is not None and self._config.af_demag.enabled:
             self._simulate_af(label)
         self._step_count += 1
+        emit(self, "simulated_step", lambda stamp: WorkflowReading(
+            stamp, step_index=self._step_count, label=label, phase="treated", confirmed=True,
+        ))
 
     def _simulate_af(self, label):
         from .af_treatment import plan_af_treatment, plan_calibrated_af_ramp
@@ -286,7 +297,11 @@ class NoCommBackend:
         return BracketedMeasurementBlock(zero, positions, zero, is_up=is_up, range_factor=range_factor)
 
     def read_susceptibility(self) -> float:
-        return 1e-3 * math.exp(-self._step_count * 0.1)
+        value = 1e-3 * math.exp(-self._step_count * 0.1)
+        emit(self, "susceptibility", lambda stamp: SusceptibilityReading(
+            stamp, phase="completed", corrected_cgs=value, reported_units="CGS", ok=True,
+        ))
+        return value
 
     def init_up(self, file_id: str) -> None:
         """No-op queue automation adapter for simulator mode."""
@@ -302,10 +317,14 @@ class NoCommBackend:
     def goto_hole(self, hole: int) -> None:
         """No-op queue automation adapter for simulator mode."""
         self._current_hole = int(hole)
+        emit(self, "simulated_slot", lambda stamp: ChangerReading(stamp, observed_slot=self._current_hole))
 
     def flip(self) -> None:
         """No-op queue automation adapter for simulator mode."""
         self._flipped = not self._flipped
+        emit(self, "simulated_flip", lambda stamp: WorkflowReading(
+            stamp, cup=self._current_hole, phase="flipped", confirmed=True, detail="Down" if self._flipped else "Up",
+        ))
 
     def return_to_safe_state(self) -> None:
         """No-op safe-state handler for simulator mode."""
@@ -401,6 +420,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         susceptibility_backend=None,
         clock=None,
         safety_store=None,
+        twin_feeds=None,
     ) -> None:
         self._config = config
         from .hardware_safety import HardwareSafetyStore, default_safety_path
@@ -485,6 +505,8 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         self._af_treatment_records = []
         self._pulse_treatment_records = []
         self._halt_check: Callable[[], bool] | None = None
+        if twin_feeds:
+            self.set_twin_feeds(twin_feeds)
 
     def _trace_motor_communication(
         self, direction: str, payload: str, detail: str
@@ -612,6 +634,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         # protection and alternate channels are inactive.
         af = profile["af_demag"]
         af.pop("enable_analysis", None)
+        af.pop("calibration_capture_sha256", None)
         if not af["temperature_inputs"]:
             for key in ("temperature_inputs", "temperature_slope", "temperature_offset", "temperature_hot"):
                 af.pop(key)
@@ -831,10 +854,14 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
             coordinator.table.should_cancel = lambda: (previous_cancel()
                 or (self._halt_check is not None and self._halt_check()))
         self._queue_coordinator = coordinator
+        if getattr(self, "_twin_feeds", None):
+            self._bind_queue_twin(coordinator)
         self._safety_store = session.child_store
         from .queue_terminal import QueueTerminalCleanup
         self._queue_instruments.bind(session)
-        self._queue_terminal_cleanup = QueueTerminalCleanup(coordinator, self._queue_instruments)
+        startup = getattr(self, '_queue_startup', None)
+        self._queue_terminal_cleanup = QueueTerminalCleanup(
+            coordinator, self._queue_instruments, cooler=startup.cooler if startup is not None else None)
         from .queue_operator import QueueOperatorStages
         self._queue_operator_stages = QueueOperatorStages(self, coordinator)
 
@@ -851,6 +878,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         return directions[file_id]
 
     def finish_queue_lifetime(self):
+        self.stop_queue_cooling()
         coordinator = getattr(self, '_queue_coordinator', None)
         terminal = getattr(self, '_queue_terminal_cleanup', None)
         if coordinator is None or terminal is None or terminal.coordinator is not coordinator:
@@ -868,6 +896,15 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         return record
 
     def _detach_queue_lifetime(self, session):
+        startup = getattr(self, '_queue_startup', None)
+        if startup is not None:
+            startup.cooler.release()
+        coordinator = self._queue_coordinator
+        if coordinator is not None and getattr(self, "_twin_feeds", None):
+            coordinator.table._twin_feed = coordinator.lift._twin_feed = None
+            setter = getattr(coordinator.vacuum, "set_twin_feed", None)
+            if setter is not None:
+                setter(None)
         self._safety_store = session.store
         self._queue_coordinator = None
         self._queue_terminal_cleanup = None
@@ -880,6 +917,11 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         self._retain_transport_recoveries()
         self._bracketed = None
         self._bracketed_geometry_signature = None
+
+    def stop_queue_cooling(self):
+        startup = getattr(self, '_queue_startup', None)
+        if startup is not None:
+            return startup.cooler.stop()
 
     def retry_queue_terminal_settlement(self):
         """Retry only the original journaled closes/publication, never return motion."""
@@ -1263,6 +1305,8 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
             should_cancel=lambda: bool(self._halt_check is not None and self._halt_check()),
             id_factory=lambda: f"susc-{uuid.uuid4().hex}",
         )
+        service._twin_feed = self._twin_source(Source.SUSCEPTIBILITY)
+        self._observe_sample_height(sample_height)
         try:
             record = service.acquire(
                 sample_id=sample_id,
@@ -1530,10 +1574,13 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         if self._acquisition_clock is not None:
             options.update(sleep=self._acquisition_clock.sleep,monotonic=self._acquisition_clock.monotonic,clock=self._acquisition_clock.now)
         circuit = self._pulse_irm.make_circuit(**options)
+        if (feed := self._twin_source(Source.IRM)) is not None:
+            circuit._twin_feed = feed
         service = PulseTreatmentService(circuit,MotorVerticalController(self._client,self._axes["updown"]),
                                        MotorTurningController(self._client,self._axes["turning"]),clock=options.get("clock"))
         with self._safety_operation("pulse", plan) as token:
             try:
+                self._observe_sample_height(sample_height)
                 record = service.execute(plan,sample_id=self._sample_name or "sample",run_id=self._run_id,
                                          sample_height=sample_height,orientation_deg=angle)
             except PulseTreatmentError as exc:
@@ -1554,7 +1601,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
             if isinstance(guard, AfCommissioningGuard):
                 guard.require_acknowledgement()
 
-    def _plan_af_treatment(self, label, *, confirm_commissioning=None):
+    def _plan_af_treatment(self, label, *, sample_height=None, confirm_commissioning=None):
         from .af_treatment import plan_af_treatment
         from .rockmag_legacy import ANISOTROPY_AF_FAMILIES, plan_anisotropy_af
 
@@ -1563,20 +1610,39 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
             raise ValueError("Native AF requires DAC 1 for safe zero and a configured ADC in 1..16.")
         family = _parse_demag_label(label)[0]
         planner = plan_anisotropy_af if family in ANISOTROPY_AF_FAMILIES else plan_af_treatment
-        plan = planner(label, cfg, self._sample_height())
-        for item in plan.passes:
-            if item.ramp.field_mT > 0:
-                self._admit_af_ramp(item.ramp, confirm_commissioning)
+        if sample_height is None:
+            sample_height = self._sample_height()
+        plan = planner(label, cfg, sample_height)
+        for treatment in plan.passes:
+            self._require_af_admission(treatment.ramp.coil)
+            if treatment.ramp.field_mT > 0:
+                self._admit_af_ramp(treatment.ramp, confirm_commissioning)
         return plan
+
+    def _require_af_admission(self, coil):
+        predicate = getattr(self, "_af_admission", None)
+        reason = predicate(coil) if predicate is not None else ""
+        if reason:
+            raise HardwareError(reason)
+
+    def set_af_admission(self, predicate):
+        self._af_admission = predicate
+        setter = getattr(type(self._af_demag), "set_af_admission", None)
+        if setter is not None:
+            setter(self._af_demag, predicate)
 
     def _execute_af_treatment(self, label: str, *, peak_af_mT=None, bias_mT=None) -> None:
         from .af_treatment import AfTreatmentError, AfTreatmentService, AfTreatmentPlan
         from .squid_transport import MotorTurningController, MotorVerticalController
 
         af_label = label if peak_af_mT is None else f"AFZ{peak_af_mT:g}"
-        plan = self._plan_af_treatment(af_label)
+        sample_height = self._sample_height()
+        plan = self._plan_af_treatment(af_label, sample_height=sample_height)
         if peak_af_mT is not None:
             plan = AfTreatmentPlan(label, plan.target_position, plan.passes)
+        startup = getattr(self, '_queue_startup', None)
+        if startup is not None and any(item.ramp.field_mT > 0 for item in plan.passes):
+            startup.cooler.require_on()
         self._ensure_connected()
         service = AfTreatmentService(
             self._af_demag,
@@ -1585,12 +1651,14 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
             should_cancel=self._halt_check,
             bias_adapter=self._arm_bias if peak_af_mT is not None else None,
             bias_mT=bias_mT,
-            cooler_enabled=self._config.af_demag.cooler_enabled,
+            cooler_enabled=startup is None and self._config.af_demag.cooler_enabled,
+            twin_feed=self._twin_source(Source.AF),
             **({"sleep": self._acquisition_clock.sleep, "clock": self._acquisition_clock.now}
                if self._acquisition_clock is not None else {}),
         )
         with self._safety_operation("arm" if peak_af_mT is not None else "af", plan, bias_mT=bias_mT) as token:
             try:
+                self._observe_sample_height(sample_height)
                 with firing_context(operator=getattr(self, "_operator", None), specimen=self._sample_name,
                                     run_id=self._run_id, operation_token=token):
                     record = service.execute(plan, sample_id=self._sample_name or "sample", run_id=self._run_id)
@@ -1606,6 +1674,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         try:
             from .rrm_treatment import plan_rrm_treatment
             plan = plan_rrm_treatment(label, self._config, sample_height=self._sample_height())
+            self._require_af_admission(plan.ramp.coil)
             self._admit_af_ramp(plan.ramp, confirm_commissioning)
             if plan.bias_mT is not None:
                 bias = getattr(self, "_arm_bias", None)
@@ -1628,6 +1697,11 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         from .af_treatment import AfTreatmentError
         from .squid_transport import MotorTurningController, MotorVerticalController
         plan = plan_rrm_treatment(label, self._config, sample_height=self._sample_height())
+        self._require_af_admission(plan.ramp.coil)
+        self._admit_af_ramp(plan.ramp, None)
+        startup = getattr(self, '_queue_startup', None)
+        if startup is not None:
+            startup.cooler.require_on()
         self._ensure_connected()
         options = {"should_cancel": self._halt_check, "bias_adapter": getattr(self, "_arm_bias", None) if plan.bias_mT is not None else None}
         if self._acquisition_clock is not None:
@@ -1780,6 +1854,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         if geometry is None and self._bracketed is not None:
             return
         sample_height = self._sample_height()
+        self._observe_sample_height(sample_height)
         signature = (sample_height, self._sample_name) if geometry is not None else None
         if self._bracketed is not None and self._bracketed_geometry_signature == signature:
             return
@@ -1852,12 +1927,69 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
             communication_events_provider=transport.communication_events,
         )
         self._bracketed_geometry_signature = signature
+        self._bracketed_sample_height = sample_height
         self._acquisition_error = ""
+        if getattr(self, "_twin_feeds", None):
+            self._bind_bracketed_twin()
+
+    def _observe_sample_height(self, sample_height):
+        feed = self._twin_source(Source.WORKFLOW)
+        if feed is not None and self._sample_name:
+            feed.emit("specimen_geometry", lambda stamp: WorkflowReading(
+                stamp, run_id=self._run_id, sample_id=self._sample_name, label=self._treatment_label,
+                phase="specimen_geometry", confirmed=True, sample_height_counts=sample_height,
+            ), kind=ValueKind.OBSERVED)
+
+    def _twin_source(self, source):
+        return getattr(self, "_twin_feeds", {}).get(source)
+
+    def set_twin_feeds(self, feeds):
+        """Bind producer sessions for one epoch, or detach them with None."""
+        self._twin_feeds = dict(feeds or {})
+        hook = getattr(self._client, "set_twin_observer", None)
+        if hook is not None:
+            chain = self._config.motor_station.use_xy_table is False
+            feed = self._twin_source(Source.MOTOR)
+            hook(MotorFeedObserver(feed, chain=chain) if feed is not None else None)
+        if self._arm_bias is not None:
+            self._arm_bias._twin_feed = self._twin_source(Source.ARM)
+        setter = getattr(type(self._af_demag), "set_twin_feed", None)
+        if setter is not None:
+            setter(self._af_demag, self._twin_source(Source.AF))
+        if self._bracketed is not None:
+            self._bind_bracketed_twin()
+        if self._queue_coordinator is not None:
+            self._bind_queue_twin(self._queue_coordinator)
+
+    def _bind_queue_twin(self, coordinator):
+        coordinator.table._twin_feed = coordinator.lift._twin_feed = self._twin_source(Source.CHANGER)
+        setter = getattr(coordinator.vacuum, "set_twin_feed", None)
+        if setter is not None:
+            setter(self._twin_source(Source.VACUUM))
+
+    def _bind_bracketed_twin(self):
+        service = self._bracketed._service
+        service._twin_feed = service._transport._twin_feed = self._twin_source(Source.SQUID)
+        capture = service.motion_capture
+        if capture is not None:
+            feed = self._twin_source(Source.CAPTURE)
+            capture._twin_feed = feed
+            capture._twin_capture_context = None
+            if feed is not None and feed.available:
+                geometry = feed.geometry
+                lift = next(axis for axis in geometry.axes if axis.axis is Axis.LIFT)
+                height_counts = getattr(self, "_bracketed_sample_height", None)
+                height = (abs(height_counts * lift.unit_per_count)
+                          if height_counts is not None and lift.unit_per_count is not None else None)
+                capture._twin_capture_context = dict(
+                    lift_axis=lift, specimen_height_cm=height, squid_gain=service.config.axis_calibration,
+                    range_factor=service.config.range_factor,
+                )
 
     def set_instrument_monitor(self, monitor):
         self._instrument_monitor = monitor
         if self._client is not None:
-            self._client.telemetry_position = monitor.position
+            self._client.telemetry_position = monitor.position if monitor is not None else None
 
     def _holder_positions(self):
         if self._measuring_holder:
@@ -2174,7 +2306,10 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
             if self._acquisition_clock is not None:
                 options.update(sleep=self._acquisition_clock.sleep, monotonic=self._acquisition_clock.monotonic, clock=self._acquisition_clock.now)
             try:
-                record = self._pulse_irm.make_circuit(**options).recover_safe_state(sample_id=sample_id, run_id=run_id)
+                circuit = self._pulse_irm.make_circuit(**options)
+                if (feed := self._twin_source(Source.IRM)) is not None:
+                    circuit._twin_feed = feed
+                record = circuit.recover_safe_state(sample_id=sample_id, run_id=run_id)
             except PulseCircuitError as exc:
                 self._pulse_treatment_records.append(exc.record)
                 self._finish_safety_operation(token, exc.record, saved_profile=pending["profile"])
@@ -2356,6 +2491,7 @@ def build_measurement_backend(
     config: AppConfig,
     *,
     susceptibility_backend=None,
+    twin_feeds=None,
 ) -> MeasurementAutomationBackend:
     """Construct the active measurement backend from configuration.
 
@@ -2364,8 +2500,9 @@ def build_measurement_backend(
     instead of substituting a simulator.
     """
     if config.general.nocomm:
-        return NoCommBackend(config)
+        return NoCommBackend(config, twin_feed=(twin_feeds or {}).get(Source.SIMULATOR))
     return QueueHardwareBackend(
         config,
         susceptibility_backend=susceptibility_backend,
+        twin_feeds=twin_feeds,
     )

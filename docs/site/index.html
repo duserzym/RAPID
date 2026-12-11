@@ -1276,20 +1276,13 @@
 
     <!-- System Shell — In Progress -->
     <div class="module-card">
-      <a class="module-card-media-link" href="apps/index.html#rapid-v4-main-shell">
-        <img
-          class="module-card-image"
-          src="images/rapid-v4-main-shell-overview.png"
-          alt="RapidPy system shell screenshot"
-          loading="lazy"
-          onerror="this.style.display='none'; this.parentElement.nextElementSibling.style.display='flex';"
-        />
-      </a>
-      <div class="module-card-image-placeholder" style="display:none;">
-        <div class="module-card-icon" style="background: linear-gradient(135deg,#4a0111,#7A0219); width:80px; height:80px; border-radius:20px;">
-          <span style="font-size:2rem">⚗️</span>
+      <a class="module-card-media-link" href="apps/index.html#rapid-v4-main-shell" aria-label="Open RAPID v4 Main Shell app page">
+        <div class="module-card-image-placeholder" aria-hidden="true">
+          <div class="module-card-icon" style="background: linear-gradient(135deg,#4a0111,#7A0219); width:80px; height:80px; border-radius:20px;">
+            <span style="font-size:2rem">⚗️</span>
+          </div>
         </div>
-      </div>
+      </a>
       <div class="module-card-body">
         <div class="module-card-header">
           <div class="module-card-icon" style="background: linear-gradient(135deg,#4a0111,#7A0219);">
@@ -1303,6 +1296,17 @@
           across Sample Queue, Sequence Builder, Live Measurement, and System Settings.
           Phase 2 complete: all dialogs (Zijderveld plots, SQUID comm, IRM/ARM, vacuum,
           sample select, debug console) fully wired.
+        </p>
+        <p>
+          In the integrated <code>rapid-main</code> app, Diagnostics → Vacuum offers manual MCC vacuum OFF with
+          digital readback. The feature is awaiting PCI-DAS6030 bench verification.
+        </p>
+        <p>
+          The integrated desktop pilot adds AF coil calibration and curve verification in Calibration Center.
+          Calibration firings use the AF readback guard or acknowledged commissioning and record the meter peak in firing history.
+          The Instrument Twin card opens a passive full view of motion, field, vacuum, and SQUID observations.
+          Both can be exercised in No-Comm with simulated data. The live AF calibration pilot requires station qualification
+          and a saved Hirst serial meter profile. See the <a href="apps/index.html#rapid-v4-main-shell">integrated app instructions</a>.
         </p>
         <ul class="module-specs">
           <li><span class="spec-key">VB6 src</span>frmProgram.frm (MDI orchestrator)</li>

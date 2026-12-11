@@ -201,6 +201,7 @@ class DCMotorDialog(QtWidgets.QDialog):
         backend: DCMotorBackend | None = None,
         port: str = "COM3",
         baud: int = 9600,
+        recovery_only: bool = False,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("glassDialog")
@@ -224,6 +225,7 @@ class DCMotorDialog(QtWidgets.QDialog):
         self._backend_available = (
             bool(availability_check()) if callable(availability_check) else True
         )
+        self._recovery_only = recovery_only
         self._axes = self._discover_axes()
         wiring = getattr(self._backend, 'wiring_summary', '')
         self._fixed_wiring = isinstance(wiring, str) and bool(wiring)
@@ -940,7 +942,10 @@ class DCMotorDialog(QtWidgets.QDialog):
         self._log(f"Telemetry axis: {self._selected_axis()}")
         self._refresh_axis_summary()
 
-    def _start_command(self, label, action, *, requires_connected=True):
+    def _start_command(self, label, action, *, requires_connected=True, recovery=False):
+        if self._recovery_only and not recovery:
+            self._log('Only stopped-state recovery is available while calibration is blocked.')
+            return
         if self._close_after_cleanup or self._command_thread is not None:
             self._log('Wait for the active motor command to settle.')
             return
@@ -971,7 +976,7 @@ class DCMotorDialog(QtWidgets.QDialog):
         if not callable(action):
             self._log('No-comm diagnostics have no physical stop recovery.')
             return
-        self._start_command('Verify stopped recovery', action)
+        self._start_command('Verify stopped recovery', action, recovery=True)
 
     def _command_succeeded(self, label, result):
         self._last_command_error = ''
@@ -1010,8 +1015,11 @@ class DCMotorDialog(QtWidgets.QDialog):
                 self.close()
 
     def _connect(self) -> None:
+        if self._recovery_only and getattr(self._backend, 'can_recover_pending', False) is not True:
+            self._log('The stopped-state recovery has already settled.')
+            return
         port, baud = self.port_edit.text().strip(), int(self.baud_combo.currentText())
-        self._start_command('Connect', lambda: self._backend.connect(port, baud), requires_connected=False)
+        self._start_command('Connect', lambda: self._backend.connect(port, baud), requires_connected=False, recovery=True)
 
     def _disconnect(self) -> None:
         if self._close_after_cleanup:
@@ -1019,7 +1027,7 @@ class DCMotorDialog(QtWidgets.QDialog):
                 self._backend.disconnect()
             self._connected = False
             return
-        self._start_command('Disconnect', self._backend.disconnect, requires_connected=False)
+        self._start_command('Disconnect', self._backend.disconnect, requires_connected=False, recovery=True)
 
     def _log(self, text: str) -> None:
         self._console.appendPlainText(text)
@@ -1065,10 +1073,13 @@ class DCMotorDialog(QtWidgets.QDialog):
                            self.read_hole_btn, self.home_top_btn, self.home_xy_btn, self.corner_btn,
                            self.pickup_btn, self.dropoff_btn, self.reference_chain_btn):
                 widget.setEnabled(False)
-        if recovery_required:
+        if recovery_required or self._recovery_only:
             for widget in (self.move_btn, self.spin_btn, self.goto_hole_btn, self.home_top_btn,
                            self.home_xy_btn, self.corner_btn, self.pickup_btn, self.dropoff_btn, self.reference_chain_btn):
                 widget.setEnabled(False)
+        if self._recovery_only:
+            self.connect_btn.setEnabled(self.connect_btn.isEnabled() and recovery_required)
+            self.read_hole_btn.setEnabled(False)
         self.stop_motion_btn.setEnabled(self._command_thread is not None or active)
         self.recover_stop_btn.setEnabled(self._connected and not busy)
         if self._last_command_error:
