@@ -6,6 +6,7 @@ from unittest import mock
 from PySide6 import QtCore, QtWidgets
 
 from rapid_main.app import MainWindow
+from rapid_main.config import AppConfig
 from rapid_main.diagnostic_services import DiagnosticStatusLine
 from rapid_main.panels.dashboard import DashboardPanel
 
@@ -83,6 +84,11 @@ class DashboardDiagnosticTests(_QtTestCase):
 
 
 class MainShellStateTests(_QtTestCase):
+    def setUp(self):
+        config = AppConfig()
+        config.general.nocomm = True
+        self.enterContext(mock.patch.object(AppConfig, "load", return_value=config))
+
     def test_dashboard_current_run_tracks_main_window_state(self) -> None:
         window = MainWindow()
         window.set_sample("HBK-42")
@@ -97,6 +103,7 @@ class MainShellStateTests(_QtTestCase):
 
     def test_no_comm_mode_does_not_claim_workflow_is_running(self) -> None:
         window = MainWindow()
+        window.config.general.nocomm = False
         window.set_flow_state("idle")
         window._on_nocomm_toggled(True)
 

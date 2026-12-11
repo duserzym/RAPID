@@ -5,6 +5,8 @@ from unittest.mock import Mock, patch
 
 from PySide6 import QtWidgets
 
+from rapid_main.config import AppConfig
+
 
 class _AfWorkflowMixin:
     @classmethod
@@ -36,6 +38,14 @@ class TestAfWorkflowPlan(unittest.TestCase):
 
 
 class TestAfWorkflowQueue(_AfWorkflowMixin, unittest.TestCase):
+    def _make_window(self, window_type):
+        config = AppConfig()
+        config.general.nocomm = True
+        with patch.object(AppConfig, "load", return_value=config):
+            window = window_type()
+        self.addCleanup(window.deleteLater)
+        return window
+
     def test_af_demo_queue_builds_and_starts_queue_sample(self) -> None:
         try:
             from rapid_main.app import MainWindow
@@ -44,7 +54,7 @@ class TestAfWorkflowQueue(_AfWorkflowMixin, unittest.TestCase):
             self.skipTest(f"Skipping AF workflow app test: {exc}")
 
         started = {}
-        mw = MainWindow()
+        mw = self._make_window(MainWindow)
         mw.request_queue_run = Mock(side_effect=lambda samples, options: (
             started.setdefault("samples", samples),
             started.setdefault("options", options),
@@ -79,7 +89,7 @@ class TestAfWorkflowQueue(_AfWorkflowMixin, unittest.TestCase):
         except ModuleNotFoundError as exc:  # pragma: no cover - optional-dependency CI environments
             self.skipTest(f"Skipping AF workflow app test: {exc}")
 
-        mw = MainWindow()
+        mw = self._make_window(MainWindow)
         mw.config.general.nocomm = True
         mw.request_queue_run = Mock(return_value=False)
         class _PanelStub:
@@ -95,7 +105,7 @@ class TestAfWorkflowQueue(_AfWorkflowMixin, unittest.TestCase):
         except ModuleNotFoundError as exc:  # pragma: no cover - optional-dependency CI environments
             self.skipTest(f"Skipping AF workflow app test: {exc}")
 
-        mw = MainWindow()
+        mw = self._make_window(MainWindow)
         mw.config.general.nocomm = False
         mw.request_queue_run = Mock(return_value=True)
         original_labels = list(mw._sequence_labels)
@@ -116,7 +126,7 @@ class TestAfWorkflowQueue(_AfWorkflowMixin, unittest.TestCase):
         except ModuleNotFoundError as exc:  # pragma: no cover - optional-dependency CI environments
             self.skipTest(f"Skipping AF workflow app test: {exc}")
 
-        mw = MainWindow()
+        mw = self._make_window(MainWindow)
         mw.config.general.nocomm = False
         mw._current_sample = "SPEC-REAL"
         panel = Mock()

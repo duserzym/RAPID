@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from PySide6 import QtWidgets
+from PySide6 import QtPrintSupport, QtWidgets
 
 from rapid_main.panels.measurement import MeasurementPanel, MeasurementTraceWidget
 from rapid_main.panels.dashboard import DashboardPanel
@@ -26,13 +26,17 @@ class TestCompletedUiActions(unittest.TestCase):
 
     def test_print_helper_returns_false_when_operator_cancels(self) -> None:
         widget = QtWidgets.QLabel("report")
-        printed = print_widget_snapshot(
-            widget,
-            widget,
-            title="test",
-            dialog_factory=lambda _printer, parent: _CancelledPrintDialog(parent),
-        )
+        printer = Mock()
+        factory = Mock(return_value=printer, PrinterMode=QtPrintSupport.QPrinter.PrinterMode)
+        with patch.object(QtPrintSupport, "QPrinter", factory):
+            printed = print_widget_snapshot(
+                widget,
+                widget,
+                title="test",
+                dialog_factory=lambda _printer, parent: _CancelledPrintDialog(parent),
+            )
         self.assertFalse(printed)
+        printer.setDocName.assert_called_once_with("test")
         widget.deleteLater()
 
     def test_measurement_print_button_invokes_real_print_path(self) -> None:
