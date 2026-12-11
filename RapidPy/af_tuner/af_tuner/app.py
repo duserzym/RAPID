@@ -13,8 +13,9 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 def _bootstrap_common_imports() -> None:
     root = Path(__file__).resolve().parents[2]
-    if str(root) not in sys.path:
-        sys.path.insert(0, str(root))
+    for directory in (root, root.parent):
+        if str(directory) not in sys.path:
+            sys.path.insert(0, str(directory))
 
 
 _bootstrap_common_imports()
@@ -44,9 +45,12 @@ from rapidpy_common.ui import (  # noqa: E402
     set_app_icon,
 )
 from rapidpy_common.resources import asset_directory  # noqa: E402
-from rapidpy_common.af_diagnostic_safety import af_diagnostic_operation, recover_af_diagnostic  # noqa: E402
+from rapidpy_common.af_diagnostic_safety import af_diagnostic_operation  # noqa: E402
 from rapidpy_common.af_history import coil_calibration, firing_context, run_observed  # noqa: E402
 from rapidpy_common.af_readback_guard import AfCommissioningGuard, AfCommissioningSession, accepted_guard, load_guard_station  # noqa: E402
+from RapidPy.af_tuner.af_safety import AfSafety, coil_limits, ramp_board, stable_backend  # noqa: E402
+
+APP_ID = "af_tuner"
 
 def _style_status(widget: QtWidgets.QLabel, text: str, level: str, accessible_name: str) -> None:
     widget.setObjectName("statusText")
@@ -484,10 +488,6 @@ AUTOTUNE_CONFIG_PATH = Path.home() / ".rapidpy_af_autotune.json"
 CLIP_CAPTURE_PATH = Path.home() / ".rapidpy_af_clip_capture.json"
 
 
-def _repo_root() -> Path:
-    return Path(__file__).resolve().parents[3]
-
-
 def _default_process_file() -> str:
     from rapidpy_common.adwin_af import default_sineout_process_file
     return default_sineout_process_file()
@@ -502,14 +502,6 @@ def _assets_dir() -> Path:
 
 def _copy_config(obj):
     return type(obj)(**asdict(obj))
-
-
-def _ramp_board(backend):
-    return AdwinBoardConfig.for_station(
-        legacy=backend.legacy_relay_settings, board_num=backend.board_num, bin_folder=backend.bin_folder, boot_file=backend.boot_file,
-        process_file=backend.process_file or _default_process_file(), ramp_dac_chan=backend.ramp_dac_chan,
-        monitor_adc_chan=backend.monitor_adc_chan,
-    )
 
 
 def load_dataclass(path: Path, cls):
@@ -574,7 +566,7 @@ class AutoTuneWorker(QtCore.QObject):
         self._commissioning = commissioning
 
     def prepare(self, confirm=None):
-        board = _ramp_board(self._backend)
+        board = ramp_board(self._backend)
         board.require_confirmed_wiring()
         duration_s = max(float(self._hold_ms) / 1000.0, 0.001)
         slope = self._ramp_peak_v / duration_s
@@ -611,7 +603,8 @@ class AutoTuneWorker(QtCore.QObject):
             best_amp = -1.0
             points: list[SweepPoint] = []
 
-            operation = {"action": "auto_tune_sweep", "coil": self._coil, "low_hz": self._low, "high_hz": self._high,
+            operation = {"action": "auto_tune_sweep", "owner_app": APP_ID,
+                         "coil": self._coil, "low_hz": self._low, "high_hz": self._high,
                          "step_hz": self._step, "hold_ms": self._hold_ms, "io_rate_hz": self._io_rate_hz,
                          "ramp_peak_v": self._ramp_peak_v, "monitor_peak_v": self._monitor_peak_v}
             with af_diagnostic_operation(controller, operation) as observations:
@@ -700,7 +693,7 @@ class DenseCaptureWorker(QtCore.QObject):
         self._commissioning = commissioning
 
     def prepare(self, confirm=None):
-        board = _ramp_board(self._backend)
+        board = ramp_board(self._backend)
         board.require_confirmed_wiring()
         guard = accepted_guard(load_guard_station(board), self._coil, self._freq_hz, session=self._commissioning)
         if isinstance(guard, AfCommissioningGuard):
@@ -732,7 +725,8 @@ class DenseCaptureWorker(QtCore.QObject):
                     ramp_down_periods=max(1, self._ramp_down_periods),
                     active_coil=self._coil,
                 )
-            with af_diagnostic_operation(controller, {"action": "dense_capture", "coil": self._coil, "request": asdict(request)}) as observations:
+            operation = {"action": "dense_capture", "owner_app": APP_ID, "coil": self._coil, "request": asdict(request)}
+            with af_diagnostic_operation(controller, operation) as observations:
                 with firing_context(step=self._label):
                     capture = run_observed(controller, controller.run_dense_loopback, request, source="af_tuner",
                                            operation="dense_capture", should_stop=lambda: self._stop, guard=guard,
@@ -771,6 +765,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._backend_config = load_dataclass(BACKEND_CONFIG_PATH, BackendConfig)
         if not self._backend_config.process_file:
             self._backend_config.process_file = _default_process_file()
+        self._backend_config = stable_backend(self._backend_config)
         self._autotune_config = load_dataclass(AUTOTUNE_CONFIG_PATH, AutoTuneConfig)
         self._clip_capture_config = load_dataclass(CLIP_CAPTURE_PATH, ClipCaptureConfig)
 
@@ -791,6 +786,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self._sweep_ramp: list[float] = []
         self._last_export_kind = "waveform"
 
+        self._safety = AfSafety(
+            self, APP_ID,
+            saved_board=lambda: ramp_board(load_dataclass(BACKEND_CONFIG_PATH, BackendConfig)),
+            saved_limits=lambda: coil_limits(load_dataclass(COIL_CONFIG_PATH, CoilTuningConfig)),
+            controller=lambda **config: AdwinAFController(**config),
+            stop_workers=self._stop_workers,
+        )
         self._build_ui()
         self.history_warning.connect(self._append)
         self.commissioning_notice.connect(self._show_commissioning)
@@ -810,6 +812,10 @@ class MainWindow(QtWidgets.QMainWindow):
         set_app_icon(self, "af_tuner_icon.ico", _assets_dir())
         self.setMinimumSize(800, 620)
         self.resize(1680, 940)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        QtCore.QTimer.singleShot(0, self._safety.startup)
 
     def _fit_to_screen(self, screen=None) -> None:
         screen = screen or self.screen() or QtWidgets.QApplication.primaryScreen()
@@ -1004,6 +1010,7 @@ class MainWindow(QtWidgets.QMainWindow):
         splitter.setSizes([520, 1100])
 
         outer.insertWidget(0, self._build_header_bar())
+        outer.insertWidget(1, self._safety.banner)
         self._add_history_tab()
         self.auto_tune_btn.clicked.connect(self._toggle_autotune)
         self.capture_btn.clicked.connect(self._toggle_capture)
@@ -1011,6 +1018,8 @@ class MainWindow(QtWidgets.QMainWindow):
         status_bar = self.statusBar()
         status_bar.setSizeGripEnabled(False)
         status_bar.showMessage("Ready")
+        self._file_menu = self.menuBar().addMenu("File")
+        self._file_menu.addAction("Exit", self.close)
 
         self.setStyleSheet(AF_TUNER_QSS)
 
@@ -1448,7 +1457,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_browse_process.clicked.connect(self._browse_process_file)
         self.connect_btn.clicked.connect(self._connect_backend)
         self.check_comm_btn.clicked.connect(self._check_communication)
-        self.apply_relay_btn.clicked.connect(self._apply_relays)
+        self.apply_relay_btn.clicked.connect(self._safety.test_relay)
         self.relays_off_btn.clicked.connect(self._all_relays_off)
         self.save_backend_btn.clicked.connect(self._save_backend)
 
@@ -1722,12 +1731,7 @@ class MainWindow(QtWidgets.QMainWindow):
         return "axial" if self._is_axial() else "transverse"
 
     def _runtime_limits(self) -> AdwinCoilLimits:
-        return AdwinCoilLimits(
-            axial_ramp_max=self._runtime_coil_config.axial_max_ramp,
-            axial_monitor_max=self._runtime_coil_config.axial_max_monitor,
-            trans_ramp_max=self._runtime_coil_config.trans_max_ramp,
-            trans_monitor_max=self._runtime_coil_config.trans_max_monitor,
-        )
+        return coil_limits(self._runtime_coil_config)
 
     def _active_runtime_freq(self) -> float:
         return (
@@ -1851,7 +1855,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _build_backend_from_widgets(self) -> BackendConfig:
         process_path = self.process_file.text().strip() or _default_process_file()
-        return BackendConfig(
+        return stable_backend(BackendConfig(
             board_num=self.board_num.value(),
             bin_folder=self.bin_folder.text().strip(),
             boot_file=self.boot_file.text().strip() or "ADwin9.btl",
@@ -1859,7 +1863,7 @@ class MainWindow(QtWidgets.QMainWindow):
             ramp_dac_chan=self.ramp_chan.value(),
             monitor_adc_chan=self.monitor_chan.value(),
             legacy_relay_settings=self._backend_config.legacy_relay_settings,
-        )
+        ))
 
     def _set_coil_locked(self, locked: bool, announce: bool = True) -> None:
         self.chk_lock_coils.blockSignals(True)
@@ -1895,7 +1899,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.boot_file.setText(file_path.name)
 
     def _browse_process_file(self) -> None:
-        start = self.process_file.text().strip() or str(_repo_root())
+        start = self.process_file.text().strip() or str(Path.home())
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
             self,
             "Select ADwin Process File",
@@ -1916,7 +1920,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         try:
             controller = AdwinAFController(
-                board=_ramp_board(self._backend_config),
+                board=ramp_board(self._backend_config),
                 limits=self._runtime_limits(),
             )
             try:
@@ -1994,18 +1998,20 @@ class MainWindow(QtWidgets.QMainWindow):
         self._append("Saved ADwin backend settings.")
 
     def _apply_relays(self) -> None:
-        # TODO: Move relay writes and settle waits to a worker.
+        """Run the journaled relay test after output admission."""
         if self._ctrl is None:
             self._connect_backend()
             if self._ctrl is None:
                 return
         try:
             self._ctrl.reload_confirmed_wiring(operation_active=self._worker is not None)
-            board = _ramp_board(self._build_backend_from_widgets())
+            board = ramp_board(self._build_backend_from_widgets())
             board.require_confirmed_wiring()
             if board != self._ctrl.board:
                 self._ctrl.board = board
-            with af_diagnostic_operation(self._ctrl, {"action": "relay_test", "coil": self._active_coil_name()}) as observations:
+            self._ctrl.limits = self._runtime_limits()
+            operation = {"action": "relay_test", "owner_app": APP_ID, "coil": self._active_coil_name()}
+            with af_diagnostic_operation(self._ctrl, operation) as observations:
                 self._ctrl.recover_safe_field()
                 relay_word = self._ctrl.set_af_relays(self._active_coil_name(), one_chan_on=True)
                 if self._ctrl.get_digout() != relay_word:
@@ -2017,16 +2023,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._append(f"[ERROR] Relay update failed: {exc}")
 
     def _all_relays_off(self) -> None:
-        if self._ctrl is None:
-            self._connect_backend()
-            if self._ctrl is None:
-                return
-        try:
-            recover_af_diagnostic(self._ctrl)
-            self._update_comm_snapshot(log_result=False, relay_word=0)
-            self._append("AF processes stopped, ramp output zeroed and relay clear verified.")
-        except Exception as exc:
-            self._append(f"[ERROR] Failed to turn all relays off: {exc}")
+        self._safety.recover_now()
 
     # ------------------------------------------------------------------
     # Coil and value actions
@@ -2134,7 +2131,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._task_kind is not None:
             self._append("Another ADwin operation is already running.")
             return
+        self._safety.prepare_output(self._start_autotune)
 
+    def _start_autotune(self) -> None:
         low = self.low_freq.value()
         high = self.high_freq.value()
         step = self.step_freq.value()
@@ -2171,7 +2170,7 @@ class MainWindow(QtWidgets.QMainWindow):
             firmware_version=self._last_version,
             commissioning=self._commissioning,
         )
-        if not self._admit_firing(worker):
+        if not self._admit_firing(worker) or self._safety.busy:
             return
         thread = QtCore.QThread(self)
         worker.moveToThread(thread)
@@ -2181,7 +2180,7 @@ class MainWindow(QtWidgets.QMainWindow):
         worker.failed.connect(self._on_task_failed)
         worker.finished.connect(thread.quit)
         worker.failed.connect(thread.quit)
-        thread.finished.connect(self._cleanup_worker)
+        thread.finished.connect(self._on_worker_settled)
 
         self._task_kind = "sweep"
         self._worker = worker
@@ -2206,6 +2205,9 @@ class MainWindow(QtWidgets.QMainWindow):
         )
 
     def _start_capture(self, freq_hz: float, label: str) -> None:
+        self._safety.prepare_output(lambda: self._launch_capture(freq_hz, label))
+
+    def _launch_capture(self, freq_hz: float, label: str) -> None:
         if freq_hz <= 0 or self.clip_amp.value() <= 0:
             QtWidgets.QMessageBox.warning(self, "Invalid Capture", "Capture frequency and amplitude must be positive.")
             return
@@ -2237,7 +2239,7 @@ class MainWindow(QtWidgets.QMainWindow):
             firmware_version=self._last_version,
             commissioning=self._commissioning,
         )
-        if not self._admit_firing(worker):
+        if not self._admit_firing(worker) or self._safety.busy:
             return
         thread = QtCore.QThread(self)
         worker.moveToThread(thread)
@@ -2248,7 +2250,7 @@ class MainWindow(QtWidgets.QMainWindow):
         worker.failed.connect(self._on_task_failed)
         worker.finished.connect(thread.quit)
         worker.failed.connect(thread.quit)
-        thread.finished.connect(self._cleanup_worker)
+        thread.finished.connect(self._on_worker_settled)
 
         self._task_kind = "capture"
         self._worker = worker
@@ -2331,6 +2333,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._queued_capture_freq = None
 
     @QtCore.Slot()
+    def _on_worker_settled(self) -> None:
+        self._safety.report_worker_cleanup()
+        self._cleanup_worker()
+
+    @QtCore.Slot()
     def _cleanup_worker(self) -> None:
         finished_kind = self._task_kind
         if self._worker_thread is not None:
@@ -2351,19 +2358,25 @@ class MainWindow(QtWidgets.QMainWindow):
         if finished_kind == "sweep" and queued is not None:
             QtCore.QTimer.singleShot(0, lambda: self._start_capture(queued, "Best-frequency waveform preview"))
 
+    def _stop_workers(self) -> bool:
+        self._queued_capture_freq = None
+        if self._worker_thread is None:
+            return True
+        self._close_after_cleanup = True
+        if isinstance(self._worker, AutoTuneWorker):
+            self._worker.abort()
+        elif isinstance(self._worker, DenseCaptureWorker):
+            self._worker.stop()
+        return False
+
     def closeEvent(self, event) -> None:
-        thread = self._worker_thread
-        if thread is not None and thread.isRunning():
-            self._close_after_cleanup = True
-            self._queued_capture_freq = None
-            if isinstance(self._worker, AutoTuneWorker):
-                self._worker.abort()
-            elif isinstance(self._worker, DenseCaptureWorker):
-                self._worker.stop()
+        if self._worker_thread is not None:
+            MainWindow._stop_workers(self)
             self._append("Stopping diagnostic; waiting for verified output cleanup before closing.")
             event.ignore()
             return
-        event.accept()
+        self._safety.closeout.handle_close(event)
+        self._close_after_cleanup = False
 
     # ------------------------------------------------------------------
     # Plot helpers
