@@ -5,13 +5,12 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
+from hardware_guard import run_guarded_python
 from data_viewer.data_loading import load_magic_directory
 from rapid_main.data_model import SpecimenMeta
 from rapid_main.hardware_contracts import NoCommBackend
@@ -61,7 +60,7 @@ with patch.object(bundle_publication, '_replace_snapshot', crash):
         writer.append_step(_step('AF20'))
 '''
         rapidpy = Path(__file__).resolve().parents[2]
-        result = subprocess.run([sys.executable, '-c', script, str(self.root), str(rapidpy), str(rapidpy / 'rapid_main')],
+        result = run_guarded_python(['-c', script, str(self.root), str(rapidpy), str(rapidpy / 'rapid_main')],
             capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 73, result.stderr)
 

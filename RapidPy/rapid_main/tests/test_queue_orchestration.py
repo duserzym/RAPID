@@ -197,10 +197,13 @@ class QueueOrchestrationTest(unittest.TestCase):
         # Queue orchestration uses injected command/SQUID fakes. Its vacuum
         # fixture must be explicit rather than depending on another test's
         # persisted NoComm settings or native startup output state.
-        config = AppConfig()
-        config.general.nocomm = True
-        config.vacuum.auto_pump = True
-        loader = patch.object(AppConfig, 'load', return_value=config)
+        def simulated_config():
+            config = AppConfig()
+            config.general.nocomm = True
+            config.vacuum.auto_pump = True
+            return config
+
+        loader = patch.object(AppConfig, 'load', side_effect=simulated_config)
         loader.start()
         self.addCleanup(loader.stop)
 

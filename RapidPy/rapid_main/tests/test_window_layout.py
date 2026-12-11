@@ -22,6 +22,7 @@ from rapid_main.app import (
     _SIDEBAR_RESTORE_RATIO,
     _clamp_main_window_size,
 )
+from rapid_main.config import AppConfig
 from rapidpy_common.ui import (
     MIN_WINDOW_WIDTH,
     MIN_WINDOW_HEIGHT,
@@ -591,7 +592,10 @@ class TestWindowLayoutHelpers(unittest.TestCase):
         saver.move(0, 0)
         oversized_geometry = saver.saveGeometry()
 
-        window = MainWindow()
+        config = AppConfig()
+        config.general.nocomm = True
+        with patch.object(AppConfig, "load", return_value=config):
+            window = MainWindow()
         try:
             window._current_screen = lambda: available  # type: ignore[method-assign]
             window._settings = _WindowSettingsBridge({"ui/window_geometry": oversized_geometry})  # type: ignore[assignment]
@@ -607,6 +611,7 @@ class TestWindowLayoutHelpers(unittest.TestCase):
             self.assertLessEqual(window.geometry().right(), available.right())
             self.assertLessEqual(window.geometry().bottom(), available.bottom())
         finally:
+            window.hide()
             window.deleteLater()
             saver.deleteLater()
 

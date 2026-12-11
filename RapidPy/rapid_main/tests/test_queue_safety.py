@@ -4,12 +4,11 @@ import json
 from pathlib import Path
 import tempfile
 import threading
-import subprocess
-import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from hardware_guard import run_guarded_python
 from rapidpy_common.hardware_safety import HardwareSafetyError, HardwareSafetyStore
 from rapidpy_common.queue_safety import QueueSafetyStore, QueueWorkflowSession, QueueSafeStateRecord, QueueVacuumHoldRecord
 
@@ -395,7 +394,7 @@ with session.claim() as child:
     os._exit(17)
 '''
         rapidpy = Path(__file__).resolve().parents[2]
-        result = subprocess.run([sys.executable, '-c', script, str(self.path), str(rapidpy), str(profile_path)],
+        result = run_guarded_python(['-c', script, str(self.path), str(rapidpy), str(profile_path)],
             capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 17, result.stderr.decode(errors='replace'))
         recovered = QueueWorkflowSession.recover(self.store, self.profile)
