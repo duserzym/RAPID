@@ -16,7 +16,7 @@ from serial.tools import list_ports
 from rapid_main.glass_theme import TOKENS, apply_main_glass_theme, set_semantic_status
 from rapid_main.susceptibility_transport import SusceptibilitySerialClient
 from rapidpy_common.bartington import MS2_COMMAND_END, probe_ms2
-from rapidpy_common.ui import apply_liquid_glass_theme, set_app_icon
+from rapidpy_common.ui import apply_liquid_glass_theme, apply_window_bounds_guard, set_app_icon
 from .diagnostics import MODEM_INPUTS, MeterDiagnostics
 from .meter import (
     CGS_UNITS, SI_UNITS, Measurement, MeasurementCsv, MeterSettings,
@@ -727,6 +727,7 @@ def main() -> int:
 
         ctypes.windll.kernel32.SetErrorMode(0x8003)
     app = QtWidgets.QApplication([TITLE])
+    apply_window_bounds_guard(app)
     set_app_icon(app, "susceptibility_meter.png", ASSETS, app_id="UMN.IRM.RAPID.SusceptibilityMeter")
     apply_liquid_glass_theme(app)
     apply_main_glass_theme(app)

@@ -24,16 +24,16 @@ class _HasScreenAwareFit:
 
 
 class TestWindowBootstrapContracts(unittest.TestCase):
-    _EXPECTED_APP_ENTRYPOINTS = 16
-    _EXPECTED_MAIN_WRAPPERS = 17  # includes the USB-234 bench tester
+    _EXPECTED_APP_ENTRYPOINTS = 17
+    _EXPECTED_MAIN_WRAPPERS = 18  # includes the USB-234 bench tester
 
     @staticmethod
     def _app_py_files() -> list[Path]:
         repo_root = Path(__file__).resolve().parents[2]
         return [
             path
-            for path in sorted(repo_root.glob("*/*/app.py"))
-            if "__pycache__" not in path.parts
+            for path in sorted([*repo_root.glob("*/*/app.py"), *repo_root.glob("*/app.py")])
+            if "__pycache__" not in path.parts and path.parent.name != "usb234_output_test"
         ]
 
     @staticmethod

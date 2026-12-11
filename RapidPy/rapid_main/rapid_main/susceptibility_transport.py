@@ -14,8 +14,10 @@ import threading
 import time
 from typing import Callable
 
+import serial
+
 from rapid_main.communication_log import CommunicationEvent, CommunicationLogger
-from rapidpy_common.bartington import MS2_COMMAND_END, ms2_command, prepare_ms2_serial
+from rapidpy_common.bartington import MS2_COMMAND_END, ms2_command
 
 
 class SusceptibilityTransportError(RuntimeError):
@@ -77,7 +79,7 @@ class SusceptibilitySerialClient:
     ) -> None:
         config.validate()
         self.config = config
-        self._serial_factory = serial_factory or self._open_serial
+        self._serial_factory = serial_factory
         self._clock = clock
         self._sleep = sleep
         self._raw_trace = raw_trace
@@ -105,7 +107,8 @@ class SusceptibilitySerialClient:
             if self._serial is not None:
                 self.close()  # Settle a retained original handle before replacement.
             try:
-                transport = self._serial_factory(
+                factory = self._serial_factory or serial.Serial
+                transport = factory(
                     port=None,
                     baudrate=int(self.config.baud),
                     bytesize=int(self.config.bytesize),
@@ -118,8 +121,9 @@ class SusceptibilitySerialClient:
                     dsrdtr=False,
                 )
                 self._serial = transport
-                transport.port = str(self.config.port)
+                transport.dtr = True
                 transport.rts = False
+                transport.port = str(self.config.port)
                 transport.open()
                 if getattr(transport, 'is_open', None) is not True:
                     raise SusceptibilityTransportError('Serial transport did not report an open connection.')
@@ -142,12 +146,6 @@ class SusceptibilitySerialClient:
                 f"connected {self.config.port}:{self.config.baud} "
                 f"{self.config.parity},{self.config.bytesize},{self.config.stopbits:g}"
             )
-
-    def _open_serial(self, *, port: str, **settings: object) -> object:
-        transport = prepare_ms2_serial(port, dtr=True, rts=False, **settings)
-        self._serial = transport
-        transport.open()
-        return transport
 
     def close(self) -> None:
         with self._lock:
