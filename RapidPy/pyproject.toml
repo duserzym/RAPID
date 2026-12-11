@@ -51,6 +51,7 @@ packages = [
   "updown_control_assets",
   "usb234_output_test",
   "vrm_logger",
+  "vrm_logger.designs",
   "vrm_logger_assets",
   "webcam_viewer",
   "webcam_viewer_assets",
