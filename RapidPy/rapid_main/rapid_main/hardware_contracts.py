@@ -6,7 +6,7 @@ serves as the core abstraction boundary for later real-backend adapters.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 import dataclasses
 import hashlib
 import json
@@ -571,7 +571,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         records = getattr(self,"_pulse_treatment_records",())
         return bool(records and not records[-1].safe_state_confirmed)
 
-    def _safety_profile(self):
+    def _safety_profile(self, *, saved_profile=None):
         profile = {name: dataclasses.asdict(getattr(self._config, name))
                    for name in ("motor_station", "changer", "motion", "af_demag", "irm_arm", "pulse_irm")}
         # Existing treatment recovery uses its original motion calibration.
@@ -585,6 +585,10 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         if not af["temperature_inputs"]:
             for key in ("temperature_inputs", "temperature_slope", "temperature_offset", "temperature_hot"):
                 af.pop(key)
+            # The first thermal implementation persisted the inactive timeout.
+            # Compare its configured value if recovering one of those journals.
+            if saved_profile is None or "temperature_max_wait_s" not in saved_profile.get("af_demag", {}):
+                af.pop("temperature_max_wait_s")
         if not af["cooler_enabled"]:
             af.pop("cooler_enabled")
             af.pop("cooler_output")
@@ -629,9 +633,9 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         return store.begin(family, snapshot, self._safety_profile(),
                            sample_id=self._sample_name or "sample", run_id=self._run_id)
 
-    def _finish_safety_operation(self, token, record):
+    def _finish_safety_operation(self, token, record, *, saved_profile=None):
         if token is not None:
-            self._safety_store.finish(token, self._safety_profile(), record)
+            self._safety_store.finish(token, self._safety_profile(saved_profile=saved_profile), record)
 
     @contextmanager
     def _safety_operation(self, family, plan, *, bias_mT=None):
@@ -1533,17 +1537,13 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
             should_cancel=self._halt_check,
             bias_adapter=self._arm_bias if peak_af_mT is not None else None,
             bias_mT=bias_mT,
+            cooler_enabled=self._config.af_demag.cooler_enabled,
             **({"sleep": self._acquisition_clock.sleep, "clock": self._acquisition_clock.now}
                if self._acquisition_clock is not None else {}),
         )
         with self._safety_operation("arm" if peak_af_mT is not None else "af", plan, bias_mT=bias_mT) as token:
             try:
-                if self._halt_check is not None and self._halt_check():
-                    raise InterruptedError("AF treatment cancelled before cooling.")
-                cooling = getattr(self._af_demag, "cooling", None)
-                scope = cooling() if callable(cooling) and any(item.ramp.field_mT > 0 for item in plan.passes) else nullcontext()
-                with scope:
-                    record = service.execute(plan, sample_id=self._sample_name or "sample", run_id=self._run_id)
+                record = service.execute(plan, sample_id=self._sample_name or "sample", run_id=self._run_id)
             except AfTreatmentError as exc:
                 self._af_treatment_records.append(exc.record)
                 self._finish_safety_operation(token, exc.record)
@@ -2007,7 +2007,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
                 pending = store.pending()
                 if pending:
                     if pending["family"] not in {"af_diagnostic", "motion_diagnostic", "station_diagnostic"}:
-                        pending = store.pending(self._safety_profile())
+                        pending = store.pending(self._safety_profile(saved_profile=pending["profile"]))
                     self._recover_durable_treatment(pending)
         records = getattr(self,"_pulse_treatment_records",())
         if records and not records[-1].safe_state_confirmed:
@@ -2124,11 +2124,11 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
                 record = self._pulse_irm.make_circuit(**options).recover_safe_state(sample_id=sample_id, run_id=run_id)
             except PulseCircuitError as exc:
                 self._pulse_treatment_records.append(exc.record)
-                self._finish_safety_operation(token, exc.record)
+                self._finish_safety_operation(token, exc.record, saved_profile=pending["profile"])
                 raise HardwareError(f"Persistent pulse discharge recovery failed: {exc}") from exc
             record = self._recover_pulse_motion(record, pending)
             self._pulse_treatment_records.append(record)
-            self._finish_safety_operation(token, record)
+            self._finish_safety_operation(token, record, saved_profile=pending["profile"])
             if not record.safe_state_confirmed:
                 raise HardwareError("Pulse discharge succeeded but specimen motion recovery is unverified: " + "; ".join(record.cleanup_errors))
             return
@@ -2164,10 +2164,10 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
             record = service.recover(plan, sample_id=sample_id, run_id=run_id)
         except AfTreatmentError as exc:
             self._af_treatment_records.append(exc.record)
-            self._finish_safety_operation(token, exc.record)
+            self._finish_safety_operation(token, exc.record, saved_profile=pending["profile"])
             raise HardwareError(f"Persistent RRM stop recovery failed: {exc}") from exc
         self._af_treatment_records.append(record)
-        self._finish_safety_operation(token, record)
+        self._finish_safety_operation(token, record, saved_profile=pending["profile"])
 
     def _connect_recovery_transport(self):
         if self._client is None:
@@ -2247,7 +2247,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
                                    tuple(phases), "", tuple(errors), not errors, False,
                                    schema=f"rapidpy.{pending['family']}.recovery.v1", bias_mT=bias_mT)
         self._af_treatment_records.append(record)
-        self._finish_safety_operation(pending["token"], record)
+        self._finish_safety_operation(pending["token"], record, saved_profile=pending["profile"])
         if errors:
             raise AfTreatmentError(record)
 
