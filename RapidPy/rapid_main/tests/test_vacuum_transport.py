@@ -81,6 +81,20 @@ class VacuumControllerTransportTests(unittest.TestCase):
         self.assertEqual(events[-1][0], "ERROR")
         self.assertIn("no reply", events[-1][2])
 
+    def test_output_commands_reject_errors_and_other_output_states(self) -> None:
+        for method, enabled, command, reply in (
+            ('set_motor_power', True, '10MFF', 'ERR'),
+            ('set_valve_connect', True, '10VFF', 'MOTOR ON'),
+            ('set_motor_power', False, '10M00', 'ON'),
+            ('set_valve_connect', False, '10V00', 'ERR'),
+        ):
+            with self.subTest(command=command, reply=reply), mock.patch('updown_control.app.time.sleep'):
+                controller = VacuumController()
+                controller._serial = _FakeVacuumSerial({command: reply})
+                with self.assertRaisesRegex(VacuumCommunicationError, 'did not positively acknowledge'):
+                    getattr(controller, method)(enabled)
+                self.assertEqual(controller.acknowledgements[-1], {'command': command, 'reply': reply})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -259,6 +259,8 @@ FRONTEND accepts a stable injected reader and clock without starting any device 
 - Current `QueueHardwareBackend` creates its motor client in its constructor. The binding plan covers startup and rebuild plus any later client creation, including routed clients, without assuming a separate lazy-construction path in that class today.
 - `af_fakes.py` supplies `configured_af` settings rather than a fake board implementation. T1 reuses those settings with the scripted endpoints.
 
+- Step 3 observes AF at the treatment service and diagnostic adapter. The modeled ramp starts at adapter entry, which can precede ADwin process start. The adapter records the effective request, existing result and separate relay-off and DAC-zero evidence. Only the calibration path's existing ADC reduction supplies a certified full-ramp monitor peak. The shared ADwin controller remains calibration-owned. Desktop composition and idle-source binding belong to step 5.
+
 ## Open operator questions
 
 - **T-O1 · Mechanical survey.** Can the lab supply measured shield/dewar/quartz/rod dimensions, pickup response width/radius, and axial/transverse AF, susceptibility and IRM/ARM coil centers and dimensions for the station cutaway? Which drawing or survey should be recorded as its source?

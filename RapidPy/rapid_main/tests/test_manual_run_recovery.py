@@ -2,7 +2,6 @@
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -10,6 +9,7 @@ from unittest.mock import patch
 
 from PySide6 import QtWidgets
 
+from hardware_guard import run_guarded_python
 from rapid_main.config import AppConfig
 from rapid_main.data_model import SpecimenMeta
 from rapid_main.hardware_contracts import NoCommBackend
@@ -73,7 +73,7 @@ class ManualRunRecoveryTests(unittest.TestCase):
 
     def crash_after(self, cut):
         env = {**os.environ, 'PYTHONPATH': os.pathsep.join(path for path in sys.path if path)}
-        process = subprocess.run([sys.executable, '-c', _CRASH, str(self.specimen), cut], env=env,
+        process = run_guarded_python(['-c', _CRASH, str(self.specimen), cut], env=env,
                                  capture_output=True, text=True, timeout=30)
         self.assertEqual(process.returncode, 91, process.stderr)
 

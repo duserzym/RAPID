@@ -7,6 +7,8 @@ import uuid
 
 from rapidpy_common.hardware_safety import HardwareSafetyError, _canonical
 from rapidpy_common.queue_safety import QueueSafetyStore, QueueWorkflowSession
+from rapidpy_common.vacuum_diagnostic_safety import vacuum_output_evidence
+from .af_treatment import QueueRunCooler
 from .queue_startup import QueueNativeStartup
 from .queue_terminal import QueueTerminalSafeStateRecord
 
@@ -31,6 +33,9 @@ def restart_stage(state):
         if (stage['status'] == 'pending' and action != 'queue_terminal_close'
                 and stage['family'] in {'motion', 'acquisition', 'af', 'arm', 'pulse', 'rrm', 'vacuum'}):
             return 'containment'
+    if ('manual_vacuum_off' in state
+            or state.get('cooler', {}).get('phase') in {'enable_pending', 'on', 'off_pending'}):
+        return 'containment'
     description = (f"{stage['family']} / {stage['plan'].get('action', 'unknown')} ({stage['status']})"
                    if stage is not None else 'startup before the first stage')
     raise HardwareSafetyError(f'Original stage: {description}. Station recovery is required. '
@@ -70,14 +75,13 @@ def _terminal_record(store, state, operator):
         vacuum_event = store.stage_event(token, link)
         vacuum_stage = vacuum_event['stage']
         vacuum = _safe_record(vacuum_stage, 'vacuum', 'rapidpy.queue_vacuum_release.v1')
-        commands = vacuum['command_evidence']
         if (vacuum_stage['token'] != plan['vacuum_stage_token'] or vacuum != plan['vacuum_release']
                 or vacuum['station_binding'] != vacuum_stage['profile']
                 or vacuum['operation'] != 'release' or vacuum_stage['plan']['action'] != 'release'
                 or vacuum['pump_enabled'] is not False or vacuum['valve_connected'] is not False
                 or vacuum['output_state_acknowledged'] is not True or vacuum['error']
-                or [entry['command'] for entry in commands] != ['10V00', '10M00']
-                or any(not isinstance(entry['reply'], str) or not entry['reply'].strip() for entry in commands)):
+                or not vacuum_output_evidence(vacuum_stage['profile'], 'release', vacuum['command_evidence'],
+                                              positive_off=bool(vacuum_stage['profile'].get('mcc_outputs')))):
             raise ValueError('Original valve and pump OFF acknowledgements are incomplete.')
         pose_event = store.stage_event(token, vacuum_event['previous'])
         pose_stage = pose_event['stage']
@@ -197,21 +201,28 @@ class QueueRestartRecovery:
             stage = state['stage']
             stop_owner = (state['token'], stage['token']) if stopping and stage is not None else None
             table, fields, _, profile = QueueNativeStartup.station_bindings(self._backend, self._vacuum,
-                stop_owner=stop_owner, restart_vacuum_token=state['token'] if self.kind == 'shutdown' else None)
+                stop_owner=stop_owner, restart_vacuum_token=state['token'] if self.kind == 'shutdown' else None,
+                saved_profile=state['profile'])
             # Transport ownership IDs belong to their original process. Every
             # actual setting and participating circuit must still match.
             expected = json.loads(_canonical(state['profile']))
             profile['resources']['instruments']['instance_id'] = expected['resources']['instruments']['instance_id']
             if _canonical(profile) != _canonical(expected):
                 raise HardwareSafetyError('Restore the exact original native station configuration before recovery.')
+            cooler = QueueRunCooler(self._backend, self.session)
             if self.kind == 'field_outputs':
-                fields.verify_off(self.session, recovery=True, recovery_operator=self._operator)
+                try:
+                    cooler.stop()
+                    cooler.release()
+                finally:
+                    fields.verify_off(self.session, recovery=True, recovery_operator=self._operator)
                 return
             if stopping:
-                self._start_containment(state, table, fields)
+                self._start_containment(state, table, fields, cooler)
                 return
             record = _terminal_record(self.session.store, state, self._operator)
             self.session.store.finish_queue(self.session.token, state['profile'], record)
+            cooler.release()
 
     def _run_live_shutdown(self, state):
         from .hardware_contracts import _build_motor_controller_config
@@ -242,18 +253,19 @@ class QueueRestartRecovery:
                        or client._serial is not startup.motor_handles[port][1]
                        for port, client in startup.table.motor._connections.items())):
             raise HardwareSafetyError('Restore the original live station configuration and handles before shutdown.')
-        self._start_containment(state, startup.table, startup.fields)
+        self._start_containment(state, startup.table, startup.fields, startup.cooler)
 
-    def _start_containment(self, state, table, fields):
+    def _start_containment(self, state, table, fields, cooler):
         stage = state['stage']
-        if self.kind == 'shutdown' and (stage is None or stage['status'] != 'pending'):
-            action = 'live_shutdown' if self._live_startup is not None else 'restart_shutdown'
+        if stage is None or stage['status'] != 'pending':
+            action = ('live_shutdown' if self._live_startup is not None else
+                      'restart_shutdown' if self.kind == 'shutdown' else 'restart_cooler_containment')
             self.session.child_store.begin('motion', dict(action=action,
                 interrupted_stage_token=stage['token'] if stage is not None else None), table.profile)
             state = self.session.store._queue(self.session.token)
-        self._contain(state, table, fields, (state['token'], state['stage']['token']))
+        self._contain(state, table, fields, cooler, (state['token'], state['stage']['token']))
 
-    def _contain(self, state, table, fields, stop_owner):
+    def _contain(self, state, table, fields, cooler, stop_owner):
         stage = state['stage']
         startup = self._live_startup
         intent = QueueContainmentRecord(stage['token'], stage['family'], self._operator,
@@ -264,6 +276,12 @@ class QueueRestartRecovery:
         # The original plan stays latched and earlier evidence stays linked.
         child.finish(stage['token'], stage['profile'], intent)
         errors = []
+        try:
+            cooler.stop()
+            if startup is None:
+                cooler.release()
+        except Exception as exc:
+            errors.append(f'Queue cooler OFF: {exc}')
         field_record = None
         try:
             field_record = fields.cutoff_for_containment(self.session, intent)

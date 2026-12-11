@@ -2,9 +2,11 @@ from pathlib import Path
 import unittest
 
 from rapid_main.af_thermal import AfThermalProtection
-from rapid_main.config import AppConfig, AfDemagConfig
+from rapid_main.config import AppConfig
 from rapid_main.diagnostic_services import AfDemagBackendAdapter
 from rapid_main.legacy_ini import import_vb6_ini
+from rapidpy_common.adwin_af import AdwinRampRequest
+from tests.af_fakes import configured_af
 
 
 class InjectedDaq:
@@ -31,7 +33,7 @@ class InjectedDaq:
 
 class AfThermalTest(unittest.TestCase):
     def setUp(self):
-        self.config = AfDemagConfig(
+        self.config = configured_af(
             temperature_inputs=[[0, 2, 100], [0, 3, 100]], temperature_slope=53.588,
             temperature_offset=260.62, temperature_hot=40, cooler_enabled=True,
             cooler_output=[0, 1, 2],
@@ -51,17 +53,18 @@ class AfThermalTest(unittest.TestCase):
             def test_version(self):
                 return 1
 
-            def run_ramp(self, request):
+            def run_ramp(self, request, *, guard):
                 daq.events.append(("ramp", request))
                 return "complete"
 
         adapter = AfDemagBackendAdapter(self.config, controller=Controller(), thermal=protection)
         self.assertEqual(daq.events, [])
-        self.assertEqual(adapter._run_protected_ramp("injected"), "complete")
+        request = AdwinRampRequest(1., 1., .5, 100., .5, "axial", ramp_mode=2)
+        self.assertEqual(adapter._run_protected_ramp(request), "complete")
         self.assertEqual(daq.events, [
             ("write", 1, 2, True), ("verify", 1, 2),
             *[("read", 2, 100), ("read", 3, 100)] * 3,
-            ("ramp", "injected"),
+            ("ramp", request),
             ("write", 1, 2, False), ("verify", 1, 2),
         ])
         self.assertEqual(sleeps, [0.1] * 20)

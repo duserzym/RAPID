@@ -43,3 +43,7 @@ $manifest = [ordered]@{
 }
 $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $bundleDir 'build_manifest.json') -Encoding utf8
 Write-Output "Portable app: $(Join-Path $repoRoot 'dist\RapidPyMain\RapidPyMain.exe')"
+if ($env:RAPIDPY_SKIP_INSTALL -ne '1') {
+    # Scope discovery to this bundle so an older standalone USB build cannot win.
+    & (Join-Path $repoRoot 'tools\install_windows_apps.ps1') -App rapid_main,usb234_output_test -DistDir $bundleDir
+}

@@ -13,10 +13,10 @@ from ..transverse_manual import TypedPeakMeter, zero_at_measured_peak
 class LegacyTransverseScanDialog(TransverseScanDialog):
     reading_requested = QtCore.Signal(str, object)
 
-    def __init__(self, parent, station, acquire, *, manual, zero):
+    def __init__(self, parent, station, acquire, *, manual, zero, admit_firing=None):
         self.manual = manual
         self.zero = zero
-        super().__init__(parent, station, acquire, simulated=False)
+        super().__init__(parent, station, acquire, simulated=False, admit_firing=admit_firing)
         if self.manual:
             self.port.hide()
             self.reading_requested.connect(self._prompt_reading)

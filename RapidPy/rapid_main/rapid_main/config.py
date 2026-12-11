@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import os
+import re
 import tempfile
 from dataclasses import dataclass, field, asdict
 from datetime import date, datetime, timezone
@@ -209,6 +211,14 @@ class AfDemagConfig:
     calibration_source: str = ""
     axial_calibration: list[list[float]] = field(default_factory=list)  # monitor V, field mT
     transverse_calibration: list[list[float]] = field(default_factory=list)
+    axial_drive_calibration: list[list[float]] = field(default_factory=list)  # DAC V, monitor V, 908A mT
+    transverse_drive_calibration: list[list[float]] = field(default_factory=list)
+    axial_drive_calibration_by_hz: dict[str, list[list[float]]] = field(default_factory=dict)
+    transverse_drive_calibration_by_hz: dict[str, list[list[float]]] = field(default_factory=dict)
+    guard_enabled: bool = True
+    guard_drive_margin: float = 1.0
+    guard_settle_s: float = .1
+    guard_tolerance: float | None = None
     axial_calibrated: bool = False
     transverse_calibrated: bool = False
     axial_min_mT: float = 0.0
@@ -245,6 +255,28 @@ class AfDemagConfig:
     temperature_max_wait_s: float = 1800.0  # RapidPy limit; VB6 waited indefinitely
     cooler_enabled: bool = False
     cooler_output: list[int] = field(default_factory=list)  # MCC board, port, bit
+    axial_hardware_field_cap_mT: float | None = None
+    transverse_hardware_field_cap_mT: float | None = None
+    axial_calibration_record_id: str | None = None
+    transverse_calibration_record_id: str | None = None
+    calibration_cool_min_s: float = 5.0
+    calibration_cool_max_s: float = 30.0
+    calibration_capture_sha256: str = ""  # Qualified mode-2 ADC capture process binary.
+
+    def hardware_field_cap(self, coil: str) -> float:
+        explicit = getattr(self, f"{coil}_hardware_field_cap_mT")
+        cap = getattr(self, f"{coil}_max_mT") if explicit is None else explicit
+        if (type(cap) not in (float, int) or not math.isfinite(cap) or cap < 0
+                or (explicit is not None and cap == 0)):
+            raise ValueError(f"Invalid {coil} AF hardware field cap.")
+        return float(cap)
+
+    def calibration_cooling(self) -> tuple[float, float]:
+        low, high = self.calibration_cool_min_s, self.calibration_cool_max_s
+        if (any(type(v) not in (int, float) or not math.isfinite(v) for v in (low, high))
+                or not 5 <= low <= high <= 300):
+            raise ValueError("AF cooling pauses must satisfy 5 <= minimum <= maximum <= 300 seconds.")
+        return float(low), float(high)
 
 
 @dataclass
@@ -447,6 +479,19 @@ class SequenceTimesConfig:
 # ─────────────────────────────────────────────────────────────────────────────
 
 @dataclass
+class TwinDisplayConfig:
+    """Optional survey and display conversions, independent of hardware control."""
+
+    profile_id: str = ""
+    mechanical: dict[str, float] = field(default_factory=dict)
+    station_dimensions: dict[str, list[float]] = field(default_factory=dict)
+    xy_counts_per_cm: list[float] = field(default_factory=list)
+    velocity_per_native: dict[str, float] = field(default_factory=dict)
+    acceleration_per_native: dict[str, float] = field(default_factory=dict)
+    changer_pitch_cm: float | None = None
+
+
+@dataclass
 class AppConfig:
     general:    GeneralConfig      = field(default_factory=GeneralConfig)
     squid:      SquidConfig        = field(default_factory=SquidConfig)
@@ -461,6 +506,21 @@ class AppConfig:
     calibration: CalibrationConfig = field(default_factory=CalibrationConfig)
     motion:     MotionPositionsConfig = field(default_factory=MotionPositionsConfig)
     sequence:   SequenceTimesConfig = field(default_factory=SequenceTimesConfig)
+    twin_display: TwinDisplayConfig = field(default_factory=TwinDisplayConfig)
+    hirst_meter_profile: dict[str, Any] = field(default_factory=dict)
+
+    def instrument_serial_ports(self):
+        ports = {
+            "SQUID": self.squid.port,
+            "susceptibility bridge": self.susceptibility.port,
+            "sample changer": (self.changer.port or "COM3").strip(),
+            "vacuum": self.vacuum.port,
+        }
+        ports.update({f"motor axis {axis}": port for axis, port in self.motor_station.ports.items()})
+        profile = self.hirst_meter_profile
+        if isinstance(profile, dict) and type(profile.get("serial_port")) is int:
+            ports["Hirst gaussmeter"] = f"COM{profile['serial_port']}"
+        return ports
 
     # ── Persistence ───────────────────────────────────────────────────────────
 
@@ -502,6 +562,11 @@ class AppConfig:
             filtered = {k: v for k, v in src.items() if k in known}
             return dc_class(**filtered)
 
+        profile = d.get("twin_display", {})
+        twin_display = _merge(TwinDisplayConfig, profile) if isinstance(profile, dict) else TwinDisplayConfig()
+        twin_keys = {item.name for item in dataclasses.fields(TwinDisplayConfig)}
+        twin_display._invalid_section = not isinstance(profile, dict) or bool(profile.keys() - twin_keys)
+
         return cls(
             general=    _merge(GeneralConfig,       d.get("general",     {})),
             squid=      _merge(SquidConfig,         d.get("squid",       {})),
@@ -516,7 +581,15 @@ class AppConfig:
             calibration=_merge(CalibrationConfig,   d.get("calibration", {})),
             motion=     _merge(MotionPositionsConfig, d.get("motion",    {})),
             sequence=   _merge(SequenceTimesConfig, d.get("sequence",    {})),
+            twin_display=twin_display,
+            hirst_meter_profile=d.get("hirst_meter_profile", {}),
         )
+
+
+def serial_port_key(port):
+    value = str(port or "").strip().upper().removeprefix("\\\\.\\")
+    match = re.fullmatch(r"COM0*([1-9][0-9]*)", value)
+    return f"COM{match[1]}" if match else value
 
 
 def write_config_backup(config: AppConfig, path: Path | str) -> Path:
@@ -549,11 +622,13 @@ def read_config_backup(path: Path | str) -> AppConfig:
     config_payload = payload.get("config")
     if not isinstance(config_payload, dict):
         raise ValueError("Settings backup does not contain a configuration object.")
-    required_sections = {field.name for field in dataclasses.fields(AppConfig)}
+    required_sections = {field.name for field in dataclasses.fields(AppConfig)} - {"twin_display", "hirst_meter_profile"}
     missing = sorted(required_sections - set(config_payload))
     if missing:
         raise ValueError("Settings backup is missing sections: " + ", ".join(missing))
     try:
-        return AppConfig._from_dict(config_payload)
+        config = AppConfig._from_dict(config_payload)
+        config.af_demag.calibration_cooling()
+        return config
     except (AttributeError, TypeError, ValueError) as exc:
         raise ValueError(f"Settings backup contains invalid values: {exc}") from exc

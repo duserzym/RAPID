@@ -7,6 +7,7 @@ No existing record or event is edited during normal operation.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -14,12 +15,16 @@ import json
 import os
 from pathlib import Path
 import re
+from threading import local
 from typing import Any, Mapping
 from uuid import uuid4
+
+from rapidpy_common.hardware_safety import HardwareSafetyStore
 
 
 RECORD_SCHEMA = "rapidpy.calibration.record.v1"
 EVENT_SCHEMA = "rapidpy.calibration.event.v1"
+_af_locks = local()
 
 
 class CalibrationRegistryError(RuntimeError):
@@ -138,6 +143,21 @@ class CalibrationRegistry:
         config_path = Path(os.environ.get("RAPID_CONFIG", Path.home() / ".rapid" / "config.json"))
         return cls(config_path.expanduser().parent / "calibrations" / "registry")
 
+    @contextmanager
+    def af_operation_lease(self):
+        path = (self.root.parent / "autocal" / "lifecycle").resolve()
+        held = getattr(_af_locks, "held", set())
+        if path in held:
+            yield
+            return
+        with HardwareSafetyStore(path).operation_lease():
+            _af_locks.held = held
+            held.add(path)
+            try:
+                yield
+            finally:
+                held.remove(path)
+
     def approve(
         self,
         artifact_path: str | Path,
@@ -146,6 +166,7 @@ class CalibrationRegistry:
         valid_days: int | None = 365,
         notes: str = "",
         activate: bool = True,
+        acknowledge_warn: bool = False,
         now: datetime | None = None,
     ) -> CalibrationRecord:
         """Snapshot, approve, and optionally activate a calibration artifact."""
@@ -168,6 +189,15 @@ class CalibrationRegistry:
             raise CalibrationRegistryError("calibration artifact has no procedure_id")
         if procedure_id == "measurement/uchannel":
             raise CalibrationRegistryError("U-channel records are specimen measurements")
+        if procedure_id.startswith(("calibration/af-curve/", "verification/af-curve/")) or artifact_payload.get(
+                "schema") in {"rapidpy.calibration.af_curve.v1", "rapidpy.verification.af_curve.v1"}:
+            from .autocal.registry import validate_approval
+            if valid_days is not None and type(valid_days) is not int:
+                raise ValueError("AF validity must be a positive integer or null.")
+            with self.af_operation_lease():
+                validate_approval(artifact_payload, source, activate=activate, acknowledge_warn=acknowledge_warn, notes=notes)
+                return self._publish_approval(artifact_payload, source, artifact_bytes, procedure_id,
+                                              operator, valid_days, notes, activate, now)
         if artifact_payload.get("passed") is False or artifact_payload.get("status") == "FAIL":
             raise CalibrationRegistryError("a failed calibration artifact cannot be approved")
         rod_schema = {
@@ -191,6 +221,11 @@ class CalibrationRegistry:
                 if not self._verified_tray_return(transfer, slot, request.get("standard")):
                     raise CalibrationRegistryError("tray calibration approval requires the verified original-slot return")
 
+        return self._publish_approval(artifact_payload, source, artifact_bytes, procedure_id,
+                                      operator, valid_days, notes, activate, now)
+
+    def _publish_approval(self, artifact_payload, source, artifact_bytes, procedure_id,
+                          operator, valid_days, notes, activate, now):
         timestamp = _as_utc(now)
         digest = hashlib.sha256(artifact_bytes).hexdigest()
         version = 1 + max(
@@ -258,6 +293,7 @@ class CalibrationRegistry:
         operator: str,
         reason: str,
         now: datetime | None = None,
+        af_config_path: Path | None = None,
     ) -> CalibrationRecord:
         """Activate a valid prior record; this is the non-destructive rollback path."""
 
@@ -267,10 +303,30 @@ class CalibrationRegistry:
         if not reason.strip():
             raise CalibrationRegistryError("activation/rollback reason is required")
         record = self.get(record_id)
+        if record.procedure_id.startswith(("calibration/af-curve/", "verification/af-curve/")):
+            with self.af_operation_lease():
+                return self._activate_af(record, actor, reason.strip(), now, af_config_path)
         state = self.state_for(record_id, now=now)
         if state.status in {"invalidated", "expired", "integrity-error"}:
             raise CalibrationRegistryError(f"cannot activate {state.status} calibration")
         self._append_event("activated", record, actor, reason.strip(), _as_utc(now))
+        return record
+
+    def _activate_af(self, record, operator, reason, now, config_path):
+        from .autocal.registry import validate_activation
+        from .config import AppConfig
+
+        validate_activation(self, record, config_path=config_path or AppConfig.default_path(),
+                            operator=operator, reason=reason, now=now)
+        if self.state_for(record.record_id, now=now).active:
+            return record
+        # Apply may follow another activation on the same clock tick.
+        timestamp = _as_utc(now)
+        latest = max(self.events_dir.glob("*-10-*.json"), default=None)
+        if latest is not None:
+            previous = datetime.strptime(latest.name.split("-", 1)[0], "%Y%m%dT%H%M%S%fZ")
+            timestamp = max(timestamp, previous.replace(tzinfo=timezone.utc) + timedelta(microseconds=1))
+        self._append_event("activated", record, operator, reason, timestamp)
         return record
 
     def invalidate(
@@ -287,9 +343,15 @@ class CalibrationRegistry:
         if not reason.strip():
             raise CalibrationRegistryError("invalidation reason is required")
         record = self.get(record_id)
-        if self._is_invalidated(record_id):
+        if record.procedure_id.startswith(("calibration/af-curve/", "verification/af-curve/")):
+            with self.af_operation_lease():
+                return self._invalidate(record, actor, reason.strip(), now)
+        return self._invalidate(record, actor, reason.strip(), now)
+
+    def _invalidate(self, record, operator, reason, now):
+        if self._is_invalidated(record.record_id):
             raise CalibrationRegistryError("calibration record is already invalidated")
-        self._append_event("invalidated", record, actor, reason.strip(), _as_utc(now))
+        self._append_event("invalidated", record, operator, reason, _as_utc(now))
         return record
 
     def records(self) -> tuple[CalibrationRecord, ...]:

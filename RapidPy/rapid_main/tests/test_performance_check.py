@@ -2,7 +2,6 @@
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -10,6 +9,7 @@ from unittest.mock import patch
 
 from PySide6 import QtCore, QtWidgets
 
+from hardware_guard import run_guarded_python
 from rapid_main.performance_check import _observe, timer_summary
 
 
@@ -47,7 +47,7 @@ class PerformanceCheckTests(unittest.TestCase):
             env = {**os.environ, 'RAPID_CONFIG': str(current_config), 'RAPID_SAFETY_STATE': str(current_safety),
                    'RAPID_PERFORMANCE_READY_FILE': str(ready),
                    'PYTHONPATH': os.pathsep.join(path for path in sys.path if path)}
-            result = subprocess.run([sys.executable, '-m', 'rapid_main', '--measure-performance',
+            result = run_guarded_python(['-m', 'rapid_main', '--measure-performance',
                                      '--performance-specimens', '2', '--performance-idle-seconds', '5',
                                      '--performance-queue-timeout-seconds', '30'], env=env, capture_output=True,
                                     text=True, timeout=75)

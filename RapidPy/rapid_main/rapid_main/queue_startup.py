@@ -6,6 +6,7 @@ import json
 
 from rapidpy_common.hardware_safety import HardwareSafetyError
 from rapidpy_common.queue_safety import QueueSafetyStore, QueueWorkflowSession
+from .af_treatment import QueueRunCooler
 from .queue_chain_reference import QueueChainReference
 from .queue_field_outputs import QueueFieldOutputs, field_outputs_proof
 from .queue_lift_transfer import QueueLiftTransfer
@@ -56,7 +57,11 @@ class QueueNativeStartup:
         original_plan = json.loads(json.dumps(dict(commands=plan, startup=attestation), allow_nan=False))
         store = QueueSafetyStore(backend._safety_store.path)
         session = QueueWorkflowSession.start(store, original_plan, profile, run_id=run_id)
-        instance = cls(backend, vacuum, table, fields, session, attestation)
+        try:
+            instance = cls(backend, vacuum, table, fields, session, attestation)
+        except BaseException:
+            session.release()
+            raise
         instance.instruments = instruments
         backend._queue_instruments = instruments
         backend._queue_startup = instance
@@ -64,7 +69,7 @@ class QueueNativeStartup:
         return instance
 
     @staticmethod
-    def station_bindings(backend, vacuum, *, stop_owner=None, restart_vacuum_token=None):
+    def station_bindings(backend, vacuum, *, stop_owner=None, restart_vacuum_token=None, saved_profile=None):
         """Build and verify idle station bindings without opening transports."""
         from rapidpy_common.motor_routing import RoutedMotorSerialClient
         from .diagnostic_services import VacuumBackendAdapter
@@ -81,7 +86,8 @@ class QueueNativeStartup:
         if (not isinstance(vacuum, VacuumBackendAdapter) or vacuum.simulated is not False
                 or (vacuum._queue_binding is not None and not retained_restart_vacuum)
                 or (vacuum._hold_session is not None and vacuum._hold_session.active)
-                or (vacuum._pump_only_controller is not None and vacuum._pump_only_controller._serial is not None
+                or (vacuum._pump_only_controller is not None
+                    and (vacuum.is_connected() or vacuum._pump_only_controller._serial is not None)
                     and not retained_restart_vacuum)
                 or vacuum._safety_store.path.resolve() != backend._safety_store.path.resolve()):
             raise HardwareSafetyError('Startup requires the idle original native vacuum and the same fixed safety journal.')
@@ -105,6 +111,16 @@ class QueueNativeStartup:
         if (asdict(fields.pulse.cfg) != asdict(backend._config.pulse_irm)
                 or asdict(fields.arm.cfg) != asdict(backend._config.irm_arm)):
             raise HardwareSafetyError('Restore the original accepted ARM and pulse configuration before startup.')
+        pulse_cfg, arm_cfg = fields.pulse.cfg, fields.arm.cfg
+        field_bits = {(pulse_cfg.board, pulse_cfg.digital_port, bit)
+                      for bit in (pulse_cfg.fire_bit, pulse_cfg.trim_bit)}
+        field_bits.add((arm_cfg.arm_board, arm_cfg.arm_digital_port, arm_cfg.arm_gate_bit))
+        vacuum_bits = set(map(tuple, vacuum._cfg.mcc_outputs.values()))
+        if field_bits.intersection(vacuum_bits):
+            raise HardwareSafetyError('Vacuum and field outputs require distinct MCC bits.')
+        cooler = QueueRunCooler.station_binding(backend)
+        if cooler is not None and tuple(cooler) in field_bits | vacuum_bits:
+            raise HardwareSafetyError('The AF cooler requires its own MCC bit.')
         from .queue_instruments import QueueInstrumentLifetime
         instruments = QueueInstrumentLifetime(backend)
         motor_ports = {instruments.port_key(axis.port) for axis in backend._axes.values()}
@@ -112,12 +128,18 @@ class QueueNativeStartup:
         scientific_ports = {instruments.port_key(backend._config.squid.port)}
         if instruments.bridge_client is not None:
             scientific_ports.add(instruments.port_key(backend._config.susceptibility.port))
-        if vacuum_port in motor_ports or scientific_ports.intersection(motor_ports | {vacuum_port}):
+        vacuum_ports = {vacuum_port} if vacuum_port else set()
+        if vacuum_ports.intersection(motor_ports) or scientific_ports.intersection(motor_ports | vacuum_ports):
             raise HardwareSafetyError('Native motors, vacuum and scientific instruments require distinct serial circuits.')
+        saved_stages = saved_profile['stage_profiles'] if saved_profile is not None else {}
         profile = dict(helper='rapid_main_queue', resources=dict(vacuum=vacuum._binding(), instruments=instruments.profile),
             stage_profiles=dict(motion=table.profile, vacuum=vacuum.queue_station_binding(),
                 field_outputs=fields.profile, acquisition=backend._acquisition_safety_profile(),
-                **{family: backend._safety_profile() for family in ('af', 'arm', 'pulse', 'rrm')}))
+                **{family: backend._safety_profile(saved_profile=saved_stages.get(family))
+                   for family in ('af', 'arm', 'pulse', 'rrm')}))
+        # Older queues bound the cooler only through their treatment profiles.
+        if cooler is not None and (saved_profile is None or 'af_cooler' in saved_profile['resources']):
+            profile['resources']['af_cooler'] = cooler
         return table, fields, instruments, profile
 
     def __init__(self, backend, vacuum, table, fields, session, attestation):
@@ -128,6 +150,7 @@ class QueueNativeStartup:
         self.last_record = None
         self.motor_handles = {}
         self.vacuum_handles = None
+        self.cooler = QueueRunCooler(backend, session)
 
     def remember_motor_handles(self):
         self.motor_handles = {port: (client, client._serial)
@@ -154,7 +177,9 @@ class QueueNativeStartup:
                 or self.fields.af is not getattr(self.backend._af_demag, '_controller', None)
                 or self.fields.arm is not self.backend._arm_bias
                 or self.fields.pulse.daq is not self.backend._pulse_irm.daq
-                or self.fields.pulse.relays is not self.backend._pulse_irm.relays):
+                or self.fields.pulse.relays is not self.backend._pulse_irm.relays
+                or (self.cooler.wiring is not None
+                    and self.cooler.thermal is not getattr(self.backend._af_demag, '_thermal', None))):
             raise HardwareSafetyError('Prepared startup scientific or field circuit bindings changed.')
         self.fields._validate(self.session)
         self.instruments.bind(self.session)
@@ -266,6 +291,8 @@ class QueueNativeStartup:
         lift = QueueLiftTransfer(self.table, self.vacuum)
         coordinator = QueueTransferCoordinator(self.session, lift, reference, self.fields)
         self.backend.bind_queue_coordinator(coordinator)
+        self.table._check_cancel()
+        self.cooler.start()
         self.backend._connected = True
         self.completed = True
         return coordinator

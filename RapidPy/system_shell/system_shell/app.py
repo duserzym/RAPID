@@ -34,41 +34,49 @@ _ICON_NAME = "system_shell_icon.png"
 @dataclass(frozen=True)
 class _PanelSpec:
     label: str
-    relative_path: str
+    app_dir: str
+    executable: str
     hardware_tag: str
     summary: str
-    icon_dir: str
     icon_file: str
 
 
 _PANEL_GROUPS: tuple[tuple[str, str, tuple[_PanelSpec, ...]], ...] = (
     (
         "DIAGNOSTICS & FIELD MEASUREMENT",
-        "Serial discovery, gaussmeter readings, and SQUID logging",
+        "Serial discovery, field and susceptibility readings, and SQUID logging",
         (
             _PanelSpec(
                 label="COM Port Mapper",
-                relative_path="com_port_mapper/main.py",
+                app_dir="com_port_mapper",
+                executable="RapidPyCOMMapper.exe",
                 hardware_tag="Serial · ADwin",
                 summary="Sweep Windows COM adapters, detect RAPID devices, and verify ADwin liveness.",
-                icon_dir="com_port_mapper",
                 icon_file="com_port_mapper_icon.png",
             ),
             _PanelSpec(
                 label="Gaussmeter Control",
-                relative_path="gaussmeter_control/main.py",
+                app_dir="gaussmeter_control",
+                executable="RapidPy_Gaussmeter.exe",
                 hardware_tag="908A · gm0.dll",
                 summary="Operate the 908A gaussmeter via gm0.dll for live magnetic field measurements.",
-                icon_dir="gaussmeter_control",
                 icon_file="gaussmeter_icon.png",
             ),
             _PanelSpec(
                 label="VRM Logger",
-                relative_path="vrm_logger/main.py",
+                app_dir="vrm_logger",
+                executable="RapidPyVRM.exe",
                 hardware_tag="SQUID · Live Plot",
                 summary="Record viscous remanent magnetization series with live SQUID channel plots.",
-                icon_dir="vrm_logger",
                 icon_file="vrm_icon.png",
+            ),
+            _PanelSpec(
+                label="Susceptibility Meter",
+                app_dir="susceptibility_meter",
+                executable="RapidPySusceptibilityMeter.exe",
+                hardware_tag="Bartington MS2 · RS-232",
+                summary="Measure and log susceptibility with a Bartington MS2 and MS2B sensor.",
+                icon_file="susceptibility_meter.png",
             ),
         ),
     ),
@@ -78,18 +86,18 @@ _PANEL_GROUPS: tuple[tuple[str, str, tuple[_PanelSpec, ...]], ...] = (
         (
             _PanelSpec(
                 label="AF Tuner",
-                relative_path="af_tuner/main.py",
+                app_dir="af_tuner",
+                executable="RapidPyAFTuner.exe",
                 hardware_tag="ADwin AF · Ramp",
                 summary="Tune AF coil ramp parameters, inspect waveforms, and verify field targets.",
-                icon_dir="af_tuner",
                 icon_file="af_tuner_icon.png",
             ),
             _PanelSpec(
                 label="AF Clip Test",
-                relative_path="af_clip_test/main.py",
+                app_dir="af_clip_test",
+                executable="RapidPyAFClipTest.exe",
                 hardware_tag="ADwin AF · Limits",
                 summary="Check AF amplifier headroom and ramp clipping limits before sample demag.",
-                icon_dir="af_clip_test",
                 icon_file="af_clip_test_icon.png",
             ),
         ),
@@ -100,26 +108,26 @@ _PANEL_GROUPS: tuple[tuple[str, str, tuple[_PanelSpec, ...]], ...] = (
         (
             _PanelSpec(
                 label="Changer XY",
-                relative_path="changer_xy_control/main.py",
+                app_dir="changer_xy_control",
+                executable="RapidPyChangerXY.exe",
                 hardware_tag="XY Stage · Tray",
                 summary="Manage tray hole coordinates, sample lists, and XY sample-changer moves.",
-                icon_dir="changer_xy_control",
                 icon_file="changer_xy_control_icon.png",
             ),
             _PanelSpec(
                 label="Up/Down",
-                relative_path="updown_control/main.py",
+                app_dir="updown_control",
+                executable="RapidPyUpDown.exe",
                 hardware_tag="Z Lift · Homing",
                 summary="Control vertical lift homing, rod positioning, and sample pickup/dropoff.",
-                icon_dir="updown_control",
                 icon_file="updown_control_icon.png",
             ),
             _PanelSpec(
                 label="DC Motor Control",
-                relative_path="dc_motor_control/main.py",
+                app_dir="dc_motor_control",
+                executable="RapidPyDCMotors.exe",
                 hardware_tag="Quicksilver · DC",
                 summary="Direct Quicksilver DC motor telemetry, limit switches, and axis testing.",
-                icon_dir="dc_motor_control",
                 icon_file="dc_motor_control_icon.png",
             ),
         ),
@@ -417,7 +425,7 @@ class MainWindow(QtWidgets.QMainWindow):
         icon_lbl.setObjectName("panelIcon")
         icon_lbl.setFixedSize(32, 32)
         icon_lbl.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        panel_icon = load_app_icon(spec.icon_file, self.root / spec.icon_dir / "assets")
+        panel_icon = load_app_icon(spec.icon_file, self.root / spec.app_dir / "assets")
         if not panel_icon.isNull():
             icon_lbl.setPixmap(panel_icon.pixmap(26, 26))
         top.addWidget(icon_lbl, 0, QtCore.Qt.AlignmentFlag.AlignVCenter)
@@ -451,11 +459,13 @@ class MainWindow(QtWidgets.QMainWindow):
         footer.setContentsMargins(0, 1, 0, 0)
         footer.setSpacing(6)
 
-        path_lbl = QtWidgets.QLabel(spec.relative_path)
+        entrypoint = self._launch_target(spec.app_dir, spec.executable)
+        entrypoint_label = spec.executable if getattr(sys, "frozen", False) else f"{spec.app_dir}/main.py"
+        path_lbl = QtWidgets.QLabel(entrypoint_label)
         path_lbl.setObjectName("panelPath")
         path_lbl.setMinimumWidth(0)
         path_lbl.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
-        path_lbl.setToolTip(str(self.root / spec.relative_path))
+        path_lbl.setToolTip(str(entrypoint))
         footer.addWidget(path_lbl, stretch=1, alignment=QtCore.Qt.AlignmentFlag.AlignVCenter)
 
         btn = QtWidgets.QPushButton("Launch")
@@ -464,9 +474,9 @@ class MainWindow(QtWidgets.QMainWindow):
         btn.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed, QtWidgets.QSizePolicy.Policy.Fixed)
         btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         btn.setAccessibleName(f"Launch {spec.label}")
-        btn.setAccessibleDescription(f"Launch {spec.label} standalone panel ({spec.relative_path})")
-        btn.setToolTip(f"Open {spec.label} ({spec.relative_path})")
-        btn.clicked.connect(lambda _checked=False, p=spec.relative_path: self._launch(p))
+        btn.setAccessibleDescription(f"Launch {spec.label} standalone panel ({entrypoint_label})")
+        btn.setToolTip(f"Open {spec.label} ({entrypoint_label})")
+        btn.clicked.connect(lambda _checked=False: self._launch(spec.app_dir, spec.executable))
         footer.addWidget(btn, 0, QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
 
         layout.addLayout(footer)
@@ -566,10 +576,11 @@ class MainWindow(QtWidgets.QMainWindow):
             row_grid.setContentsMargins(0, 0, 0, 0)
             row_grid.setHorizontalSpacing(9)
             row_grid.setVerticalSpacing(6)
-            for col, spec in enumerate(specs):
+            for index, spec in enumerate(specs):
                 tile, button = self._build_panel_tile(spec)
                 launch_buttons.append(button)
-                row_grid.addWidget(tile, 0, col)
+                row, col = divmod(index, 3)
+                row_grid.addWidget(tile, row, col)
                 row_grid.setColumnStretch(col, 1)
             band_layout.addLayout(row_grid, stretch=1)
             deck_layout.addWidget(band)
@@ -684,15 +695,22 @@ class MainWindow(QtWidgets.QMainWindow):
             self.setTabOrder(previous_btn, next_btn)
         self.setTabOrder(launch_buttons[-1], self.console)
 
-    def _launch(self, relative_path: str) -> None:
-        target = self.root / relative_path
-        if not target.exists():
+    def _launch_target(self, app: str, exe: str) -> Path:
+        if getattr(sys, "frozen", False):
+            shell_dir = Path(sys.executable).parent
+            target = shell_dir.parent / app / exe
+            return target if target.is_file() else shell_dir / exe
+        return self.root / app / "main.py"
+
+    def _launch(self, app: str, exe: str) -> None:
+        target = self._launch_target(app, exe)
+        if not target.is_file():
             self.console.appendPlainText(f"Missing app entrypoint: {target}")
             return
 
-        python = Path(sys.executable)
-        subprocess.Popen([str(python), str(target)], cwd=str(target.parent))
-        self.console.appendPlainText(f"Launched: {relative_path}")
+        command = [str(target)] if getattr(sys, "frozen", False) else [sys.executable, str(target)]
+        subprocess.Popen(command, cwd=str(target.parent))
+        self.console.appendPlainText(f"Launched: {target}")
 
 
 def main() -> int:

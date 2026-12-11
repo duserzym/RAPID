@@ -173,12 +173,15 @@ class QueueBackendFailClosedTests(unittest.TestCase):
 
     def test_component_construction_failure_becomes_a_preflight_blocker(self) -> None:
         cfg = _config(self.tmp)
-        with mock.patch("rapid_main.hardware_contracts.MotorSerialClient", FakeMotorSerialClient):
-            with mock.patch(
+        with (
+            mock.patch("rapid_main.hardware_contracts.MotorSerialClient", FakeMotorSerialClient),
+            mock.patch("rapid_main.diagnostic_services.build_af_demag_backend", return_value=object()),
+            mock.patch(
                 "rapid_main.diagnostic_services.build_squid_backend",
                 side_effect=HardwareUnavailableError("SQUID backend is unavailable: no serial port"),
-            ):
-                backend = QueueHardwareBackend(cfg)
+            ),
+        ):
+            backend = QueueHardwareBackend(cfg)
 
         result = backend.preflight()
 
@@ -188,12 +191,15 @@ class QueueBackendFailClosedTests(unittest.TestCase):
 
     def test_missing_measurement_backend_never_returns_a_reading(self) -> None:
         cfg = _config(self.tmp)
-        with mock.patch("rapid_main.hardware_contracts.MotorSerialClient", FakeMotorSerialClient):
-            with mock.patch(
+        with (
+            mock.patch("rapid_main.hardware_contracts.MotorSerialClient", FakeMotorSerialClient),
+            mock.patch("rapid_main.diagnostic_services.build_af_demag_backend", return_value=object()),
+            mock.patch(
                 "rapid_main.diagnostic_services.build_squid_backend",
                 side_effect=HardwareUnavailableError("driver missing"),
-            ):
-                backend = QueueHardwareBackend(cfg)
+            ),
+        ):
+            backend = QueueHardwareBackend(cfg)
 
         with self.assertRaisesRegex(Exception, "driver missing"):
             backend.read_squid()

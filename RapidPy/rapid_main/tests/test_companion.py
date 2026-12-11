@@ -18,6 +18,8 @@ from rapid_main.companion import (
 from rapid_main.config import AppConfig
 from rapid_main.offline_profile import offline_profile
 from rapid_main.queue_compiler import QueueCommand
+from rapid_main.twin.companion_payload import MAX_TWIN_BYTES, encode_twin
+from rapid_main.twin.simulation import make_twin_view
 from rapidpy_common.hardware import MotorAxisConfig
 
 
@@ -30,6 +32,7 @@ class CompanionBridgeTests(unittest.TestCase):
         self.phase = "measuring"
         self.run_epoch = 1
         self.actions = []
+        self.twin = None
         self.bridge = CompanionBridge(self._read_state, self._dispatch, self.app)
         self.addCleanup(self.bridge.deleteLater)
         self.addCleanup(self.bridge.stop)
@@ -37,7 +40,7 @@ class CompanionBridgeTests(unittest.TestCase):
 
     def _read_state(self):
         allowed = {"measuring": ["pause", "halt"], "paused": ["resume", "halt"]}
-        return self.run_epoch, {
+        state = {
             "station": "RAPID Test",
             "mode": "simulation",
             "phase": self.phase,
@@ -48,6 +51,9 @@ class CompanionBridgeTests(unittest.TestCase):
             "allowed_commands": allowed.get(self.phase, []),
             "diagnostics": [{"name": "SQUID", "state": "simulated"}],
         }
+        if self.twin is not None:
+            state["instrument"] = {"twin": self.twin, "baseline": {"state": "idle", "samples": 0}}
+        return self.run_epoch, state
 
     def _dispatch(self, action):
         self.actions.append(action)
@@ -90,6 +96,59 @@ class CompanionBridgeTests(unittest.TestCase):
         self._send(socket, "hello", token="invalid")
         self._until(lambda: socket.state() == QtNetwork.QAbstractSocket.SocketState.UnconnectedState)
         self.assertEqual(messages, [])
+
+    def test_twin_geometry_is_per_peer_and_ack_can_carry_first_geometry(self):
+        self.bridge._timer.stop()
+        self.bridge.control_enabled = True
+        self.twin = encode_twin(make_twin_view("live"))
+        client, messages = self._authenticate()
+        initial = messages[-1]["snapshot"]
+        self.assertIn("geometry", initial["instrument"]["twin"])
+        self.bridge.publish()
+        self._until(lambda: len(messages) > 1)
+        tick = messages[-1]["snapshot"]
+        self.assertNotIn("geometry", tick["instrument"]["twin"])
+        self.assertEqual(tick["revision"], initial["revision"])
+        self.assertIn("geometry", self.twin)
+
+        self.twin = dict(self.twin, geometry_revision=2)
+        ack = self._command(client, messages, "pause", tick["revision"])
+        self.assertTrue(ack["accepted"])
+        self.assertIn("geometry", ack["snapshot"]["instrument"]["twin"])
+        self._until(lambda: messages[-1]["type"] == "snapshot")
+        self.assertNotIn("geometry", messages[-1]["snapshot"]["instrument"]["twin"])
+        _, reconnect = self._authenticate()
+        self.assertIn("geometry", reconnect[-1]["snapshot"]["instrument"]["twin"])
+
+    def test_invalid_or_oversized_twin_clears_peer_geometry_cache(self):
+        self.bridge._timer.stop()
+        initial = encode_twin(make_twin_view("live"))
+        self.twin = initial
+        _, events = self._authenticate()
+        revision = events[-1]["snapshot"]["revision"]
+        for bad in (dict(initial, padding="x" * MAX_TWIN_BYTES), dict(initial, extra=float("nan"))):
+            with self.subTest(bad=next(reversed(bad))):
+                before = len(events)
+                self.twin = bad
+                self.bridge.publish()
+                self._until(lambda: len(events) > before)
+                self.assertIsNone(events[-1]["snapshot"]["instrument"]["twin"])
+                self.assertEqual(events[-1]["snapshot"]["revision"], revision)
+                before = len(events)
+                self.twin = initial
+                self.bridge.publish()
+                self._until(lambda: len(events) > before)
+                self.assertIn("geometry", events[-1]["snapshot"]["instrument"]["twin"])
+
+    def test_slow_peer_is_discarded_without_caching_geometry(self):
+        self.bridge._timer.stop()
+        self.twin = encode_twin(make_twin_view("live"))
+        self._authenticate()
+        peer = next(iter(self.bridge._peers))
+        with patch.object(type(peer), "bytesToWrite", return_value=65537):
+            self.bridge.publish()
+        self.assertEqual(self.bridge.client_count, 0)
+        self.assertNotIn(peer, self.bridge._peer_geometry)
 
     def test_status_and_existing_workflow_handlers_stay_in_sync(self):
         first_client, first_messages = self._authenticate()
@@ -311,3 +370,51 @@ class PairingLinkTests(unittest.TestCase):
         self.assertEqual(load_station_address(path), "")
         path.write_text("[]", encoding="utf-8")
         self.assertEqual(load_station_address(path), "")
+
+
+class ExportedTwinFramesTests(unittest.TestCase):
+    def test_wire_fixture_sequence_and_legacy_frames(self):
+        root = Path(__file__).parent / "fixtures" / "companion"
+
+        def frame(name):
+            return json.loads((root / f"{name}.json").read_text(encoding="utf-8"))
+
+        def snapshot(name):
+            wire = frame(name)
+            self.assertEqual(wire["v"], 1)
+            return wire["snapshot"]
+
+        def twin(state):
+            return state["instrument"]["twin"]
+
+        self.assertNotIn("twin", snapshot("snapshot-instrument")["instrument"])
+        initial, tick, changed, reconnect = (
+            snapshot(f"snapshot-twin-{case}") for case in ("initial", "tick", "geometry-change", "reconnect")
+        )
+        self.assertEqual({state["revision"] for state in (initial, tick, changed, reconnect)}, {initial["revision"]})
+        self.assertEqual(twin(initial)["geometry"]["tray_layout"], "DEFAULT_10X10")
+        self.assertIsNotNone(twin(initial)["fields"][0]["envelope_mT"])
+        self.assertEqual(twin(initial)["epoch"], twin(tick)["epoch"])
+        self.assertNotIn("geometry", twin(tick))
+        self.assertNotEqual(twin(initial)["axes"][0]["position"], twin(tick)["axes"][0]["position"])
+        self.assertIn("future_axis_detail", twin(tick)["axes"][0])
+        self.assertNotEqual(twin(initial)["geometry_revision"], twin(changed)["geometry_revision"])
+        self.assertEqual(twin(changed)["geometry"], twin(reconnect)["geometry"])
+        simulated = twin(snapshot("snapshot-twin-simulated"))
+        self.assertEqual(simulated["mode"], "SIMULATED")
+        self.assertEqual(simulated["geometry"]["calibration"], "UNCALIBRATED")
+        self.assertTrue(simulated["axes"][0]["stale"])
+        self.assertTrue(simulated["alarms"])
+        empty = twin(snapshot("snapshot-twin-no-data"))
+        self.assertEqual(empty["mode"], "LIVE")
+        self.assertIsNone(empty["axes"][0]["position"])
+        self.assertIsNone(empty["fields"][0]["envelope_mT"])
+        self.assertIsNone(empty["vacuum"]["pressure_mtorr"])
+        self.assertIsNone(empty["changer"])
+        self.assertIsNone(empty["workflow"])
+        ack = frame("ack-twin-command")
+        self.assertTrue(ack["accepted"])
+        self.assertNotIn("geometry", twin(ack["snapshot"]))
+        unsupported = snapshot("snapshot-twin-unsupported")
+        self.assertEqual(twin(unsupported)["schema"], 2)
+        self.assertIn("motion", unsupported["instrument"])

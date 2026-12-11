@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import PropertyMock, patch
 
 from rapid_main.communication_log import CommunicationDirection
 from rapid_main.susceptibility_transport import (
@@ -23,19 +24,29 @@ class _Serial:
     def __init__(self, responses: list[bytes], **kwargs) -> None:
         self.responses = list(responses)
         self.kwargs = kwargs
-        self.is_open = True
+        self.is_open = kwargs['port'] is not None
         self.writes: list[bytes] = []
         self.reset_input_calls = 0
         self.reset_output_calls = 0
         self.closed = False
+        self.rts = True
+        self.command_events = []
+        self.opened_with = None
+
+    def open(self) -> None:
+        self.opened_with = (self.port, self.rts)
+        self.is_open = True
 
     def reset_input_buffer(self) -> None:
+        self.command_events.append(("purge RX", self.rts))
         self.reset_input_calls += 1
 
     def reset_output_buffer(self) -> None:
+        self.command_events.append(("purge TX", self.rts))
         self.reset_output_calls += 1
 
     def write(self, payload: bytes) -> int:
+        self.command_events.append((payload, self.rts))
         self.writes.append(payload)
         return len(payload)
 
@@ -81,7 +92,10 @@ class TestSusceptibilitySerialClient(unittest.TestCase):
         response = client.zero()
 
         self.assertEqual(response, "OK\r")
+        self.assertIsNone(transport.kwargs['port'])
+        self.assertEqual(transport.opened_with, ('COM7', False))
         self.assertEqual(transport.writes, [b"Z\r\n"])
+        self.assertEqual(transport.command_events, [("purge TX", False), ("purge RX", False), (b"Z\r\n", False)])
         events = client.communication_events()
         self.assertEqual(
             [event.direction for event in events],
@@ -97,6 +111,15 @@ class TestSusceptibilitySerialClient(unittest.TestCase):
 
         self.assertAlmostEqual(value, 1.25)
         self.assertEqual(transport.writes, [b"M\r\n"])
+        self.assertEqual(transport.command_events, [("purge TX", False), ("purge RX", False), (b"M\r\n", False)])
+
+    def test_rts_failure_blocks_purge_and_command(self) -> None:
+        client, transport = self._client([])
+        with patch.object(_Serial, "rts", new_callable=PropertyMock, create=True,
+                          side_effect=OSError("RTS unavailable")):
+            with self.assertRaisesRegex(SusceptibilityTransportError, "RTS unavailable"):
+                client.measure()
+        self.assertEqual(transport.command_events, [])
 
     def test_empty_response_fails_closed_and_records_error(self) -> None:
         client, _transport = self._client([])

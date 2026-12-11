@@ -766,6 +766,10 @@ class MeasurementPanel(QtWidgets.QWidget):
                     "The station or reviewed plan changed. Start the measurement again.")
                 return False
             labels = [external_thermal.label]
+        admit = getattr(mw, "admit_treatment_plan", None)
+        if (external_thermal is None and (queue_side is None or queue_side.is_up) and callable(admit)
+                and not admit(labels)):
+            return False
         if resolution.defaulted_fields:
             self._on_preflight_warning("Specimen metadata defaulted for: "
                 + ", ".join(resolution.defaulted_fields)
@@ -848,6 +852,7 @@ class MeasurementPanel(QtWidgets.QWidget):
                 track_manual=cfg is not None and not queue_run and meta.name != 'UNKNOWN',
                 continue_from=saved if continue_saved else None,
                 instrument_monitor=getattr(mw, "_instrument_monitor", None),
+                twin_feed=getattr(mw, "measurement_twin_feed", lambda: None)(),
                 parent=self,
             )
         except (OSError, ValueError) as exc:

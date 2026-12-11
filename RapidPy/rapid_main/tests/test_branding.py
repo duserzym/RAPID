@@ -10,6 +10,7 @@ from unittest import mock
 from PySide6 import QtWidgets
 
 from rapid_main.branding import APP_USER_MODEL_ID, app_icon, brand_pixmap, splash_screen
+from rapid_main.config import AppConfig
 from rapid_main.startup import main_assets_dir
 from rapidpy_common.ui import set_app_icon
 
@@ -42,7 +43,10 @@ class BrandingTests(unittest.TestCase):
     def test_main_window_shows_the_icon(self):
         from rapid_main.app import MainWindow
 
-        window = MainWindow()
+        config = AppConfig()
+        config.general.nocomm = True
+        with mock.patch.object(AppConfig, "load", return_value=config):
+            window = MainWindow()
         try:
             self.assertFalse(window.windowIcon().isNull())
             self.assertFalse(window._header_icon.pixmap().isNull())

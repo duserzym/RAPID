@@ -31,6 +31,7 @@ class IrmArmDialog(QtWidgets.QDialog):
         parent: QtWidgets.QWidget | None = None,
         backend: IrmArmBackend | None = None,
         manual_arm=None,
+        *, admit_treatments=None, recovery_only=False,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("glassDialog")
@@ -40,6 +41,8 @@ class IrmArmDialog(QtWidgets.QDialog):
         self.setWindowFlags(self.windowFlags() & ~QtCore.Qt.WindowContextHelpButtonHint)
         self._backend = backend or IrmArmNoCommBackend()
         self._manual_arm = manual_arm
+        self._admit_treatments = admit_treatments
+        self._recovery_only = recovery_only
         self._task = None
         self._cancel = threading.Event()
         self._close_pending = False
@@ -172,7 +175,7 @@ class IrmArmDialog(QtWidgets.QDialog):
         self._cancel_btn.clicked.connect(self._cancel_treatment)
         self._cancel_btn.setEnabled(False)
 
-        self._apply_btn.setEnabled(connected)
+        self._apply_btn.setEnabled(connected and not self._recovery_only)
         self._reset_btn.setEnabled(connected)
 
         ctrl_row.addWidget(self._apply_btn)
@@ -200,7 +203,7 @@ class IrmArmDialog(QtWidgets.QDialog):
         self._arm_grp.setVisible(idx == 1)
 
     def _apply(self) -> None:
-        if self._task is not None:
+        if self._task is not None or self._recovery_only:
             return
         if self._mode.currentIndex()==0 and self._manual_arm is not None:
             sample,field,axis = self._sample_id.text(),float(self._irm_field.value()),self._irm_axis.currentText()
@@ -209,6 +212,8 @@ class IrmArmDialog(QtWidgets.QDialog):
         if self._mode.currentIndex() == 1 and self._manual_arm is not None:
             sample = self._sample_id.text()
             peak, bias = float(self._arm_peak_af.value()), float(self._arm_bias.value())
+            if self._admit_treatments is not None and not self._admit_treatments((f"ARM{peak:g}MT_{bias:g}MT",)):
+                return
             self._start_task(lambda: self._manual_arm.apply(sample_id=sample, peak_af_mT=peak,
                              bias_mT=bias, should_cancel=self._cancel.is_set))
             return
@@ -269,7 +274,7 @@ class IrmArmDialog(QtWidgets.QDialog):
     def _task_finished(self):
         task, self._task = self._task, None
         task.deleteLater()
-        self._apply_btn.setEnabled(True)
+        self._apply_btn.setEnabled(not self._recovery_only)
         self._reset_btn.setEnabled(True)
         self._mode.setEnabled(True)
         self._arm_grp.setEnabled(True)

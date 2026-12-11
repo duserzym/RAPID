@@ -349,9 +349,6 @@ class TestHardwareContracts(unittest.TestCase):
         cfg.general.nocomm = False
         cfg.changer.port = "COM3"
 
-        backend = QueueHardwareBackend(cfg)
-        backend._connected = True
-
         class _StubMeasurement:
             def is_connected(self) -> bool:
                 return True
@@ -359,7 +356,13 @@ class TestHardwareContracts(unittest.TestCase):
             def test_connection(self) -> bool:
                 return True
 
-        backend._measurement = _StubMeasurement()
+        with (
+            mock.patch("rapid_main.hardware_contracts.MotorSerialClient", return_value=mock.Mock(is_connected=True)),
+            mock.patch("rapid_main.diagnostic_services.build_squid_backend", return_value=_StubMeasurement()),
+            mock.patch("rapid_main.diagnostic_services.build_af_demag_backend", return_value=object()),
+        ):
+            backend = QueueHardwareBackend(cfg)
+        backend._connected = True
         result = backend.preflight()
 
         self.assertFalse(result.ok)
@@ -375,9 +378,6 @@ class TestHardwareContracts(unittest.TestCase):
         cfg.motion.zero_pos = -25886
         cfg.motion.meas_pos = -30607
 
-        backend = QueueHardwareBackend(cfg)
-        backend._connected = True
-
         class _StubMeasurement:
             def is_connected(self) -> bool:
                 return True
@@ -385,11 +385,17 @@ class TestHardwareContracts(unittest.TestCase):
             def test_connection(self) -> bool:
                 return True
 
-        backend._measurement = _StubMeasurement()
-        # Simulate a station where every component constructed successfully.
-        backend._backend_errors.clear()
+        motor = mock.Mock(is_connected=True)
+        with (
+            mock.patch("rapid_main.hardware_contracts.MotorSerialClient", return_value=motor),
+            mock.patch("rapid_main.diagnostic_services.build_squid_backend", return_value=_StubMeasurement()),
+            mock.patch("rapid_main.diagnostic_services.build_af_demag_backend", return_value=object()),
+        ):
+            backend = QueueHardwareBackend(cfg)
+        backend._connected = True
         backend._collect_preflight_warnings = lambda: ["measurement service degraded"]  # type: ignore[method-assign]
         result = backend.preflight()
+        motor.connect.assert_not_called()
         self.assertTrue(result.ok, f"warnings should not block preflight: {result.warnings}")
         self.assertIn("measurement service degraded", result.warnings)
         self.assertEqual(result.blockers, ())

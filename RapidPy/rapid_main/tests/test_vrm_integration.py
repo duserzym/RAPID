@@ -5,7 +5,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PySide6 import QtCore, QtWidgets
 
@@ -29,6 +29,42 @@ from vrm_logger.app import MainWindow as VrmWindow
 
 
 class VrmIntegrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    @staticmethod
+    def _build_test_controls(window):
+        # Keep the handoff, client, acquisition thread, and publication paths real.
+        # The controls only need to store state for these tests.
+        for names, setter, getter, initial in (
+            ("interval_spin read_delay_spin cal_x cal_y cal_z range_fact_spin", "setValue", "value", 0.0),
+            ("spacing_combo unit_combo", "setCurrentText", "currentText", ""),
+            ("ini_path_edit file_edit status_label", "setText", "text", ""),
+            ("port_combo refresh_btn connect_btn disconnect_btn start_btn stop_btn baseline_btn",
+             "setEnabled", "isEnabled", True),
+        ):
+            for name in names.split():
+                control = Mock()
+                read = getattr(control, getter)
+                read.return_value = initial
+                getattr(control, setter).side_effect = lambda value, read=read: setattr(read, "return_value", value)
+                setattr(window, name, control)
+        for name in ("console_output", "plot", "_abs_axis", "curve_x", "curve_y", "curve_z",
+                     "baseline_x_label", "baseline_y_label", "baseline_z_label", "value_x", "value_y", "value_z"):
+            setattr(window, name, Mock())
+
+    def _make_window(self):
+        with (patch.object(VrmWindow, "_build_ui", self._build_test_controls),
+              patch.object(VrmWindow, "_apply_style")):
+            return VrmWindow()
+
+    @staticmethod
+    def _close_window(window):
+        window.close()
+        window.deleteLater()
+        QtCore.QCoreApplication.sendPostedEvents(window, QtCore.QEvent.Type.DeferredDelete)
+
     def _context(self, **overrides: object) -> dict[str, object]:
         values: dict[str, object] = {
             "launch_id": "launch-7",
@@ -114,8 +150,7 @@ class VrmIntegrationTests(unittest.TestCase):
         self.assertEqual(load_handoff_context({VRM_CONTEXT_ENV: ""})["association_status"], "invalid")
 
     def test_practice_window_records_a_simulated_session_without_serial_access(self) -> None:
-        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-        self.addCleanup(app.setStyleSheet, app.styleSheet())
+        app = self.app
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             handoff = write_vrm_launch_context(root, context=self._context(intended_output_dir=root))
@@ -126,30 +161,28 @@ class VrmIntegrationTests(unittest.TestCase):
                   patch("vrm_logger.app.save_config") as save,
                   patch("vrm_logger.app.SquidSerialClient") as serial,
                   patch("vrm_logger.app.list_ports.comports") as ports):
-                window = VrmWindow()
+                window = self._make_window()
                 try:
                     self.assertIn("Simulated", window.windowTitle())
                     self.assertFalse(window.connect_btn.isEnabled())
                     self.assertEqual(Path(window.file_edit.text()), live_csv)
                     window.interval_spin.setValue(0.05)
-                    window.baseline_btn.click()
-                    window.start_btn.click()
+                    window._take_baseline()
+                    window._start_logging()
                     timer = QtCore.QElapsedTimer()
                     timer.start()
                     while len(window._time) < 2 and timer.elapsed() < 5000:
                         app.processEvents()
                         QtCore.QThread.msleep(5)
                     self.assertGreaterEqual(len(window._time), 2)
-                    window.stop_btn.click()
+                    window._stop_logging()
                     timer.restart()
                     while window._thread is not None and timer.elapsed() < 5000:
                         app.processEvents()
                         QtCore.QThread.msleep(5)
                     self.assertIsNone(window._thread)
                 finally:
-                    window.close()
-                    window.deleteLater()
-                    app.processEvents()
+                    self._close_window(window)
                 serial.assert_not_called()
                 ports.assert_not_called()
                 load.assert_not_called()
@@ -167,15 +200,13 @@ class VrmIntegrationTests(unittest.TestCase):
             self.assertEqual(live_csv.read_bytes(), b"existing live output\n")
 
     def test_invalid_window_handoff_keeps_serial_unavailable(self) -> None:
-        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-        self.addCleanup(app.setStyleSheet, app.styleSheet())
         with tempfile.TemporaryDirectory() as directory:
             bad_context = Path(directory) / "missing.json"
             with (patch.dict("os.environ", {VRM_CONTEXT_ENV: str(bad_context)}),
                   patch("vrm_logger.app.load_config") as load,
                   patch("vrm_logger.app.SquidSerialClient") as serial,
                   patch("vrm_logger.app.list_ports.comports") as ports):
-                window = VrmWindow()
+                window = self._make_window()
                 try:
                     self.assertIn("VRM launch blocked", window.status_label.text())
                     self.assertFalse(window.connect_btn.isEnabled())
@@ -183,9 +214,7 @@ class VrmIntegrationTests(unittest.TestCase):
                     window._connect()
                     window._refresh_ports()
                 finally:
-                    window.close()
-                    window.deleteLater()
-                    app.processEvents()
+                    self._close_window(window)
                 serial.assert_not_called()
                 ports.assert_not_called()
                 load.assert_not_called()

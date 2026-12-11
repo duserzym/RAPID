@@ -14,4 +14,7 @@ for helper in ("af_tuner", "data_viewer", "gaussmeter_control", "updown_control"
 from rapid_main.__main__ import console_main as main  # noqa: E402
 
 if __name__ == "__main__":
+    from multiprocessing import freeze_support
+
+    freeze_support()
     raise SystemExit(main())

@@ -370,9 +370,7 @@ def import_vb6_ini(config: AppConfig, path: str | Path) -> LegacyIniImportReport
             mark_mapped("AF", key, "af_demag." + name)
     cooler = _value(parser, "Modules", "EnableDegausserCooler")
     cooling = _value(parser, "Vacuum", "DoDegausserCooling")
-    # VB6 switches the degausser cooler for a whole Rockmag run, never per AF
-    # ramp. RapidPy only offers per-ramp cooling, so an import records the bit
-    # and leaves cooling off; the operator enables it explicitly.
+    # Keep the imported cooler wiring available for explicit operator enable.
     vb6_cooling = (cooler in (None, "True") and cooling == "True")
     af.cooler_enabled = False
     af.cooler_output = []
@@ -385,9 +383,9 @@ def import_vb6_ini(config: AppConfig, path: str | Path) -> LegacyIniImportReport
             af.cooler_output = _mcc_binding(parser, "DegausserToggle", "DO", "DOutPortType")
             mark_mapped("Channels", "DegausserToggle", "af_demag.cooler_output")
             warnings.append(
-                "Degausser cooler bit imported but left off: VB6 runs it per Rockmag run, "
-                "RapidPy per AF ramp. Enable af_demag.cooler_enabled only after checking "
-                "the bit's readback with Read Configured DAQ Channel."
+                "Degausser cooler bit imported with run cooling disabled. Enable "
+                "af_demag.cooler_enabled only after checking the bit's readback "
+                "with Read Configured DAQ Channel."
             )
         except ValueError as exc:
             warnings.append(f"Channels.DegausserToggle: {exc}")
@@ -398,6 +396,8 @@ def import_vb6_ini(config: AppConfig, path: str | Path) -> LegacyIniImportReport
     else:
         af.calibration_source = str(ini_path.resolve())
         for coil, section, prefix in (("axial", "AFAxial", "AFAxial"), ("transverse", "AFTrans", "AFTrans")):
+            setattr(af, f"{coil}_drive_calibration", [])
+            setattr(af, f"{coil}_drive_calibration_by_hz", {})
             raw_count = _value(parser, section, prefix + "Count")
             if raw_count is not None:
                 try:

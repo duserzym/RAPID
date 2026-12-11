@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from rapid_main.af_thermal import AfThermalProtection
 from rapid_main.queue_restart import QueueRestartRecovery, RestartShutdownAttestation, restart_stage
 from rapidpy_common.hardware import serial
 from rapidpy_common.hardware_safety import HardwareSafetyError
@@ -318,6 +319,85 @@ class QueueRestartTests(QueueStartupFixture, unittest.TestCase):
         self.assertTrue(all(not stream.is_open for _, stream in opened))
         self.store.verify_history(state)
 
+    def test_mcc_shutdown_retries_both_off_bits_after_bad_readback(self):
+        daq, writes, reads = self.use_mcc_vacuum()
+        original = self.interrupted_stage('acquisition', loaded=True)
+        self.assertIn((1, 6, True), writes)
+        writes.clear()
+        reads.clear()
+        recovery = self.recover(original, shutdown=self.confirm_shutdown(original))
+        _, opened, transports = self.shutdown_transports()
+        read = daq.digital_input
+
+        def bad_valve(port, bit):
+            actual = read(port, bit)
+            return 1 if bit == 6 else actual
+
+        with transports, patch.object(daq, 'digital_input', side_effect=bad_valve):
+            with self.assertRaisesRegex(HardwareSafetyError, 'MCC valve'):
+                recovery.run()
+        recovery.release()
+        pending = self.store.pending()
+        self.assertEqual(pending['stage']['token'], original['stage']['token'])
+        recovery = self.recover(pending, shutdown=self.confirm_shutdown(pending))
+        _, retry_opened, transports = self.shutdown_transports()
+        with transports:
+            recovery.run()
+        self.assertEqual(writes, [(1, 6, False), (1, 5, False)] * 2)
+        self.assertEqual(reads, [(1, 6), (1, 5)] * 2)
+        self.assertNotIn('COM11', {port for port, _ in opened + retry_opened})
+        state = self.store.read()
+        evidence = state['stage']['record']['vacuum_release']['command_evidence']
+        self.assertEqual([(item['output'], item['readback']) for item in evidence], [('valve', 0), ('pump', 0)])
+        self.assertEqual(state['stage']['status'], 'aborted')
+        self.store.verify_history(state)
+
+    def test_mcc_terminal_publication_restarts_from_original_readbacks_without_io(self):
+        _, writes, reads = self.use_mcc_vacuum()
+        startup, state = self.ready_to_publish()
+        self.forget_session(startup)
+        before = len(writes), len(reads)
+        self.recover(state).run()
+        self.assertEqual((len(writes), len(reads)), before)
+        self.assertIsNone(self.store.pending())
+
+    def test_restart_recovers_cooler_from_verified_motion_stage_and_retries_off(self):
+        daq, events = self.use_cooler()
+        startup = self.prepare()
+        with self.arm_xy_edges():
+            worker = self.command(self.backend.start_queue_lifetime)
+        self.assertTrue(worker.ok, worker.error)
+        original = self.store.pending()
+        self.assertEqual(original['stage']['status'], 'verified')
+        self.assertEqual(original['cooler']['phase'], 'on')
+        self.motor.disconnect()
+        self.vacuum._pump_only_controller.disconnect()
+        self.forget_session(startup)
+        thermal = AfThermalProtection(self.backend._config.af_demag, daq_factory=lambda board: daq)
+        self.backend._af_demag._thermal = thermal
+
+        recovery = self.recover(original, shutdown=self.confirm_shutdown(original))
+        _, opened, transports = self.shutdown_transports()
+        with transports, patch.object(daq, 'digital_input', return_value=1):
+            with self.assertRaisesRegex(HardwareSafetyError, 'cooler OFF'):
+                recovery.run()
+        recovery.release()
+        pending = self.store.pending()
+        self.assertEqual(pending['cooler']['phase'], 'off_pending')
+        self.assertNotIn('COM11', {port for port, _ in opened})
+
+        recovery = self.recover(pending, shutdown=self.confirm_shutdown(pending))
+        _, _, transports = self.shutdown_transports()
+        with transports:
+            recovery.run()
+        state = self.store.read()
+        self.assertEqual(events, [('enable_pending', 1, 2, True), ('off_pending', 1, 2, False),
+                                  ('off_pending', 1, 2, False)])
+        self.assertEqual(state['cooler']['off_readback'], 0)
+        self.assertEqual(state['stage']['token'], pending['stage']['token'])
+        self.assertEqual(state['stage']['status'], 'aborted')
+        self.assertFalse(thermal.cooler_run_owned)
+
     def test_confirmation_is_strict_and_bound_to_current_evidence(self):
         original = self.interrupted_stage('motion')
         with self.assertRaisesRegex(HardwareSafetyError, 'independent specimen support'):
@@ -427,6 +507,7 @@ class LiveQueueShutdownTests(QueueStartupFixture, unittest.TestCase):
         return self.command(recovery.run)
 
     def test_live_abort_settles_original_handles_without_replaying_motion(self):
+        _, cooler_events = self.use_cooler()
         startup, squid = self.interrupt_live_queue()
         original = self.store.pending()
         motors = [(client._serial, len(client._serial.writes)) for client in self.motor._connections.values()]
@@ -442,6 +523,8 @@ class LiveQueueShutdownTests(QueueStartupFixture, unittest.TestCase):
         self.assertEqual(current['stage']['record']['instrument_closures']['closed'],
             dict(squid=True, susceptibility=True))
         self.assertEqual(current['record']['settlement']['outcome'], 'aborted')
+        self.assertEqual(cooler_events, [('enable_pending', 1, 2, True), ('off_pending', 1, 2, False)])
+        self.assertEqual(current['cooler']['off_readback'], 0)
         self.assertEqual([cmd for cmd in self.vacuum_serial.writes[vacuum_writes:] if cmd != b'\r'],
             [b'C', b'10V00', b'D', b'10M00'])
         self.assertFalse(squid.is_open or self.vacuum_serial.is_open)

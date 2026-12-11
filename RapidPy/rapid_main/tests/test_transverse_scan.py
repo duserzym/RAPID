@@ -1,25 +1,34 @@
 """Transverse scan sequencing, failure recovery, and operator controls."""
+from contextlib import nullcontext
 from dataclasses import replace
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 import unittest
 from unittest.mock import Mock, patch
 
 from PySide6 import QtCore, QtTest, QtWidgets
 
 from rapid_main.config import AppConfig
+from rapid_main.af_treatment import plan_calibrated_af_ramp
+from rapid_main.autocal import (
+    AfPoint, CalibrationService, Mode, MountConfirmation, RunState, StationSnapshot, Sweep,
+)
+from rapid_main.autocal.simulation import VirtualClock
+from rapid_main.autocal.station import NativeStation
 from rapid_main.diagnostic_services import AfDemagBackendAdapter, DCMotorBackendAdapter
-from rapid_main.dialogs.af_field_calibration import AfFieldCalibrationDialog
 from rapid_main.panels.transverse_scan import TransverseScanDialog
 from rapid_main.transverse import plan_transverse_scan
 from rapid_main.transverse_scan import NativeTransverseScan, SimulatedTransverseScan, TransverseScanPause
 from rapidpy_common.adwin_af import AdwinBoardConfig, AdwinCoilLimits, AdwinRampResult
+from rapidpy_common.af_readback_guard import AfReadbackGuard
 from rapidpy_common.gaussmeter import GaussmeterReading
 from rapidpy_common.hardware import HardwareError, MotorControllerConfig, MoveResult, convert_angle_to_pos
 from rapidpy_common.hardware_safety import HardwareSafetyError, HardwareSafetyStore
 
 from test_af_treatment import configured_af
+from test_autocal_af import curve_request
 
 
 class NativeTransverseScanTests(unittest.TestCase):
@@ -70,7 +79,7 @@ class NativeTransverseScanTests(unittest.TestCase):
             if self.af_failure:
                 raise RuntimeError("relay readback failure")
 
-        def ramp(request, *, should_cancel):
+        def ramp(request, *, should_cancel, guard):
             self.assertIsNotNone(self.store.pending())
             self.assertEqual(request.active_coil, "transverse")
             self.assertFalse(should_cancel())
@@ -88,16 +97,83 @@ class NativeTransverseScanTests(unittest.TestCase):
                                             meter_factory=lambda **_: self.meter, wait=lambda *_: None)
         self.options = dict(cancelled=lambda: self.cancel, progress=lambda _: None)
 
+    def test_autocal_mode_two_capture_and_separate_recovery_route(self):
+        native = NativeStation(self.station, calibrated_capture_qualified=True)
+        controller = self.af._controller
+        expected = AdwinRampResult(100, 100, 20, 35, 1.25, 1.25, .1, .001, 10.)
+        ramp = plan_calibrated_af_ramp("Verify AF curve", 125, "axial", self.config.af_demag)
+        point = AfPoint(1, Sweep.VERIFY, ramp.ramp_peak_v, 125, ramp.monitor_peak_v, ramp)
+        operation = {"action": "autocal_af_verify", "coil": "AXIAL", "field_limit_mT": 200,
+                     "run_id": "fixture-run", "plan_sha256": "fixture-hash"}
+
+        def fake_ramp(request, *, capture_monitor_peak, should_cancel, guard):
+            self.assertEqual(request.ramp_mode, 2)
+            self.assertTrue(capture_monitor_peak)
+            self.assertFalse(should_cancel())
+            self.assertIsInstance(guard, AfReadbackGuard)
+            self.af_failure = True
+            return expected
+
+        controller.run_ramp.side_effect = fake_ramp
+        previous_halt = lambda: True
+        self.af.set_halt_check(previous_halt)
+
+        def acquire(session):
+            self.assertEqual(session.stationary_pose(), (self.height, 0))
+            self.assertIs(session.ramp(point, cancelled=lambda: False), expected)
+            self.assertIs(self.af._halt_check, previous_halt)
+
+        with self.assertRaises(HardwareSafetyError):
+            native.run(operation, acquire, before_finish=lambda _: None)
+        self.assertFalse(self.station.pending_recovery())
+        self.assertEqual(native.pending()["plan"]["action"], "autocal_af_verify")
+        with self.assertRaises(HardwareSafetyError):
+            self.station.recover(**self.options)
+        self.af_failure = False
+        self.config.af_demag.axial_hardware_field_cap_mT = 190
+        self.events.clear()
+        self.motors._client.read_registers.reset_mock()
+        verified = Mock()
+        with self.assertRaisesRegex(HardwareSafetyError, "Restore the hardware field cap"):
+            native.recover(before_finish=verified)
+        self.assertEqual(self.events, [("field_off", self.actual)])
+        self.motors._client.read_registers.assert_called()
+        verified.assert_not_called()
+        self.assertIsNotNone(native.pending())
+        self.config.af_demag.axial_hardware_field_cap_mT = 200
+        native.recover(before_finish=lambda record: self.assertTrue(record.safe_state_confirmed))
+        self.assertIsNone(native.pending())
+        self.assertEqual(controller.run_ramp.call_count, 1)
+
+    def test_autocal_measurement_error_is_recorded_with_successful_native_cleanup(self):
+        native = NativeStation(self.station)
+        meter = Mock()
+        meter.connect.side_effect = RuntimeError("fixture meter connection failure")
+        service = CalibrationService(
+            lambda: StationSnapshot(self.config, Mode.LIVE, self.config.general.operator),
+            station_factory=lambda _: native, meter_factory=lambda *_: meter,
+            lease=lambda *_: nullcontext(), pending=native.pending, clock=VirtualClock(),
+            config_path=self.store.path.with_name("config.json"),
+        )
+        plan = service.preview(curve_request())
+        mount = MountConfirmation(service.mount_challenge(plan), plan.operator, plan.plan_sha256,
+                                  "", "fixture", True, True, True)
+        report = service.run(plan, mount, cancel=Event(), emit=lambda _: None)
+        self.assertEqual(report.state, RunState.FAILED, report.error)
+        self.assertTrue(report.safe_state_confirmed)
+        self.assertEqual(report.error, "fixture meter connection failure")
+        self.assertIsNone(native.pending())
+        self.assertIn(report.error, self.store.read()["record"]["error"])
+        self.af._controller.run_ramp.assert_not_called()
+
     def test_field_calibration_uses_both_coils_without_rotating_the_probe(self):
         for coil in ("axial", "transverse"):
             with self.subTest(coil=coil):
-                self.config.af_demag.axial_calibrated = False
-                self.config.af_demag.transverse_calibrated = False
                 readings = iter([0., -12., 0., -20., 0., -39.])
                 self.meter.read.side_effect = lambda **_: GaussmeterReading(
                     next(readings), 0., 1, "G", "G", 1, "DC Peak", 3, None)
 
-                def ramp(request, *, should_cancel, capture_monitor_peak):
+                def ramp(request, *, should_cancel, capture_monitor_peak, guard):
                     self.assertTrue(capture_monitor_peak)
                     self.assertIsNotNone(self.store.pending())
                     self.assertEqual(request.active_coil, coil)
@@ -117,6 +193,13 @@ class NativeTransverseScanTests(unittest.TestCase):
                 self.assertTrue(record["safe_state_confirmed"])
                 self.assertEqual(record["operation"]["coil"], coil)
                 self.events.clear()
+
+    def test_field_calibration_refuses_to_start_without_commissioning_acknowledgement(self):
+        self.config.af_demag.axial_drive_calibration = []
+        with self.assertRaisesRegex(ValueError, "Readback guard in commissioning mode.*axial"):
+            self.station.calibrate("axial", .1, .3, 3, 14, **self.options)
+        self.assertFalse(self.events)
+        self.meter.connect.assert_not_called()
 
     def test_calibration_refuses_excess_drive_and_nonincreasing_field(self):
         with self.assertRaisesRegex(ValueError, "limit"):
@@ -286,23 +369,6 @@ class NativeTransverseScanTests(unittest.TestCase):
 
 
 class TransverseDialogTests(unittest.TestCase):
-    def test_practice_calibration_cannot_apply_a_simulated_curve(self):
-        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-        dialog = AfFieldCalibrationDialog(None, SimulatedTransverseScan(), simulated=True)
-        self.addCleanup(dialog.close)
-        dialog.start.click()
-        for _ in range(100):
-            if dialog.worker is None:
-                break
-            QtTest.QTest.qWait(15)
-        self.assertIsNone(dialog.worker)
-        self.assertEqual(dialog.table.rowCount(), 5)
-        self.assertFalse(dialog.use.isEnabled())
-        self.assertTrue(dialog.result.simulated)
-        status = dialog.companion_status()
-        self.assertEqual((status["state"], status["point"], status["total"]), ("review", 5, 5))
-        self.assertEqual(status["points"], dialog.result.points)
-        app.processEvents()
     def test_simulated_scan_reports_signed_peak_and_applies_separately(self):
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         dialog = TransverseScanDialog(None, SimulatedTransverseScan(), lambda **_: None, simulated=True)

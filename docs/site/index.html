@@ -1083,6 +1083,30 @@
       </div>
     </div>
 
+    <!-- Bartington Susceptibility Meter -->
+    <div class="module-card">
+      <a class="module-card-media-link" href="apps/index.html#susceptibility-meter">
+        <div class="module-card-image-placeholder">
+          <div class="module-card-icon module-card-icon-large">
+            <img class="module-card-icon-asset" src="https://raw.githubusercontent.com/duserzym/RAPID/main/RapidPy/susceptibility_meter/assets/susceptibility_meter.png" alt="Bartington Susceptibility Meter icon" loading="lazy" />
+          </div>
+        </div>
+      </a>
+      <div class="module-card-body">
+        <div class="module-card-header"><span class="module-badge badge-wip">Bench</span></div>
+        <h3><a class="module-card-title-link" href="apps/index.html#susceptibility-meter">Bartington Susceptibility Meter</a></h3>
+        <p>Use Test MS2 to find the serial settings, or open Diagnostics for passive listening, a COM loopback test, and single-command probes. Measure samples and log susceptibility to CSV.</p>
+        <ul class="module-specs">
+          <li><span class="spec-key">Hardware</span>Bartington MS2 meter and MS2B sensor</li>
+          <li><span class="spec-key">Output</span>Live plot, SI and CGS readings, and CSV</li>
+          <li><span class="spec-key">Commissioning</span>Software verified. Berkeley P4 maps to COM6. Station meter reply pending.</li>
+        </ul>
+        <div class="module-card-actions">
+          <a href="apps/index.html#susceptibility-meter" class="module-card-link">Open app page →</a>
+        </div>
+      </div>
+    </div>
+
     <!-- COM Port Mapper -->
     <div class="module-card">
       <a class="module-card-media-link" href="apps/index.html#com-port-mapper">
@@ -1114,7 +1138,7 @@
         </p>
         <ul class="module-specs">
           <li><span class="spec-key">Detection</span>Auto-probes port list</li>
-          <li><span class="spec-key">Devices</span>Gaussmeter, SQUID, XY/Z motors</li>
+          <li><span class="spec-key">Devices</span>Gaussmeter, SQUID, XY/Z motors, and an MS2 bench test</li>
           <li><span class="spec-key">Saves</span>JSON config read by all modules</li>
         </ul>
         <div class="module-card-actions">
@@ -1152,6 +1176,11 @@
           Alternating-field coil tuning panel — Python port of
           <code>frmAFTuner</code>. Manages ADwin-driven AF ramps,
           relay selection, and field calibration curves.
+          The shared backend records ADC and DAC waveforms after RAPID treatments and auto-tune points.
+          With no accepted drive calibration, commissioning allows acknowledged firings within configured DAC limits
+          and records readback for diagnosis and calibration. Calibrated firings use an abort-on-mismatch guard.
+          Both modes have been tested with fakes.
+          Bench qualification and interactive history plots are pending.
         </p>
         <ul class="module-specs">
           <li><span class="spec-key">VB6 src</span>frmAFTuner.frm</li>
@@ -1247,20 +1276,13 @@
 
     <!-- System Shell — In Progress -->
     <div class="module-card">
-      <a class="module-card-media-link" href="apps/index.html#rapid-v4-main-shell">
-        <img
-          class="module-card-image"
-          src="images/rapid-v4-main-shell-overview.png"
-          alt="RapidPy system shell screenshot"
-          loading="lazy"
-          onerror="this.style.display='none'; this.parentElement.nextElementSibling.style.display='flex';"
-        />
-      </a>
-      <div class="module-card-image-placeholder" style="display:none;">
-        <div class="module-card-icon" style="background: linear-gradient(135deg,#4a0111,#7A0219); width:80px; height:80px; border-radius:20px;">
-          <span style="font-size:2rem">⚗️</span>
+      <a class="module-card-media-link" href="apps/index.html#rapid-v4-main-shell" aria-label="Open RAPID v4 Main Shell app page">
+        <div class="module-card-image-placeholder" aria-hidden="true">
+          <div class="module-card-icon" style="background: linear-gradient(135deg,#4a0111,#7A0219); width:80px; height:80px; border-radius:20px;">
+            <span style="font-size:2rem">⚗️</span>
+          </div>
         </div>
-      </div>
+      </a>
       <div class="module-card-body">
         <div class="module-card-header">
           <div class="module-card-icon" style="background: linear-gradient(135deg,#4a0111,#7A0219);">
@@ -1274,6 +1296,17 @@
           across Sample Queue, Sequence Builder, Live Measurement, and System Settings.
           Phase 2 complete: all dialogs (Zijderveld plots, SQUID comm, IRM/ARM, vacuum,
           sample select, debug console) fully wired.
+        </p>
+        <p>
+          In the integrated <code>rapid-main</code> app, Diagnostics → Vacuum offers manual MCC vacuum OFF with
+          digital readback. The feature is awaiting PCI-DAS6030 bench verification.
+        </p>
+        <p>
+          The integrated desktop pilot adds AF coil calibration and curve verification in Calibration Center.
+          Calibration firings use the AF readback guard or acknowledged commissioning and record the meter peak in firing history.
+          The Instrument Twin card opens a passive full view of motion, field, vacuum, and SQUID observations.
+          Both can be exercised in No-Comm with simulated data. The live AF calibration pilot requires station qualification
+          and a saved Hirst serial meter profile. See the <a href="apps/index.html#rapid-v4-main-shell">integrated app instructions</a>.
         </p>
         <ul class="module-specs">
           <li><span class="spec-key">VB6 src</span>frmProgram.frm (MDI orchestrator)</li>
@@ -1482,6 +1515,9 @@
       <a class="arch-view-link" href="architecture.html#view=fail-closed">03 · Fail-closed hardware mode</a>
       <a class="arch-view-link" href="architecture.html#view=evidence">04 · Evidence and replay</a>
     </div>
+
+    <p class="arch-subhead">Windows station builds</p>
+    <p>Build and install RapidPy apps from a Windows checkout, then open them from Start under RapidPy. The per-user installer stages updates for apps that are still open. See the <a href="https://github.com/duserzym/RAPID/blob/main/installer/README.md">Windows installation guide</a>.</p>
 
     <p class="arch-subhead">Repository layout</p>
 
