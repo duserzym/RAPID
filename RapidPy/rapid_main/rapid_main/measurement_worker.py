@@ -31,6 +31,9 @@ Usage::
 """
 from __future__ import annotations
 
+from .twin.model import SquidReading, SusceptibilityReading, ValueKind, WorkflowReading
+from .twin.producers import emit
+
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from contextlib import ExitStack
 import hashlib
@@ -183,6 +186,7 @@ class MeasurementWorker(QtCore.QThread):
         continue_from: str | None = None,
         track_manual: bool = False,
         instrument_monitor=None,
+        twin_feed=None,
     ) -> None:
         super().__init__(parent)
         self._specimen_provenance = deepcopy(dict(specimen_provenance)) if specimen_provenance is not None else None
@@ -193,6 +197,8 @@ class MeasurementWorker(QtCore.QThread):
         self._output_dir = Path(output_dir).resolve()
         self._backend = backend or NoCommBackend()
         self._instrument_monitor = instrument_monitor
+        self._twin_feed = twin_feed
+        self._twin_step = None
         self._pending_run_result = None
         sources: list[object] = [self._backend]
         for source in tuple(communication_sources or ()):
@@ -584,6 +590,8 @@ class MeasurementWorker(QtCore.QThread):
                 saving_checkpoint = True
                 break
 
+            self._twin_step = idx
+            self._observe_workflow("step_started", confirmed=False)
             self.step_started.emit(idx, label)
             try:
                 if self._track_manual and self._interrupted_run is None:
@@ -942,16 +950,27 @@ class MeasurementWorker(QtCore.QThread):
                 "severity": getattr(status.severity, "value", str(status.severity)),
             }
         )
+        self._observe_workflow(phase.value)
         self.phase_changed.emit(phase.value)
         self.status_event.emit(status)
 
+    def _observe_workflow(self, phase, *, confirmed=True, detail=""):
+        emit(self, phase, lambda stamp: WorkflowReading(
+            stamp, run_id=self._run_id, sample_id=self._meta.name,
+            step_index=self._twin_step, step_count=len(self._labels), phase=phase, confirmed=confirmed,
+            label=self._labels[self._twin_step] if self._twin_step is not None else None,
+            detail=detail,
+        ), kind=ValueKind.OBSERVED if confirmed else ValueKind.REQUESTED)
+
     def _emit_warning(self, message: str) -> None:
+        self._observe_workflow("warning", confirmed=False, detail=str(message))
         self._comm_warning(message)
         self.status_event.emit(warning_status(message))
         self.preflight_warning.emit(message)
 
     def _emit_error(self, message: str, *, phase: WorkflowPhase | None = None) -> None:
         self._error_messages.append(str(message))
+        self._observe_workflow("error", detail=str(message))
         if self._comm_logger is not None:
             self._comm_logger.error(message)
         self.status_event.emit(error_status(message, phase=phase))
@@ -1015,8 +1034,11 @@ class MeasurementWorker(QtCore.QThread):
                 f"SQUID read quality at step {label}: {', '.join(quality_flags)}"
             )
         vector = (float(sdx), float(sdy), float(sdz))
-        if self._simulated and self._instrument_monitor is not None:
-            self._instrument_monitor.simulated_reading("Measurement", vector)
+        if self._simulated:
+            emit(self, "simulated_xyz", lambda stamp: SquidReading(stamp, role="Measurement", moment_emu=vector),
+                 simulated=True)
+            if self._instrument_monitor is not None:
+                self._instrument_monitor.simulated_reading("Measurement", vector)
         return vector
 
     def _read_squid_cycle(self, label: str) -> ReadingCycleStatistics:
@@ -1120,6 +1142,10 @@ class MeasurementWorker(QtCore.QThread):
                 "moment_factor_cgs": getattr(record, "moment_factor_cgs", None),
                 "safe_state_confirmed": bool(getattr(record, "safe_state_confirmed", False)),
             }
+        if not records:
+            emit(self, "susceptibility", lambda stamp: SusceptibilityReading(
+                stamp, phase="completed", corrected_cgs=susc, reported_units="CGS", ok=True,
+            ), simulated=self._simulated)
         self._comm_received(susc, detail="read_susceptibility")
         return susc, evidence
 

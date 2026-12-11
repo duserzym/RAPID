@@ -5,6 +5,9 @@ import math
 import json
 import time
 
+from .twin.model import ChangerReading, ValueKind, WorkflowReading
+from .twin.producers import emit
+
 from rapidpy_common.hardware import sample_dropoff_position
 from rapidpy_common.hardware_safety import HardwareSafetyError
 from .queue_station import _integer
@@ -50,7 +53,8 @@ class QueueSpecimenState:
 
 
 class QueueLiftTransfer:
-    def __init__(self, table, vacuum, *, monotonic=time.monotonic):
+    def __init__(self, table, vacuum, *, monotonic=time.monotonic, twin_feed=None):
+        self._twin_feed = twin_feed
         self.table, self.vacuum, self.monotonic = table, vacuum, monotonic
         settings = table.transfer_settings
         delay = settings.get('dropoff_delay_s')
@@ -120,6 +124,9 @@ class QueueLiftTransfer:
         child = session.child_store
         token = child.begin('motion', operation, self.table.profile, sample_id=state.sample_id,
             run_id=session.store._queue(session.token)['run_id'])
+        emit(self, f"phase_enter:{action}", lambda stamp: ChangerReading(
+            stamp, original_slot=state.original_slot, transfer_phase=action,
+        ), kind=ValueKind.REQUESTED)
         observations, error, result = [], '', None
         final_state = replace(state, phase='unverified')
         try:
@@ -156,6 +163,16 @@ class QueueLiftTransfer:
             schema='rapidpy.queue_lift_transfer.v1', transfer_context=final_state.to_dict())
         self.table.last_record = record
         child.finish(token, self.table.profile, record)
+        emit(self, f"phase_exit:{action}", lambda stamp: ChangerReading(
+            stamp, original_slot=final_state.original_slot, transfer_phase=final_state.phase,
+            specimen_held={"picked": True, "lifted": True, "clear": False}.get(final_state.phase),
+        ))
+        if final_state.phase in ("lifted", "clear"):
+            emit(self, "specimen", lambda stamp: WorkflowReading(
+                stamp, sample_id=final_state.sample_id, cup=final_state.original_slot,
+                confirmed=True, phase="returned" if final_state.phase == "clear" else "lifted",
+                sample_height_counts=final_state.sample_height,
+            ))
         if not record.safe_state_confirmed:
             raise HardwareSafetyError('Specimen lift remains unverified; original queue ownership is retained: ' + '; '.join(filter(None, (error, cleanup_error))))
         return record

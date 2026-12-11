@@ -7,6 +7,13 @@ fallbacks so ownership and orchestration can be kept in-process.
 """
 from __future__ import annotations
 
+from .twin.model import (
+    MoveMode,
+    Axis, AxisSample, ChangerReading, Channel, FieldKind, FieldPhase, MotionPhase, MoveIntent,
+    SquidReading, SusceptibilityReading, VacuumReading, ValueKind,
+)
+from .twin.producers import MotorFeedObserver, af_event, af_kind, emit, feed_for, field_event, scope
+
 import abc
 import json
 import random
@@ -453,6 +460,17 @@ def read_vacuum_snapshot(
     pump_on = False
     status = ""
     pump_error = ''
+    pressure_available = None
+
+    def observed(**values):
+        snapshot = VacuumSnapshot(**values)
+        emit(backend, "snapshot", lambda stamp: VacuumReading(
+            stamp, connected=snapshot.connected, pump_on=None if pump_error else snapshot.pump_on,
+            pressure_mtorr=snapshot.pressure_mtorr, fault=snapshot.fault,
+            detail=snapshot.fault_reason or snapshot.status, pressure_telemetry_available=pressure_available,
+        ))
+        return snapshot
+
     try:
         connected = bool(backend.is_connected())
     except Exception as exc:
@@ -469,7 +487,7 @@ def read_vacuum_snapshot(
         status = f"{status}; backend status unavailable: {exc}".strip("; ")
 
     if not connected:
-        return VacuumSnapshot(
+        return observed(
             pressure_mtorr=None,
             pump_on=pump_on,
             connected=False,
@@ -479,15 +497,16 @@ def read_vacuum_snapshot(
         )
 
     if pump_error:
-        return VacuumSnapshot(pressure_mtorr=None, pump_on=False, connected=True, status=status,
+        return observed(pressure_mtorr=None, pump_on=False, connected=True, status=status,
                               fault=True, fault_reason='Vacuum output state is unverified: ' + pump_error)
     threshold = max(0.0, float(warn_threshold))
     pressure_telemetry_available = bool(
         getattr(backend, "pressure_telemetry_available", True)
     )
+    pressure_available = pressure_telemetry_available
     if not pressure_telemetry_available:
         if not pump_on:
-            return VacuumSnapshot(
+            return observed(
                 pressure_mtorr=None,
                 pump_on=False,
                 connected=True,
@@ -496,7 +515,7 @@ def read_vacuum_snapshot(
                 fault_reason="Vacuum pump is off and pressure telemetry is unavailable.",
             )
         if threshold > 0.0:
-            return VacuumSnapshot(
+            return observed(
                 pressure_mtorr=None,
                 pump_on=True,
                 connected=True,
@@ -508,7 +527,7 @@ def read_vacuum_snapshot(
                     "threshold to 0 mTorr for accepted command-only operation."
                 ),
             )
-        return VacuumSnapshot(
+        return observed(
             pressure_mtorr=None,
             pump_on=True,
             connected=True,
@@ -520,7 +539,7 @@ def read_vacuum_snapshot(
     try:
         pressure = float(backend.read_pressure())
     except Exception as exc:
-        return VacuumSnapshot(
+        return observed(
             pressure_mtorr=None,
             pump_on=pump_on,
             connected=connected,
@@ -530,7 +549,7 @@ def read_vacuum_snapshot(
         )
 
     if threshold > 0.0 and pressure > threshold:
-        return VacuumSnapshot(
+        return observed(
             pressure_mtorr=pressure,
             pump_on=pump_on,
             connected=connected,
@@ -539,7 +558,7 @@ def read_vacuum_snapshot(
             fault_reason=f"Vacuum pressure {pressure:.3f} mTorr exceeds {threshold:.3f} mTorr threshold.",
         )
 
-    return VacuumSnapshot(
+    return observed(
         pressure_mtorr=pressure,
         pump_on=pump_on,
         connected=connected,
@@ -779,6 +798,9 @@ def require_squid_ready(backend: SquidBackend) -> SquidSnapshot:
 
 
 class _BaseBackend(abc.ABC):
+    def set_twin_feed(self, feed):
+        self._twin_feed = feed
+
     def __init__(self, *, simulated: bool = True) -> None:
         self._simulated = bool(simulated)
 
@@ -824,6 +846,7 @@ class VacuumNoCommBackend(_BaseBackend, VacuumBackend):
 
     def set_pump(self, on: bool) -> None:
         self._state.pump_on = bool(on)
+        emit(self, "pump_status", lambda stamp: VacuumReading(stamp, connected=True, pump_on=self._state.pump_on))
 
     def is_pump_on(self) -> bool:
         return bool(self._state.pump_on)
@@ -872,6 +895,9 @@ class IrmArmNoCommBackend(_BaseBackend, IrmArmBackend):
             f"IRM requested: {self._cfg.irm_max_field:.2f} mT on {self._cfg.irm_axis}, "
             f"{self._cfg.irm_steps} steps ({self._cfg.irm_ramp})."
         )
+        with scope(self, Channel.IRM, "simulation_irm", child=True) as operation_id:
+            field_event(self, "request", FieldKind.IRM, FieldPhase.REQUESTED, operation_id, kind=ValueKind.REQUESTED,
+                        target_mT=self._cfg.irm_max_field, coil=self._cfg.irm_axis)
         return self._status
 
     def apply_arm(self, *, peak_af_mT: float, bias_mT: float, steps: int | None = None) -> str:
@@ -882,6 +908,12 @@ class IrmArmNoCommBackend(_BaseBackend, IrmArmBackend):
         self._status = (
             f"ARM requested: peak {self._cfg.arm_peak_af:.2f} mT, bias {self._cfg.arm_bias:.3f} mT."
         )
+        with scope(self, Channel.ARM_BIAS, "simulation_arm", child=True) as operation_id:
+            field_event(self, "request", FieldKind.ARM_BIAS, FieldPhase.REQUESTED, operation_id,
+                        kind=ValueKind.REQUESTED, bias_mT=self._cfg.arm_bias)
+        with scope(self, Channel.AF_AXIAL, "simulation_arm_af", child=True) as operation_id:
+            field_event(self, "request", FieldKind.AF_AXIAL, FieldPhase.REQUESTED, operation_id,
+                        kind=ValueKind.REQUESTED, target_mT=self._cfg.arm_peak_af)
         return self._status
 
     def reset_field(self) -> str:
@@ -907,6 +939,10 @@ class AfDemagNoCommBackend(_BaseBackend, AfDemagBackend):
             f"AF requested: {command.field_mT:.3g} mT, "
             f"{command.sine_freq_hz:.3g} Hz, settle {command.settle_s:.3g} s."
         )
+        field = af_kind(command.calibrated_ramp.coil) if command.calibrated_ramp is not None else FieldKind.AF_AXIAL
+        with scope(self, Channel[field.name], "simulation_af", child=True) as operation_id:
+            field_event(self, "request", field, FieldPhase.REQUESTED, operation_id, kind=ValueKind.REQUESTED,
+                        target_mT=command.field_mT)
         return self._status
 
     def reset_field(self) -> str:
@@ -975,6 +1011,10 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         return self.apply_calibrated_af(command.calibrated_ramp)
 
     def apply_calibrated_af(self, ramp) -> str:
+        self.apply_calibrated_af_result(ramp)
+        return self._status
+
+    def apply_calibrated_af_result(self, ramp, *, capture_monitor_peak=False):
         if self._controller is None or AdwinRampRequest is None:
             raise HardwareError("AF ADwin backend is not connected.")
         from .af_treatment import plan_calibrated_af_ramp
@@ -996,25 +1036,39 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         )
         payload = _adwin_ramp_request_payload(request)
         self._communication_logger.sent(payload, detail=f"AF treatment {ramp.label}; coil={ramp.coil}; calibration={ramp.calibration_source}")
+        options = {"should_cancel": self._halt_check} if self._halt_check is not None else {}
+        if capture_monitor_peak:
+            options["capture_monitor_peak"] = True
         try:
-            options = {"should_cancel": self._halt_check} if self._halt_check is not None else {}
-            self._last_result = self._controller.run_ramp(request, **options)
+            self._last_result = self._run_observed_ramp(request, ramp.field_mT, options)
             result_payload = _adwin_ramp_result_payload(self._last_result)
         except Exception as exc:
             self._status = f"AF treatment failed: {exc}"
-            self._communication_logger.error(
-                f"AF treatment {ramp.label} failed: {exc}", payload=payload
-            )
+            self._communication_logger.error(f"AF treatment {ramp.label} failed: {exc}", payload=payload)
             raise
-        self._communication_logger.received(
-            result_payload,
-            detail=f"AF treatment {ramp.label} completed",
-        )
+        self._communication_logger.received(result_payload, detail=f"AF treatment {ramp.label} completed")
         self._status = (
             f"AF completed: {ramp.field_mT:.3g} mT on {ramp.coil}, "
             f"{ramp.frequency_hz:.3g} Hz."
         )
-        return self._status
+        return self._last_result
+
+    def _run_observed_ramp(self, request, target_mT, options):
+        # Shared ADwin is owned by calibration. Here "start" times the adapter
+        # call, including initialization, and is only a model time reference.
+        with scope(self, Channel[af_kind(request.active_coil).name], "af_ramp") as operation_id:
+            af_event(self, "request", request, FieldPhase.REQUESTED, operation_id,
+                     kind=ValueKind.REQUESTED, target_mT=target_mT)
+            af_event(self, "start", request, FieldPhase.UP, operation_id,
+                     kind=ValueKind.MODELLED, detail="Entered AF adapter", target_mT=target_mT)
+            try:
+                result = self._controller.run_ramp(request, **options)
+            except Exception as exc:
+                af_event(self, "fault", request, FieldPhase.FAULT, operation_id, ok=False, detail=str(exc))
+                raise
+            af_event(self, "result", request, FieldPhase.DOWN, operation_id, result=result, ok=True,
+                     target_mT=target_mT, monitor_captured=options.get("capture_monitor_peak", False))
+            return result
 
     def set_halt_check(self, check) -> None:
         self._halt_check = check
@@ -1027,7 +1081,8 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         request = plan_af_calibration_ramp(coil, drive_v, self._cfg)
         self._communication_logger.sent(_adwin_ramp_request_payload(request), detail=f"AF calibration · {coil}")
         try:
-            result = self._controller.run_ramp(request, should_cancel=cancelled, capture_monitor_peak=True)
+            result = self._run_observed_ramp(request, None,
+                                             {"should_cancel": cancelled, "capture_monitor_peak": True})
             self._communication_logger.received(_adwin_ramp_result_payload(result), detail=f"AF calibration · {coil}")
         except Exception as exc:
             self._communication_logger.error(f"AF calibration failed: {exc}")
@@ -1037,7 +1092,12 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
     def recover_field(self) -> str:
         if self._controller is None:
             raise HardwareError("AF ADwin backend is not connected.")
-        self._controller.recover_safe_field()
+        try:
+            self._controller.recover_safe_field()
+        except Exception as exc:
+            self._observe_field_reset(FieldPhase.FAULT, str(exc), ok=False)
+            raise
+        self._observe_field_reset(FieldPhase.OFF, "DAC zero and relays off verified", verified=True, ok=True)
         self._status = "AF processes stopped, ramp output zeroed and relay clear verified."
         self._communication_logger.info(self._status)
         return self._status
@@ -1052,6 +1112,7 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         try:
             relay_word = self._controller.set_af_relays("off", one_chan_on=True)
         except Exception as exc:
+            self._observe_field_reset(FieldPhase.FAULT, str(exc), ok=False)
             self._status = f"AF safe field reset failed: {exc}"
             self._communication_logger.error(
                 f"AF safe field reset failed: {exc}", payload=payload
@@ -1061,8 +1122,16 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
             _adwin_event_payload("set_af_relays_result", relay_word=int(relay_word)),
             detail="AF safe field reset confirmed",
         )
+        self._observe_field_reset(FieldPhase.RESET, "Relays off verified")
         self._status = "AF field reset confirmed."
         return self._status
+
+    def _observe_field_reset(self, phase, detail, *, verified=None, ok=None):
+        for field in (FieldKind.AF_AXIAL, FieldKind.AF_TRANSVERSE):
+            with scope(self, Channel[field.name], "af_reset") as operation_id:
+                event = "fault" if ok is False else "off" if verified else "relay_reset"
+                field_event(self, event, field, phase, operation_id,
+                            detail=detail, ok=ok, output_off_verified=verified)
 
     def status(self) -> str:
         return self._status
@@ -1333,11 +1402,15 @@ class SquidBackendAdapter(_BaseBackend, SquidBackend):
             calibration,
             self._baseline_raw,
         )
-        return (float(x_emu), float(y_emu), float(z_emu))
+        moment = (float(x_emu), float(y_emu), float(z_emu))
+        emit(self, "diagnostic_xyz", lambda stamp: SquidReading(stamp, role="diagnostic", moment_emu=moment))
+        return moment
 
     def read_raw_xyz(self) -> tuple[float, float, float]:
         self._ensure_connected()
-        return self.raw_client.read_xyz_raw()
+        raw = self.raw_client.read_xyz_raw()
+        emit(self, "diagnostic_raw", lambda stamp: SquidReading(stamp, role="diagnostic raw", dvm_v=tuple(raw)))
+        return raw
 
     def read_susceptibility(self) -> float:
         raise DiagnosticContractError(
@@ -1405,12 +1478,16 @@ class SusceptibilityBackendAdapter(_BaseBackend, SusceptibilityBackend):
         self._require_connected()
         reply = self._client.zero()
         self._status = "Susceptibility bridge zero confirmed."
+        emit(self, "bridge_zero", lambda stamp: SusceptibilityReading(stamp, phase="bridge_zero", ok=True, detail=reply))
         return reply
 
     def measure(self) -> float:
         self._require_connected()
         value = self._client.measure()
         self._status = f"Susceptibility bridge reading: {value:.9g}"
+        emit(self, "bridge_measure", lambda stamp: SusceptibilityReading(
+            stamp, phase="bridge_measure", scaled_raw=value, reported_units="bridge scaled", ok=True,
+        ))
         return value
 
     def disconnect(self) -> None:
@@ -1540,7 +1617,19 @@ class DCMotorNoCommBackend(_BaseBackend, DCMotorBackend):
             self._state.updown_pos = float(target)
         else:
             self._state.y_pos = float(target)
+        with scope(self, Channel[self._twin_axis(axis).name], "simulation_move", child=True) as operation_id:
+            emit(self, "request", lambda stamp: MoveIntent(
+                stamp, self._twin_axis(axis), operation_id, target_raw=target, command_raw=target,
+                move_mode=MoveMode.ABSOLUTE, velocity_native=speed,
+            ), kind=ValueKind.REQUESTED, operation_id=operation_id)
+            emit(self, "stopped", lambda stamp: AxisSample(
+                stamp, self._twin_axis(axis), final, MotionPhase.STOPPED, operation_id=operation_id,
+            ), operation_id=operation_id)
         return (target, final, True)
+
+    @staticmethod
+    def _twin_axis(axis):
+        return {"Changer (X)": Axis.X, "Changer (Y)": Axis.Y, "Turning": Axis.TURN, "Up/Down": Axis.LIFT}[axis]
 
     def spin_turning(self, *, speed_rps: float, duration_s: float = 60.0) -> tuple[int, int, bool]:
         if speed_rps == 0:
@@ -1917,7 +2006,11 @@ class DCMotorBackendAdapter(_BaseBackend, DCMotorBackend):
             result = self._client.move_motor(axis_cfg, target, int(speed), wait_for_stop=bool(wait_for_stop))
             self._require_move_success(f"move {axis}", result)
             if wait_for_stop:
-                self._require_target(result)
+                try:
+                    self._require_target(result)
+                except Exception:
+                    self._client._observe_twin("proof", axis_cfg, result.final_position, False, "target verification")
+                    raise
             return result.target, result.final_position, result.success
 
         return self._run_motion('move_motor', names,
@@ -1952,6 +2045,12 @@ class DCMotorBackendAdapter(_BaseBackend, DCMotorBackend):
     def _changer_labels(self):
         return ('Changer (X)', 'Changer (Y)') if self.use_xy_table else ('Changer (X)',)
 
+    def set_twin_feed(self, feed):
+        super().set_twin_feed(feed)
+        hook = getattr(self._client, "set_twin_observer", None)
+        if hook is not None:
+            hook(MotorFeedObserver(feed, chain=not self.use_xy_table) if feed is not None else None)
+
     def _observe_stopped(self, names, observations, phase):
         from rapidpy_common.motor_diagnostic_safety import verify_stopped_in_place
         stopped, errors = {}, []
@@ -1960,6 +2059,9 @@ class DCMotorBackendAdapter(_BaseBackend, DCMotorBackend):
             stopped[name] = samples
             if failure:
                 errors.append(f'{name}: {failure}')
+            observer = getattr(self._client, "_twin_observer", None)
+            if observer is not None and samples:
+                self._client._observe_twin("proof", self._axes[name], samples[-1]["position_raw"], not failure, phase)
         observations.append(dict(phase=phase, axes=stopped))
         if errors:
             raise HardwareError('Stationary readbacks are unverified: ' + '; '.join(errors))
@@ -1971,12 +2073,16 @@ class DCMotorBackendAdapter(_BaseBackend, DCMotorBackend):
                 or self._client.check_internal_status(self._axes['Up/Down'], 4) != 1):
             raise HardwareError('Verify lift clearance and the live top switch before moving the changer.')
 
-    def _slot_from_readbacks(self, readbacks):
+    def _slot_from_readbacks(self, readbacks, *, observed=True):
         geometry = self._require_slot_geometry()
         if geometry.use_xy_table:
-            return geometry.slot_from_xy_counts(readbacks['Changer (X)'], readbacks['Changer (Y)'])
-        return geometry.slot_from_counts(readbacks['Changer (X)'],
-            alignment_offset=self._client.config.sample_hole_alignment_offset)
+            slot = geometry.slot_from_xy_counts(readbacks['Changer (X)'], readbacks['Changer (Y)'])
+        else:
+            slot = geometry.slot_from_counts(readbacks['Changer (X)'],
+                alignment_offset=self._client.config.sample_hole_alignment_offset)
+        if observed:
+            emit(self, "slot", lambda stamp: ChangerReading(stamp, observed_slot=slot))
+        return slot
 
     def _run_changer_motion(self, action, parameters, call):
         geometry = self._require_slot_geometry()
@@ -1990,6 +2096,10 @@ class DCMotorBackendAdapter(_BaseBackend, DCMotorBackend):
         observations.append(dict(phase=phase, switches=limits))
         if any(value not in {(0, 1), (1, 1), (1, 0)} for value in limits.values()):
             raise HardwareError('The original XY limit switches must give consistent binary readbacks.')
+        observer = getattr(self._client, "_twin_observer", None)
+        if observer is not None:
+            for name, switches in limits.items():
+                self._client._observe_twin("limits", self._axes[name], switches, phase)
         return limits
 
     def _legacy_hole_from_counts(self, counts):
@@ -2072,7 +2182,7 @@ class DCMotorBackendAdapter(_BaseBackend, DCMotorBackend):
         offset = self._client.config.sample_hole_alignment_offset
         target = geometry.chain_reference_counts(hole, offset)
         connection_id = self._client._connection_id
-        if self._slot_from_readbacks({'Changer (X)': target}) != hole:
+        if self._slot_from_readbacks({'Changer (X)': target}, observed=False) != hole:
             raise HardwareError('The chain reference counts must identify the confirmed slot.')
         names = ('Changer (X)', 'Up/Down')
         self._reference_connection_id = None
@@ -2091,6 +2201,7 @@ class DCMotorBackendAdapter(_BaseBackend, DCMotorBackend):
         result = self._run_changer_motion('reference_chain_slot',
             dict(slot=hole, target_counts=target, empty_rod_confirmed=True), reference)
         self._reference_connection_id = connection_id
+        emit(self, "reference_reset", lambda stamp: ChangerReading(stamp, observed_slot=result, reference_verified=True))
         return result
 
     @_guard_dc_motor_motion
@@ -2132,6 +2243,7 @@ class DCMotorBackendAdapter(_BaseBackend, DCMotorBackend):
 
         result = self._run_changer_motion('home_xy_to_center', {'empty_rod_confirmed': True}, reference)
         self._reference_connection_id = connection_id
+        emit(self, "reference_reset", lambda stamp: ChangerReading(stamp, reference_verified=True, transfer_phase="xy_home"))
         return result
 
     def move_xy_to_corner(self) -> tuple[int, int]:
@@ -2601,14 +2713,24 @@ class VacuumBackendAdapter(_BaseBackend, VacuumBackend):
                         session.start(enabled=False)
                     self.output_state_known = True
                     self._status = 'Vacuum valve and pump off commands acknowledged; no physical pressure telemetry.'
-            except Exception:
+                emit(self, "outputs", lambda stamp: VacuumReading(
+                    stamp, connected=True, pump_on=bool(on), valve_connected=bool(on),
+                    pressure_telemetry_available=False, detail="Command acknowledged",
+                ), kind=ValueKind.REQUESTED)
+            except Exception as exc:
                 self.output_state_known = False
+                emit(self, "fault", lambda stamp: VacuumReading(stamp, fault=True, detail=str(exc)))
                 raise
             finally:
                 self._operation_active = False
 
     def recover_release(self):
         self.set_pump(False)
+
+    def set_twin_feed(self, feed):
+        super().set_twin_feed(feed)
+        if self._queue_binding is not None:
+            self._queue_binding._twin_feed = feed
 
     def queue_station_binding(self):
         from .queue_vacuum import queue_vacuum_binding
@@ -2691,13 +2813,21 @@ class VacuumBackendAdapter(_BaseBackend, VacuumBackend):
         controller = self._require_controller()
         # Diagnostic operations use the historical combined-output interface.
         # Queue transfers use the validated native transport and split states.
-        return bool(controller._motor_powered if self._queue_binding is not None else controller.is_enabled)
+        powered = bool(controller._motor_powered if self._queue_binding is not None else controller.is_enabled)
+        emit(self, "pump_status", lambda stamp: VacuumReading(
+            stamp, connected=True, pump_on=powered, pressure_telemetry_available=False,
+        ), kind=ValueKind.REQUESTED)
+        return powered
 
     def is_valve_connected(self) -> bool:
         if not self.output_state_known:
             raise HardwareUnavailableError('Vacuum output state has not been acknowledged in this session.')
         controller = self._require_controller()
-        return bool(controller._valve_connected if self._queue_binding is not None else controller.is_enabled)
+        connected = bool(controller._valve_connected if self._queue_binding is not None else controller.is_enabled)
+        emit(self, "valve_status", lambda stamp: VacuumReading(
+            stamp, connected=True, valve_connected=connected, pressure_telemetry_available=False,
+        ), kind=ValueKind.REQUESTED)
+        return connected
 
     def read_pressure(self) -> float:
         self._require_controller()

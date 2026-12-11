@@ -6,6 +6,9 @@ All physical interfaces are injected; this module never opens hardware.
 """
 from __future__ import annotations
 
+from .twin.model import Channel, ValueKind, WorkflowReading
+from .twin.producers import af_kind, emit, scope
+
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import math
@@ -235,7 +238,9 @@ def write_af_treatment_record(path: str | Path, record: AfTreatmentRecord) -> Pa
 
 class AfTreatmentService:
     def __init__(self, adapter, vertical, turning, *, should_cancel: Callable[[], bool] | None = None,
-                 sleep: Callable[[float], None] = time.sleep, clock=None, bias_adapter=None, bias_mT=None):
+                 sleep: Callable[[float], None] = time.sleep, clock=None, bias_adapter=None, bias_mT=None,
+                 twin_feed=None):
+        self._twin_feed = twin_feed
         self.adapter, self.vertical, self.turning = adapter, vertical, turning
         self.should_cancel = should_cancel or (lambda: False)
         set_halt_check = getattr(adapter, "set_halt_check", None)
@@ -252,14 +257,29 @@ class AfTreatmentService:
         phases, safe_errors = [], []
         completed, error, motion_started = 0, "", False
         def phase(name, operation, *, motion=False):
+            channel = Channel[af_kind(plan.passes[0].ramp.coil).name] if plan.passes else Channel.WORKFLOW
+            with scope(self, channel, name, child=True) as operation_id:
+                emit(self, f"phase_enter:{name}", lambda stamp: WorkflowReading(
+                    stamp, run_id=run_id, sample_id=sample_id, label=plan.label, phase=name,
+                ), kind=ValueKind.REQUESTED, operation_id=operation_id)
+                return complete_phase(name, operation, motion, operation_id)
+
+        def complete_phase(name, operation, motion, operation_id):
             try:
                 result = operation()
                 if motion and (not result.ok or not math.isfinite(float(result.actual))):
                     raise RuntimeError(result.detail or f"Unverified motion: target={result.target}, actual={result.actual}")
                 phases.append(AfTreatmentPhase(name, True, self.clock().isoformat()))
+                emit(self, f"phase_exit:{name}", lambda stamp: WorkflowReading(
+                    stamp, run_id=run_id, sample_id=sample_id, label=plan.label, phase=name, confirmed=True,
+                ), operation_id=operation_id)
                 return result
             except Exception as exc:
                 phases.append(AfTreatmentPhase(name, False, self.clock().isoformat(), str(exc)))
+                emit(self, f"phase_exit:{name}", lambda stamp: WorkflowReading(
+                    stamp, run_id=run_id, sample_id=sample_id, label=plan.label,
+                    phase="error", confirmed=True, detail=f"{name}: {exc}",
+                ), operation_id=operation_id)
                 raise
         def cancelled():
             if self.should_cancel():

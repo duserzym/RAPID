@@ -32,6 +32,9 @@ Design notes that matter for parity and safety
 """
 from __future__ import annotations
 
+from .twin.model import Channel, SquidEventKind, SquidReading
+from .twin.producers import emit, scope, squid_event
+
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -341,6 +344,7 @@ class BracketedAcquisitionService:
         cancel_check: Callable[[], bool] | None = None,
         motion_capture: Any | None = None,
         observation_sink: Callable[[SquidObservation, float], None] | None = None,
+        twin_feed=None,
     ) -> None:
         self._transport = transport
         self._vertical = vertical
@@ -351,6 +355,7 @@ class BracketedAcquisitionService:
         self._cancel_check = cancel_check
         self._motion_capture = motion_capture
         self._observation_sink = observation_sink
+        self._twin_feed = twin_feed
         self._capturing = False
 
     def set_cancel_check(self, check):
@@ -545,6 +550,20 @@ class BracketedAcquisitionService:
         cfg = self._config
         log = _CommandLog(self._clock)
         started_iso = self._clock.now().isoformat()
+        with scope(self, Channel.SQUID, "recovery", child=True) as operation_id:
+            if validation is not None and not validation.valid:
+                squid_event(self, SquidEventKind.DISCONTINUITY, operation_id=operation_id,
+                            detail=validation.reason)
+            squid_event(self, SquidEventKind.RECOVERY_STARTED, operation_id=operation_id)
+            try:
+                record = self._recover_flux(validation, attempt, cfg, log, started_iso)
+            except Exception as exc:
+                squid_event(self, SquidEventKind.RECOVERY_FAILED, operation_id=operation_id, detail=str(exc))
+                raise
+            squid_event(self, SquidEventKind.RECOVERY_PASSED, operation_id=operation_id, detail=record.detail)
+            return record
+
+    def _recover_flux(self, validation, attempt, cfg, log, started_iso):
         try:
             self._turn_to(POSITION_ANGLES_DEG[0], log)
             self._lift_to(cfg.zero_position, cfg.zero_speed_index, log, "zero")
@@ -753,6 +772,14 @@ class BracketedAcquisitionService:
             observation.validate(max_age_s=cfg.max_observation_age_s)
         except ObservationIntegrityError as exc:
             raise TransportReadError(str(exc)) from exc
+        emit(self, "observation", lambda stamp: SquidReading(
+            stamp, latch_id=observation.latch_id, role=observation.role, range_label=observation.range_label,
+            counts=tuple(axis.counts for axis in observation.axes),
+            dvm_v=tuple(axis.dvm for axis in observation.axes),
+            moment_emu=tuple(value * cfg.range_factor for value in observation.calibrated_vector),
+            range_values=tuple(axis.range_value for axis in observation.axes),
+            lift_raw=observation.vertical_position, angle_deg=observation.turn_angle_deg,
+        ))
         if self._observation_sink is not None:
             try:
                 self._observation_sink(observation, cfg.range_factor)

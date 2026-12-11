@@ -6,6 +6,9 @@ import json
 import math
 import uuid
 
+from .twin.model import VacuumReading, ValueKind
+from .twin.producers import emit, feed_for
+
 from rapidpy_common.hardware_safety import HardwareSafetyError
 from rapidpy_common.queue_safety import QueueWorkflowSession, restart_vacuum_off_acknowledged
 from rapidpy_common.vacuum_diagnostic_safety import vacuum_binding
@@ -49,7 +52,8 @@ def queue_vacuum_binding(adapter):
 
 
 class QueueVacuumBinding:
-    def __init__(self, adapter, session):
+    def __init__(self, adapter, session, *, twin_feed=None):
+        self._twin_feed = twin_feed if twin_feed is not None else feed_for(adapter)
         self.adapter, self.session = adapter, session
         self.held = True  # An unqueried cached OFF value does not prove outputs off.
         self.error = ''
@@ -174,6 +178,7 @@ class QueueVacuumBinding:
         except Exception:
             self.error = 'Queue vacuum evidence could not be persisted; the original stage remains pending.'
             raise
+        self._observe_outputs(record)
         if record.error:
             raise HardwareSafetyError('Queue vacuum state remains unverified: ' + record.error)
         self.held = enabled or pump_ready
@@ -203,10 +208,19 @@ class QueueVacuumBinding:
         if result.safe_state_confirmed and not restart_vacuum_off_acknowledged(result.raw_acknowledgements):
             error = 'Valve or pump reply did not positively acknowledge OFF.'
             self.error = error
-            return replace(result, safe_state_confirmed=False, output_state_acknowledged=False, error=error)
+            result = replace(result, safe_state_confirmed=False, output_state_acknowledged=False, error=error)
         if result.safe_state_confirmed:
             self.shutdown_release = result
+        self._observe_outputs(result)
         return result
+
+    def _observe_outputs(self, record):
+        emit(self, "result", lambda stamp: VacuumReading(
+            stamp, connected=True, pump_on=record.pump_enabled if record.output_state_acknowledged else None,
+            valve_connected=record.valve_connected if record.output_state_acknowledged else None,
+            pressure_telemetry_available=False, fault=bool(record.error),
+            detail=record.error or "Command acknowledged",
+        ), kind=ValueKind.REQUESTED if record.output_state_acknowledged else ValueKind.OBSERVED)
 
     def _apply_outputs(self, controller, enabled, *, pump_ready=False):
         self.held = True

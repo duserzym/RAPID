@@ -68,8 +68,16 @@ class TwinFeed:
         return self._epoch
 
     @property
+    def provenance(self):
+        return self._provenance
+
+    @property
     def source_session(self) -> str:
         return self._session
+
+    @property
+    def geometry(self):
+        return self._store._state.snapshot.geometry
 
     @property
     def available(self) -> bool:
