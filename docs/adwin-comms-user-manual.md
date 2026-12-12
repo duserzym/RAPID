@@ -268,14 +268,17 @@ This is intended to make each loopback run documentable and repeatable.
 
 ## 7. User Interface Overview
 
-![ADwin Communication Tester overview](images/adwin-comms-overview.png)
+By default, **Controls** sits above **Console & Self-Test** on the left. **Loopback Signal Plot** fills the right column. Each column holds one or two cards.
 
-The window has two main vertical regions inside a horizontal splitter:
+![Default ADwin tester workspace with the safety strip above the cards](site/images/adwin-comms-workspace.png)
 
-- left side: control cards and console,
-- right side: loopback plot and hardware self-test results.
+- Drag a card by its header or six-dot grip. The maroon targets show where it can go. To put the console under the waveform, drag its header to **Below Loopback Signal Plot**. Drop on **Swap with** to exchange two cards. Press **Esc** to cancel.
+- Drag a thin divider to resize the cards. You can also press **Tab** to focus a divider, then use the arrow keys to move it 16 pixels at a time. **Home** resets just that divider.
+- Use **⌃** to fold a card to its header and **⌄** to expand it. On the plot, these buttons hide or show only the capture overview. Use **‹** on the top left card to fold the whole left column and **›** on the narrow strip to bring it back.
 
-The left side scrolls if the window is short. The right side uses a vertical splitter so the plot and self-test pane can be resized.
+The header, readouts, **Drive Limit**, **Stop Capture**, and **Recover Outputs Off** stay above the cards. When relay wiring needs confirmation, the amber warning and **Relay Wiring Setup** button stay there too.
+
+On exit, the tester saves the window size and position, card positions, divider settings, folded cards and column, and the selected control and console tabs. Older dock layouts and unreadable settings open with the defaults. Choose **View → Reset Layout** or press **Ctrl+Shift+R** to restore the default arrangement and tabs and clear the saved layout.
 
 ---
 
