@@ -4,6 +4,7 @@ import hashlib
 import json
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -41,7 +42,7 @@ class VrmIntegrationTests(unittest.TestCase):
             ("interval_spin read_delay_spin cal_x cal_y cal_z range_fact_spin", "setValue", "value", 0.0),
             ("spacing_combo unit_combo", "setCurrentText", "currentText", ""),
             ("ini_path_edit file_edit status_label", "setText", "text", ""),
-            ("port_combo refresh_btn connect_btn disconnect_btn start_btn stop_btn baseline_btn",
+            ("port_combo refresh_btn find_btn connect_btn disconnect_btn start_btn stop_btn baseline_btn",
              "setEnabled", "isEnabled", True),
         ):
             for name in names.split():
@@ -154,7 +155,7 @@ class VrmIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             handoff = write_vrm_launch_context(root, context=self._context(intended_output_dir=root))
-            live_csv = root / "vrm_log.csv"
+            live_csv = root / f"VRM_{date.today()}.csv"
             live_csv.write_bytes(b"existing live output\n")
             with (patch.dict("os.environ", {VRM_CONTEXT_ENV: str(handoff)}),
                   patch("vrm_logger.app.load_config") as load,
@@ -165,7 +166,10 @@ class VrmIntegrationTests(unittest.TestCase):
                 try:
                     self.assertIn("Simulated", window.windowTitle())
                     self.assertFalse(window.connect_btn.isEnabled())
-                    self.assertEqual(Path(window.file_edit.text()), live_csv)
+                    self.assertFalse(window.find_btn.isEnabled())
+                    window._find_squid()
+                    suggested = live_csv.with_stem(live_csv.stem + "_2")
+                    self.assertEqual(Path(window.file_edit.text()), suggested)
                     window.interval_spin.setValue(0.05)
                     window._take_baseline()
                     window._start_logging()
@@ -188,7 +192,7 @@ class VrmIntegrationTests(unittest.TestCase):
                 load.assert_not_called()
                 save.assert_not_called()
 
-            output, = (root / "SIMULATED").glob("*/vrm_log.csv")
+            output, = (root / "SIMULATED").glob(f"*/{suggested.name}")
             manifest, = output.parent.glob("*.vrm.json")
             payload = json.loads(manifest.read_bytes())
             self.assertTrue(payload["provenance"]["simulated"])
@@ -209,6 +213,8 @@ class VrmIntegrationTests(unittest.TestCase):
                 window = self._make_window()
                 try:
                     self.assertIn("VRM launch blocked", window.status_label.text())
+                    self.assertFalse(window.find_btn.isEnabled())
+                    window._find_squid()
                     self.assertFalse(window.connect_btn.isEnabled())
                     self.assertFalse(window.baseline_btn.isEnabled())
                     window._connect()

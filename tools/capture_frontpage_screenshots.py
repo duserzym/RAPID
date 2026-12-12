@@ -111,7 +111,7 @@ def capture_gaussmeter(app: QtWidgets.QApplication) -> None:
 
 def capture_vrm_logger(app: QtWidgets.QApplication) -> None:
     log("capture_vrm_logger:start")
-    window = VrmLoggerWindow()
+    window = VrmLoggerWindow(force_simulated=True, persist_layout=False)
     if window.port_combo.findText("COM10") < 0:
         window.port_combo.addItem("COM10")
     window.port_combo.setCurrentText("COM10")

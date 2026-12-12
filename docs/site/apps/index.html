@@ -529,10 +529,12 @@
         ],
         description: [
           "Provides configurable log/linear time stepping, live axis monitoring, and INI-backed calibration loading.",
-          "Useful both for measurement runs and for validating SQUID serial communications before a full experiment."
+          "In the source version, hardware startup checks the saved VRM port, the RAPID SQUID port and then other available ports at 1200 baud, 8N1. It skips busy ports and ports assigned to other devices. The logger connects when both X-axis replies are numeric. Use Find SQUID to retry or select the port and click Connect.",
+          "The CSV field suggests VRM_YYYY-MM-DD.csv in the previous folder and adds _2, _3 and so on to avoid existing files. Type a name or use Choose CSV. After midnight, Start Logging refreshes an untouched suggestion."
         ],
         launch: "conda activate paleomag\npython RapidPy/vrm_logger/main.py",
         notes: [
+          "<strong>Discovery and dated filenames · tested with simulated ports.</strong> Take Baseline and Start Logging remain manual. No-Communication practice skips discovery and saves each session under SIMULATED.",
           "<strong>Startup and closeout · bench-tested with simulated hardware.</strong> The logger keeps no startup recovery record. Close stops the baseline or run, waits for it to finish, and checks SQUID serial port release. Select Retry or Cancel if the port remains open. After Close anyway, confirm the port is available before reconnecting.",
           "Uses the legacy Paleomag_v3.INI layout for calibration values.",
           "Runs independently from the system shell."

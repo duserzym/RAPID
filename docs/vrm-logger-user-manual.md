@@ -73,13 +73,17 @@ python main.py
 ```
 
 **From a built executable (if available):**  
-Double-click `RapidPy_VRM_Logger.exe` in the application folder.
+Open **RapidPy VRM Decay Logger** from the Windows Start menu or run `RapidPyVRM.exe`.
 
 The app opens with the last-used settings restored. The INI calibration is auto-applied on first launch if `VB6\Paleomag_v3.INI` is available. The Windows build keeps a copy of bundled calibration files under `%LOCALAPPDATA%\RAPID\vrm\calibration`.
 
 ### Startup and closing
 
-The logger keeps no unfinished-operation record and has no **Recover now** step. When you close it, it stops a baseline read or acquisition and waits for that work to finish before releasing the SQUID serial port. It finalizes the session files during shutdown.
+In hardware mode the logger searches for the SQUID in the background. Wait for **Found SQUID on COMx - connected** before taking a baseline. You must start the baseline and the run yourself, even if an old shortcut includes `--autostart`.
+
+For practice, enable No-Communication in RAPID and open **Diagnostics → VRM Data Collection**. The simulated logger skips serial discovery and leaves the hardware controls disabled.
+
+The logger keeps no unfinished-operation record and has no **Recover now** step. Closing cancels a search, baseline read or acquisition and waits for the worker to finish before releasing the port. The logger finalizes any session files during shutdown.
 
 If the port fails to close, **Retry** tries again and **Cancel** keeps the window open. If you choose **Close anyway (outputs NOT verified)**, have the station operator confirm that the SQUID port is available before connecting from another app.
 
@@ -99,9 +103,9 @@ The window uses a **resizable horizontal splitter** — drag the handle between 
 
 ### Serial Port
 
-A dropdown listing all currently enumerated COM ports on the system. The last-used port is pre-selected on startup.
+The search tries the last connected VRM port, the station's `squid.port`, then the other available ports. It skips ports assigned to other devices in the RAPID settings file (`RAPID_CONFIG` or `~/.rapid/config.json`) and moves past busy ports. It checks each candidate at most once within about ten seconds. The logger latches the readings and checks for numeric X count and data replies at 1200 baud, 8N1. The console shows the result for each port.
 
-**Refresh Ports** — re-scans COM ports without restarting the app. Use this after plugging in a USB-serial adapter.
+If you see **SQUID not found - choose the port and Connect**, check the cable and whether another program has the port open. **Find SQUID** repeats the search while disconnected. To connect manually, click **Refresh** to update the list, select the known SQUID port and click **Connect**.
 
 ---
 
@@ -191,7 +195,11 @@ RangeFact=0.00001
 
 ### CSV Output
 
-A text field showing the path to the output CSV file. Click **Choose CSV** to browse or type a path directly.
+On startup the logger suggests `VRM_YYYY-MM-DD.csv` in the previous output folder. The first launch uses the working directory. The date comes from the station's local clock. If the name already exists, the logger tries `_2.csv`, `_3.csv` and so on.
+
+Type a path or click **Choose CSV** to keep your choice for the session. If midnight passes, **Start Logging** updates an untouched suggestion to the new date. A running session keeps writing to its original file.
+
+Practice sessions use the same naming rule in the folder supplied by RAPID. Each run writes its CSV and manifest under `SIMULATED/<session ID>/` in the selected folder.
 
 The folder is created automatically if it does not exist when logging starts.
 
@@ -337,7 +345,7 @@ This is the step-by-step procedure for a typical VRM decay experiment.
 2. Choose an **Interval** (e.g. 1 s) and **Step Scale** (Log for VRM).
 3. Set **Display Units** to **Moment**.
 4. Verify the **CSV Output** path is set to where you want the data file saved.
-5. Select the correct **Serial Port** and click **Connect**.
+5. Confirm the connected port in the status line. If discovery failed, select the correct **Serial Port** and click **Connect**.
 
 ### Step 2 — Take a baseline
 
@@ -435,7 +443,7 @@ This formula matches the VB6 RAPID implementation in `frmSquid.frm` (`Calibrate(
 
 ## 10. Configuration Persistence
 
-The app saves its current settings to `~/.rapidpy_vrm_config.json` (your user home directory) on every close. On the next launch, these settings are restored:
+In hardware mode the app saves the port on connection and the remaining settings on close in `~/.rapidpy_vrm_config.json`. Practice sessions leave these settings alone.
 
 | Setting saved | Notes |
 |---|---|
@@ -446,7 +454,7 @@ The app saves its current settings to `~/.rapidpy_vrm_config.json` (your user ho
 | X/Y/Z Calibration | Per-axis calibration constants |
 | Range Factor | The RangeFact scalar |
 | Cal INI File path | Path to the last-loaded INI |
-| CSV Output path | Last-used CSV output path |
+| CSV Output folder | The next launch suggests a fresh dated name in this folder |
 | Window geometry | Window size and position |
 
 The baseline is **not** persisted — it must be taken fresh at the start of each session.
@@ -495,7 +503,7 @@ This creates `assets\vrm_icon.png` which is bundled by PyInstaller.
 
 ### "Not Connected" warning when clicking Take Baseline or Start Logging
 
-Click **Connect** first. The COM port must be open before any serial communication is attempted.
+Wait for discovery to finish. If the SQUID is still disconnected, try **Find SQUID** or select the correct port and click **Connect**.
 
 ### Baseline pills show unreasonably large values
 

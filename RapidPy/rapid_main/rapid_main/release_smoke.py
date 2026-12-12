@@ -333,7 +333,7 @@ def _check_vrm_practice(app, root):
             print(window.console_output.toPlainText(), file=sys.stderr)
             return False
         manifest = json.loads(manifests[0].read_bytes())
-        csv_path = manifests[0].with_name("vrm_log.csv")
+        csv_path = manifests[0].with_name(Path(manifest["output_csv"]).name)
         return (manifest["provenance"]["simulated"] is True and manifest["outcome"] == "operator_stopped"
                 and manifest["row_count"] >= 2 and manifest["output_sha256"] == file_sha256(csv_path))
     finally:
