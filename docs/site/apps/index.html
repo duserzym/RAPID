@@ -660,13 +660,14 @@
           ["Config", "JSON port assignments"]
         ],
         description: [
-          "Enumerates visible COM ports, probes supported RAPID device protocols, and records machine-specific assignments.",
+          "The normal launch enumerates visible COM ports and probes supported RAPID device protocols.",
           "For a powered Bartington MS2 over RS-232, select its port and use Test MS2 on selected port to request a reading and confirm the serial settings. The MS2 test is a bench diagnostic."
         ],
         launch: "conda activate paleomag\npython RapidPy/com_port_mapper/main.py",
         notes: [
           "<strong>Startup and closeout · bench-tested with simulated hardware.</strong> The startup scan skips active probes if the safety banner names an unfinished operation. Recover in the app it names, then scan again. Close stops the probes and checks port release. Retry a failed release before using the port in another app.",
           "Open RapidPy COM Port Mapper from the RapidPy Start menu folder. The MS2 test requires the meter's Measure/Zero toggle to be centered.",
+          "<strong>Offline 2G tray editor · bench source.</strong> Save the imported XY map in RAPID No-Comm mode and close RAPID. Run <code>python RapidPy/com_port_mapper/main.py --tray-ports</code> from the source root to check duplicates and set SQUID and four separate motor ports without probing. Save sets SQUID to 1200 N,8,1 and motors to address 16 at 57600 N,8,2. Check physical labels independently.",
           "No separate manual exists yet; the README is the current operating guide."
         ],
         links: [
@@ -842,6 +843,8 @@
         notes: [
           "<strong>Startup and closeout · bench-tested with simulated hardware.</strong> In rapid-main, startup attempts only Clean Coils and DC Motors recovery, using connected backends in Hardware mode while idle. Follow the banner to the named app or panel. Queue and treatment recovery require operator action. A pending RAPID record can prompt for Retry, Close anyway or Cancel on shutdown. After Close anyway, have the station operator verify outputs before use. In System Shell, select Open on the banner to launch the owning app.",
           "For integrated diagnostics, install RapidPy and launch rapid-main. In Hardware mode with the station INI and MCC Universal Library for Windows, open Diagnostics → Vacuum and choose Release / all vacuum outputs OFF. Secure any specimen independently before release.",
+          "<strong>Supervised tray NRM · simulated hardware only so far.</strong> In the reviewed rapid-main source, use Sample Queue → Run Queue. With both pulse axes disabled, no pulse relay board and no IRM role in confirmed wiring, a named operator can confirm supply isolation for each NRM-only run. Other queues still require native pulse cutoff. ARM and AF shutdown checks remain mandatory.",
+          "For sensorless vacuum, the bench plan specifies dated approval and MCC pump and valve readbacks. Watch the first pickups directly. Output levels cannot prove grip.",
           "The action verifies MCC valve and pump OFF and can clear an interrupted vacuum stage. The queue still requires station recovery. PCI-DAS6030 bench verification is pending. With an empty rod and the station idle, use Diagnostics → Read Configured DAQ Channel to check AUX bits 5, 6 and 2 (DO-0-CH5, DO-0-CH6 and DO-0-CH2).",
           "In rapid-main, Settings → AF Demag shows station relay wiring. Confirm wiring in the ADwin tester before live AF treatment or calibration. RAPID main loads confirmed changes when idle. The source update was tested with fakes.",
           "Desktop pilot in the integration source. In rapid-main, open Calibration Center → Automated calibration, or Diagnostics → AF Field Calibration. Choose AF coil curve or Verify AF curve, select axial or transverse, and review the plan before confirming the probe. No-Comm runs use simulated data. Applying an approved live curve saves settings and closes RAPID.",
@@ -854,6 +857,7 @@
           ["App source folder", "RapidPy/system_shell", "https://github.com/duserzym/RAPID/tree/main/RapidPy/system_shell"],
           ["README", "RapidPy/system_shell/README.md", "https://github.com/duserzym/RAPID/blob/main/RapidPy/system_shell/README.md"],
           ["MCC vacuum release and DAQ readback", "Operator instructions for rapid-main", "https://github.com/duserzym/RAPID/blob/main/docs/queue-vacuum-binding.md"],
+          ["Supervised tray NRM bench plan", "Offline port setup, approvals and pickup checks", "https://github.com/duserzym/RAPID/blob/main/docs/monday-nrm-bench-plan-2026-12-14.md"],
           ["Automated calibration design", "Hirst profile setup and AF station requirements", "https://github.com/duserzym/RAPID/blob/main/docs/design/automated-calibration.md#hirst-profile-setup"],
           ["AF firing history and readback guard", "Commissioning and recorded evidence", "https://github.com/duserzym/RAPID/blob/main/docs/design/af-firing-history.md"],
           ["Instrument Twin design", "Passive desktop view and Companion payload", "https://github.com/duserzym/RAPID/blob/main/docs/design/digital-twin.md"]

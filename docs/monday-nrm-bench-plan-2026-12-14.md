@@ -33,12 +33,42 @@ the [checklists](hardware_acceptance_checklists_2026-07-15.md) and the
    Use a named operator, fresh writable data and backup folders separate from VB6, and
    **Save Settings**. Require simulated labels and `SIMULATED/SIMULATION.txt`.
    Verify the disconnected hardware test blocks with no simulated fallback.
-5. The saved main profile has COM1 twice, 9600 baud for SQUID, no motor map and zero lift
-   targets. Review **Settings → Import VB6 INI…** with the approved station INI offline.
-   Recheck mode after import. Compare settings with the trace before **Save Settings**.
-   Verify folder paths, all three signed calibration factors, 1×, settling and the
-   actual shared relay confirmation. Turn off automatic pump start, idle SQUID watch,
-   motion capture and susceptibility. Keep the INI private.
+5. **Owner's offline checklist (12 December decisions).** The saved profile has COM1
+   twice, SQUID at 9600, no motor map and zero lift targets. Keep the INI private.
+
+   - [ ] In RAPID **Settings → Import VB6 INI…**, review the approved station file.
+     Check the XY motor map, controller calibration, empty 46, lift targets and signed
+     axis factors against the trace. Use Settings or the INI for these. Mapper cannot
+     set them. Verify blank vacuum port, both MCC lines, 1×, settling and folders.
+     Disable automatic pump start, idle SQUID watch, motion capture and susceptibility.
+     Recheck No-Comm, **Save Settings**, then close RAPID.
+   - [ ] From the reviewed source root run
+     `python RapidPy/com_port_mapper/main.py --tray-ports` with the RAPID environment.
+     Require **Offline 2G tray ports**. The normal Mapper shortcut automatically probes
+     devices. Avoid it here. Compare the Windows list with the physical inventory above.
+   - [ ] Set SQUID COM1 and X/Y/Lift/Turn COM3/4/5/6 respectively. **Save tray ports**
+     sets SQUID 1200 N,8,1 and all four QuickSilver axes @16, 57600 N,8,2.
+     Resolve any duplicate warning first. The check includes enabled vacuum and
+     susceptibility ports. It cannot verify device identity or detect another open client.
+     Reopen offline to verify the saved values. Standalone diagnostic profiles are separate.
+   - [ ] With RAPID closed, the owner can merge these keys into the **existing**
+     `vacuum` object in the active RAPID JSON profile. Replace the placeholder with
+     the actual approver's name. Keep the existing MCC bindings and threshold 20.
+
+     ```json
+     {
+       "output_only_approved": true,
+       "output_only_approver": "<actual approver name>",
+       "output_only_date": "2026-12-12"
+     }
+     ```
+
+     Approval defaults off. Both MCC bits must read back correctly. This gives no
+     pressure or grip measurement. Require **Vacuum has no grip sensor - watch the first pickups**.
+   - [ ] Confirm the shared relay file in the ADwin tester against actual wiring.
+     For this NRM-only route require both pulse axes disabled, `pulse_irm.relay_board=-1`,
+     no IRM bit in confirmed wiring and the supply physically off or disconnected.
+     Verify AF and ARM shutdown independently. Stop on any discrepancy.
 6. For each test use the §1 record with UTC times, operator, machine, build and config hash,
    expected result, device identity, verbatim commands/replies, observed result, file paths,
    verdict and signature. Save screenshots and logs in a dated bench folder. Use approved
@@ -155,9 +185,8 @@ the approved status-only method or stop. A fresh start can also recover an owned
 **Hold here** until the owner signs off on M1–M9, zero stability, discontinuity rejection,
 ten stable blank blocks and reference comparison (§§5–8). Use the approved qualification
 setup for fault tests, never an improvised obstruction or a specimen at risk.
-Also require a verified empty 46, a dummy pickup/return, approved grip monitoring and
-the mandatory field cutoff checks. The current import lacks the pulse cutoff backend,
-and the pressure threshold blocks this MCC-only map. Never bypass these gates.
+Also require a verified empty 46, a dummy pickup/return, continuous observation of
+grip and release, and the §1 approvals and field checks. The operator must be present.
 
 1. Use a fresh test ID and one expendable specimen for the first automatic pickup.
    Manually seat it in the registered cup only when prompted in step 3.
@@ -166,7 +195,10 @@ and the pressure threshold blocks this MCC-only map. Never bypass these gates.
    Use a reviewed index for reference metadata. Choose **Ascending**, **Reload Position →
    Leave at end**, **Final Position → Return to start**. **Export** the reviewed queue.
 3. Start empty. **Run Queue → Confirm empty control rod** only after inspection.
-   Expect cutoff, pump on with valve closed, lift and XY reference and a loading park.
+   Confirm **the pulse IRM supply is off / disconnected** only after checking it.
+   The answer defaults to No on every start, including reruns. Decline if unsure.
+   Expect ARM and AF cutoff with relay readback, pump on with valve closed, lift
+   and XY reference and a loading park. Watch the first pickups directly.
    Wait for **Load specimen tray** before loading. Check every cup, orientation and
    empty 46. Confirm only when secured and hands clear. Expect a blank at 46, pickup,
    return above 46, two zeros bracketing four turns, original cup return and release.
@@ -177,6 +209,8 @@ and the pressure threshold blocks this MCC-only map. Never bypass these gates.
    specimen folder including the specimen file, `.rmg`, `measurements.txt`, `specimens.txt`,
    `communication.tsv`, `provenance.json`, `workflow_summary.json` and `artifact_index.json`.
    Require matching IDs, one NRM, no abort/error, complete hashes and no simulated flag.
+   Match `pulse_irm_confirmation` in both JSON reports to the journal's
+   `plan.startup` entry, including operator, UTC time, config hash and queue run ID.
 5. Only after review, repeat with two new IDs in adjacent approved cups. Watch the handoff
    and verify two distinct complete folders. Then repeat for the mapped tray with new IDs.
    Keep 46 empty. **Repeat (weak samples)** adds a blank every eight rows. Reconcile

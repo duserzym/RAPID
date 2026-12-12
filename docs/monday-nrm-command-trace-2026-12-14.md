@@ -1,6 +1,6 @@
 # RAPID tray NRM command and readiness review
 
-Source review and guarded tests on 11 December 2026 for the [Monday bench plan](monday-nrm-bench-plan-2026-12-14.md).
+Source review and guarded tests updated 12 December 2026 for the [Monday bench plan](monday-nrm-bench-plan-2026-12-14.md).
 This is a command inventory for reviewing transcripts. Never send these strings by hand.
 The port map is the legacy configuration. Only the reported ADwin/AF work has physical evidence here.
 No station settings were saved, devices opened or executables built.
@@ -13,6 +13,9 @@ No station settings were saved, devices opened or executables built.
   no data, sample or backup folder, zero lift coordinates, empty motor bindings and no XY map.
   SQUID is COM1 at **9600**, four samples, 1.5 s settle and unity axis factors. Vacuum is
   **also COM1** at 9600 with no MCC map. Do not simply switch to Hardware.
+  After offline INI import, [COM Port Mapper](../RapidPy/com_port_mapper/README.md)
+  with `--tray-ports` edits the RAPID XY profile without probing. It checks for duplicate
+  tray ports and sets fixed SQUID and motor rates. The normal scanner actively probes.
 * [Settings → Import VB6 INI](../RapidPy/rapid_main/rapid_main/legacy_ini.py) merges into the current profile.
   It is not a live link. A read-only in-memory import of `VB6/settings/Paleomag_v3.INI`
   gave the values below. Never attach the INI, full settings or credentials to evidence.
@@ -70,7 +73,7 @@ SQUID connection is deferred until acquisition. Startup success alone cannot pro
 | XY | `motor_station.use_xy_table=true`, `xy_home=[-3,-2]`, `xy_positions` 1–100, `hole_slot=46` at [0,39]. All 100 targets round-tripped uniquely in software. `motor_station.controller` slot_min/max 1/100, one_step −1010.1010101, changer_speed 10000000, fixed acceleration 483184. XY uses both coordinates, tolerance 0.02 × absolute step per axis. |
 | Z | `motion.zero_pos/meas_pos/sample_top/sample_bottom` = −50000/−97500/−2000/−5000. Controller lift_speed_slow/normal/fast 25000000/35000000/35000000, lift_acceleration 50000. `motor_station.lift_counts_per_cm=961`, lift_min_counts −120000, lift_floor_counts −148955. These last two values are **not** general queue travel interlocks. |
 | Turn | Controller turning_motor_full_rotation −8000, turning_motor_1rps 16000000, turner_speed 3000000, acceleration 4831 at this speed. Absolute targets 0, +2000, +4000, +6000, +8000, modulo tolerance 5°. No spin. Verify physical zero first. |
-| Vacuum | `vacuum.enabled`, blank `port` from COMPortVacuum=−1, `mcc_outputs` pump [0,1,5], valve [0,1,6]. Every change writes then reads the same bit. True commands ON. No serial commands on this map. CH7 VacuumToggleB is not used by this path or VB6 frmVacuum's valve routine. Confirm its disposition. No pressure or grip sensor. `warn_threshold=20` blocks startup. Zero explicitly accepts output-only operation and requires an owner decision. |
+| Vacuum | `vacuum.enabled`, blank `port` from COMPortVacuum=−1, `mcc_outputs` pump [0,1,5], valve [0,1,6]. Every change writes then reads the same bit. True commands ON. No serial commands on this map. CH7 VacuumToggleB is not used by this path or VB6 frmVacuum's valve routine. Confirm its disposition. With no pressure sensor, keep `warn_threshold=20`. Startup requires `vacuum.output_only_approved=true`, `output_only_approver`, `output_only_date` (see plan §1) and both MCC bindings. The stage records approval and checks both outputs. A mismatch blocks progress. Observe grip directly. |
 | SQUID | `squid.port=COM1`, baud 1200 N,8,1, range_label 1×, settle_time 1 s after import, 1 s serial read/write timeout. `calibration.cal_x/cal_y/cal_z` 2.2792/−2.294/1.6717, range_factor 1e−5. Verify with a reference. Leave motion_capture_enabled off. |
 
 Protocol sources include [motor transport](../RapidPy/rapidpy_common/hardware.py),
@@ -90,16 +93,23 @@ charging, firing, bias application or AF ramp is requested. A run still writes f
    `Get_Par(-100+n)` for processes 1–10, stops running processes, rereads and zeros DACs 1 and 2.
    Relay clearing waits for discharge. No reboot. Optional `cooler_enabled` drives and checks
    `cooler_output` [0,1,2] at run start/stop. Import leaves it disabled.
-3. [Pulse cutoff](../RapidPy/rapid_main/rapid_main/pulse_circuit.py) uses `pulse_irm` board 0,
+3. When required, [pulse cutoff](../RapidPy/rapid_main/rapid_main/pulse_circuit.py) uses `pulse_irm` board 0,
    voltage_range 100, dac_channel 1 zero, digital_port 1 fire_bit 1 high, trim_bit 3 per
    trim_on_high (false), capacitor_adc_channel 0 divided by feedback_v_per_capacitor_v 0.01998.
    Three stable readings ≤ discharged_max_v 10, poll_s 0.1, discharge_timeout_s 30.
    After successful cutoff, set/read ADwin digital word zero and reverify AF including relays.
-4. **Blocker** — the [backend](../RapidPy/rapid_main/rapid_main/hardware_contracts.py) constructs
-   these adapters conditionally. The INI enables AF/ARM but disables both pulse axes.
-   The imported `pulse_irm.relay_board` stays −1 and fails binding validation even for cutoff.
-   The queue requires a native pulse circuit. Owner must establish actual circuitry and approve
-   a cutoff-only configuration or engineering change. Do not enable treatments to get past this.
+4. **Monday NRM-only exception.** With both pulse axes disabled, relay board −1 and
+   confirmed shared wiring containing no IRM role, the [backend](../RapidPy/rapid_main/rapid_main/hardware_contracts.py)
+   can omit step 3 for explicit NRM-only measurements. The supported labels are
+   `NRM`, `NRM-X`, `NRM-Y` and `NRM-Z`. Monday uses only `NRM`. Any field step, unknown label,
+   pulse enablement or IRM wiring still requires native cutoff. Before journal creation
+   a named operator must confirm the supply is off / disconnected. Default No, no
+   headless fallback, fresh confirmation for every queue. ARM, AF zeroing and final
+   ADwin relay clear/readback still run. Expect no capacitor reads or discharge claim.
+   The journal's `plan.startup.pulse_irm_confirmation` and both specimen reports
+   record operator, UTC time, config hash, queue run ID and reason
+   `NRM-only, pulse IRM disabled`. The fixed field profile binds this confirmation
+   to its original queue through shutdown and recovery.
 
 ## What moves, what is saved, and when
 
@@ -166,6 +176,9 @@ charging, firing, bias application or AF ramp is requested. A run still writes f
 panel offscreen, offline profile, NoComm backend and worker. It holds the fourth read,
 halts, checks for abort without publication, retries rows 4–8 and verifies eight unique
 Done rows, one NRM each and indexed SHA-256 values. Temporary output is removed on exit.
+The companion eight-row test uses injected native transports for ARM, AF, MCC
+readback, pickup, return and shutdown. It checks the journal confirmation against
+simulated measurement reports. Neither test qualifies physical hardware.
 The [digital twin](design/digital-twin.md) observes events. NoComm produces synthetic
 vectors and simulates queue commands. It does not exercise native cutoff, physical transfer,
 grip, pressure, bracketed SQUID science or live crash recovery. Separate injected tests

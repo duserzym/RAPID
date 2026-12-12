@@ -1,6 +1,6 @@
 # Original queue field cutoff evidence
 
-`QueueFieldOutputs` binds the actual native AF ADwin controller, pulse MCC/ADwin
+By default, `QueueFieldOutputs` binds the native AF ADwin controller, pulse MCC/ADwin
 circuit and ARM MCC bias controller into the durable parent queue profile. It
 requires the original worker claim, unchanged board/channel calibration and
 distinct ARM/pulse outputs before any I/O. This cutoff API never boots a board,
@@ -14,6 +14,14 @@ bleed, requiring three bounded capacitor readbacks below the accepted discharge
 threshold. Shared relay changes require both AF output shutdown and verified
 capacitor discharge. A failed stop, DAC command, gate read, capacitor read or relay
 readback retains the pending stage and all available component evidence.
+
+The [supervised NRM-only route](monday-nrm-bench-plan-2026-12-14.md) permits an
+absent pulse circuit only with both pulse axes disabled, relay board −1, confirmed
+wiring without IRM and a fresh operator confirmation of supply isolation. The
+field profile retains that queue's confirmation. The pulse measurement record
+is null. Each cutoff verifies the original NRM plan, confirmation, wiring, ARM
+shutdown and AF zeroing before accepting the final ADwin relay clear and readback.
+No other treatment can use that confirmation.
 
 Successful cutoff evidence is published as an immutable linked queue event before
 returning a typed `QueueFieldOffProof`. It binds the original queue and live circuit
@@ -34,4 +42,4 @@ readback. They do not measure residual magnetic field or analog DAC output volta
 Capacitor feedback depends on accepted physical calibration. Injected-DLL/serial
 regressions cover command ordering, independent cleanup, unsafe evidence, no firing,
 publication failure, proof freshness and native transfer borrowing; physical station
-qualification remains required. Automatic queue/UI wiring remains open.
+qualification remains required.

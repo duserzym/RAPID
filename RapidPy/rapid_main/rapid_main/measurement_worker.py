@@ -180,6 +180,7 @@ class MeasurementWorker(QtCore.QThread):
         parent: Optional[QtCore.QObject] = None,
         *,
         specimen_provenance: Mapping[str, Any] | None = None,
+        pulse_irm_confirmation: Mapping[str, Any] | None = None,
         queue_side: QueueSide | None = None,
         external_thermal: ExternalThermalTreatment | None = None,
         checkpoint_profile: str = '',
@@ -190,6 +191,7 @@ class MeasurementWorker(QtCore.QThread):
     ) -> None:
         super().__init__(parent)
         self._specimen_provenance = deepcopy(dict(specimen_provenance)) if specimen_provenance is not None else None
+        self._pulse_irm_confirmation = deepcopy(pulse_irm_confirmation)
         if self._specimen_provenance is not None:
             validate_specimen_provenance(self._specimen_provenance, meta)
         self._meta = deepcopy(meta)
@@ -1316,6 +1318,7 @@ class MeasurementWorker(QtCore.QThread):
 
     def _base_provenance(self) -> dict[str, object]:
         return {
+            **self._pulse_evidence(),
             "run_id": self._run_id,
             "operator": self._operator,
             "labels_requested": list(self._labels),
@@ -1431,10 +1434,16 @@ class MeasurementWorker(QtCore.QThread):
         if self._comm_logger is not None:
             self._comm_logger.received(payload, detail=detail)
 
+    def _pulse_evidence(self):
+        if self._pulse_irm_confirmation is None:
+            return {}
+        return {'pulse_irm_confirmation': deepcopy(self._pulse_irm_confirmation)}
+
     def _write_workflow_summary(self, *, aborted: bool) -> None:
         transport_recoveries = self._transport_recovery_evidence()
         payload = {
             "schema": "rapidpy.measurement.workflow_summary.v1",
+            **self._pulse_evidence(),
             "sample": self._meta.name,
             "operator": self._operator,
             "labels": list(self._labels),

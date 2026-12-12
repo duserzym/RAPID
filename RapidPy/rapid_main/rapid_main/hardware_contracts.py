@@ -19,7 +19,7 @@ import uuid
 from rapid_main import software_version
 from rapid_main.communication_log import CommunicationLogger
 from rapid_main.config import AppConfig
-from rapid_main.queue_compiler import validate_average_count
+from rapid_main.queue_compiler import is_nrm_label, validate_average_count
 from rapidpy_common.relay_wiring import RelayWiring
 from rapidpy_common.af_history import firing_context
 from .twin.model import Axis, ChangerReading, Source, SquidReading, SusceptibilityReading, ValueKind, WorkflowReading
@@ -818,11 +818,12 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         with claim:
             yield
 
-    def prepare_queue_lifetime(self, vacuum, plan, *, run_id, operator, empty_rod_confirmed=False, chain_slot=None):
+    def prepare_queue_lifetime(self, vacuum, plan, *, run_id, operator, empty_rod_confirmed=False, chain_slot=None,
+                               operator_window=None):
         """Create the original durable owner without opening ports or changing outputs."""
         from .queue_startup import QueueNativeStartup
         return QueueNativeStartup.prepare(self, vacuum, plan, run_id=run_id, operator=operator,
-            empty_rod_confirmed=empty_rod_confirmed, chain_slot=chain_slot)
+            empty_rod_confirmed=empty_rod_confirmed, chain_slot=chain_slot, operator_window=operator_window)
 
     def start_queue_lifetime(self):
         startup = getattr(self, '_queue_startup', None)
@@ -973,8 +974,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
                        for family in ('af', 'arm', 'pulse', 'rrm'))
                 or getattr(self._af_demag, '_controller', None) is not coordinator.fields.af
                 or self._arm_bias is not coordinator.fields.arm
-                or getattr(self._pulse_irm, 'daq', None) is not coordinator.fields.pulse.daq
-                or getattr(self._pulse_irm, 'relays', None) is not coordinator.fields.pulse.relays):
+                or not coordinator.fields.matches_pulse(self._pulse_irm)):
             raise HardwareError('Queue transfer and measurement must retain original scientific and field circuit bindings.')
         coordinator.table._validate(session)
         coordinator.fields._validate(session)
@@ -1339,6 +1339,9 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         Explicit measurement-only labels use the measurement backend contract.
         """
         from .rockmag_legacy import ANISOTROPY_AF_FAMILIES
+        startup = getattr(self, '_queue_startup', None)
+        if startup is not None and startup.fields.pulse is None and not is_nrm_label(label):
+            raise HardwareError('Only NRM is permitted under the queue pulse isolation confirmation.')
         step_type, field_mT, bias_mT = _parse_demag_label(label)
         if label.strip().upper().startswith("RRM"):
             if not self._config.general.nocomm:

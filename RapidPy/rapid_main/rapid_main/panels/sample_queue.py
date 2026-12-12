@@ -37,6 +37,11 @@ class SampleQueuePanel(QtWidgets.QWidget):
         root.setSpacing(0)
 
         root.addWidget(self._build_toolbar())
+        self.vacuum_note = QtWidgets.QLabel("Vacuum has no grip sensor - watch the first pickups")
+        self.vacuum_note.setContentsMargins(16, 6, 16, 0)
+        self.vacuum_note.setStyleSheet("font-weight: bold;")
+        self.vacuum_note.hide()
+        root.addWidget(self.vacuum_note)
 
         body = QtWidgets.QHBoxLayout()
         body.setContentsMargins(16, 12, 16, 16)

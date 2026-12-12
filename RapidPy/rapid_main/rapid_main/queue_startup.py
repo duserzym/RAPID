@@ -9,7 +9,8 @@ from rapidpy_common.hardware_safety import HardwareSafetyError
 from rapidpy_common.queue_safety import QueueSafetyStore, QueueWorkflowSession
 from .af_treatment import QueueRunCooler
 from .queue_chain_reference import QueueChainReference
-from .queue_field_outputs import QueueFieldOutputs, field_outputs_proof
+from .queue_field_outputs import (NRM_REASON, QueueFieldOutputs, field_outputs_proof,
+                                  require_disabled_pulse, require_nrm_plan)
 from .queue_lift_transfer import QueueLiftTransfer
 from .queue_station import QueueStationGeometry
 from .queue_table_motion import QueueChainTableMotion, QueueTableMoveRecord, QueueXYTableMotion
@@ -37,7 +38,8 @@ class QueueEmptyRodStopProof:
 class QueueNativeStartup:
     """Original live startup only; an interrupted startup cannot replay its motion."""
     @classmethod
-    def prepare(cls, backend, vacuum, plan, *, run_id, operator, empty_rod_confirmed=False, chain_slot=None):
+    def prepare(cls, backend, vacuum, plan, *, run_id, operator, empty_rod_confirmed=False, chain_slot=None,
+                operator_window=None):
         if (backend._config.general.nocomm is not False or empty_rod_confirmed is not True
                 or not isinstance(operator, str) or not operator.strip()
                 or not isinstance(run_id, str) or not run_id.strip() or not isinstance(plan, dict)):
@@ -47,12 +49,35 @@ class QueueNativeStartup:
         motion = backend._config.motion
         if not motion.configured:
             raise HardwareSafetyError(motion.unconfigured_reason())
-        table, fields, instruments, profile = cls.station_bindings(backend, vacuum)
+        plan = copy.deepcopy(plan)
+        confirmation = None
+        if getattr(backend, '_pulse_irm', None) is None:
+            from .hardware_contracts import config_fingerprint
+            from .queue_pulse_prompt import confirm_pulse_off
+            require_nrm_plan(plan)
+            af = getattr(backend._af_demag, '_controller', None)
+            if not isinstance(af, AdwinAFController):
+                raise HardwareSafetyError('Native AF cutoff is required.')
+            af.reload_confirmed_wiring(safety_path=backend._safety_store.path)
+            wiring = af.board.relay_wiring()
+            require_disabled_pulse(backend._config.pulse_irm, wiring)
+            fingerprint = config_fingerprint(backend._config)
+            if (backend._config.general.operator.strip() != operator.strip()
+                    or confirm_pulse_off(operator_window) is not True):
+                raise HardwareSafetyError('Operator confirmation that the pulse IRM supply is off / disconnected is required.')
+            if config_fingerprint(backend._config) != fingerprint or af.board.relay_wiring() != wiring:
+                raise HardwareSafetyError('Station settings changed during pulse IRM confirmation.')
+            confirmation = dict(operator=operator.strip(), timestamp_iso=datetime.now(timezone.utc).isoformat(),
+                                config_hash=fingerprint, reason=NRM_REASON, supply_off_or_disconnected=True,
+                                queue_run_id=run_id)
+        table, fields, instruments, profile = cls.station_bindings(backend, vacuum, confirmation=confirmation)
         if table.geometry.use_xy_table:
             hole = table.geometry.hole_slot
             table.geometry.verify_empty_xy_readback(hole, *table.geometry.xy_target(hole))
         attestation = dict(schema='rapidpy.queue_empty_rod_attestation.v1', operator=operator.strip(),
             empty_rod_confirmed=True, timestamp_iso=datetime.now(timezone.utc).isoformat())
+        if confirmation:
+            attestation['pulse_irm_confirmation'] = confirmation
         if not table.geometry.use_xy_table:
             if type(chain_slot) is not int:
                 raise HardwareSafetyError('Confirm the original physical chain slot before native startup.')
@@ -78,7 +103,8 @@ class QueueNativeStartup:
         return instance
 
     @staticmethod
-    def station_bindings(backend, vacuum, *, stop_owner=None, restart_vacuum_token=None, saved_profile=None):
+    def station_bindings(backend, vacuum, *, stop_owner=None, restart_vacuum_token=None, saved_profile=None,
+                         confirmation=None):
         """Build and verify idle station bindings without opening transports."""
         from rapidpy_common.motor_routing import RoutedMotorSerialClient
         from .diagnostic_services import VacuumBackendAdapter
@@ -113,20 +139,23 @@ class QueueNativeStartup:
             should_cancel=lambda: getattr(backend, '_halt_check', None) is not None and backend._halt_check(),
             transfer_settings=dict(grip_settle_s=.3, dropoff_delay_s=backend._config.vacuum.dropoff_delay_s))
         pulse = getattr(backend, '_pulse_irm', None)
-        if pulse is None or not callable(getattr(pulse, 'make_circuit', None)):
+        if saved_profile is not None:
+            confirmation = saved_profile['stage_profiles']['field_outputs']['pulse'].get('confirmation')
+        if confirmation is None and not callable(getattr(pulse, 'make_circuit', None)):
             raise HardwareSafetyError('Original participating pulse cutoff circuitry is required before startup.')
         af = getattr(backend._af_demag, '_controller', None)
-        circuit = pulse.make_circuit()
-        if saved_profile is None:
+        circuit = pulse.make_circuit() if pulse is not None else None
+        if saved_profile is None and confirmation is None:
             # Refresh confirmed wiring before capturing the queue's fixed bindings.
             for controller in (af, circuit.relays):
                 if isinstance(controller, AdwinAFController):
                     controller.reload_confirmed_wiring(required=False, safety_path=backend._safety_store.path)
-        fields = QueueFieldOutputs(af, circuit, backend._arm_bias)
-        if (asdict(fields.pulse.cfg) != asdict(backend._config.pulse_irm)
+        pulse_cfg = backend._config.pulse_irm
+        fields = QueueFieldOutputs(af, circuit, backend._arm_bias, confirmation=confirmation, pulse_config=pulse_cfg)
+        if ((circuit is not None and asdict(circuit.cfg) != asdict(pulse_cfg))
                 or asdict(fields.arm.cfg) != asdict(backend._config.irm_arm)):
             raise HardwareSafetyError('Restore the original accepted ARM and pulse configuration before startup.')
-        pulse_cfg, arm_cfg = fields.pulse.cfg, fields.arm.cfg
+        arm_cfg = fields.arm.cfg
         field_bits = {(pulse_cfg.board, pulse_cfg.digital_port, bit)
                       for bit in (pulse_cfg.fire_bit, pulse_cfg.trim_bit)}
         field_bits.add((arm_cfg.arm_board, arm_cfg.arm_digital_port, arm_cfg.arm_gate_bit))
@@ -191,8 +220,7 @@ class QueueNativeStartup:
                        for family in ('af', 'arm', 'pulse', 'rrm'))
                 or self.fields.af is not getattr(self.backend._af_demag, '_controller', None)
                 or self.fields.arm is not self.backend._arm_bias
-                or self.fields.pulse.daq is not self.backend._pulse_irm.daq
-                or self.fields.pulse.relays is not self.backend._pulse_irm.relays
+                or not self.fields.matches_pulse(self.backend._pulse_irm)
                 or (self.cooler.wiring is not None
                     and self.cooler.thermal is not getattr(self.backend._af_demag, '_thermal', None))):
             raise HardwareSafetyError('Prepared startup scientific or field circuit bindings changed.')
