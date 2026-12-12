@@ -1,6 +1,7 @@
 # RAPID update releases
 
 RAPID Main and RapidPy VRM Logger share the release feed for `duserzym/RAPID`.
+Station installs use the versioned Windows installer and only check for updates.
 Only RAPID Main can install an update to the portable `RapidPyMain` folder.
 Source checkouts check only when you click **Check now** and link to the GitHub
 release page. The standalone VRM Logger and VRM inside the portable bundle
@@ -24,7 +25,7 @@ signed release. Builds with an empty key show that updates are unconfigured.
 Set the same release version in `RapidPy/rapidpy_common/__init__.py` and
 `RapidPy/pyproject.toml`. Use the Windows build environment and run the
 portable build from the repository root. The bundle is written to
-`dist/RapidPyMain`. See [the portable release guide](rapid-main-portable-release.md)
+`dist/RapidPy`. See [the portable release guide](rapid-main-portable-release.md)
 for build dependencies and verification.
 
 ```powershell
@@ -46,5 +47,5 @@ as the latest stable release.
 - `latest.json`
 - `SHA256SUMS.txt`
 
-Keep the extracted folder named `RapidPyMain` and put it in a writable
+The archive retains the portable updater layout. Keep the extracted folder named `RapidPyMain` and put it in a writable
 location so RAPID can stage and apply signed updates.

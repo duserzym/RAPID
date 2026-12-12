@@ -1,6 +1,11 @@
 """Check the Windows build inventory without importing or launching any apps."""
 
 import ast
+import hashlib
+import json
+import os
+import subprocess
+import tempfile
 from pathlib import Path
 import re
 import tomllib
@@ -84,35 +89,95 @@ class WindowsInstallerInventoryTests(unittest.TestCase):
 
     def test_all_specs_and_batch_builds_are_registered(self):
         entries = app_entries()
-        manifested = {entry[key] for entry in entries.values() for key in ("Exe", "Console") if key in entry}
-        built = set()
-        standalone = ROOT / "installer/rapid_standalone.spec"
-        for spec in sorted((ROOT / "installer").glob("*.spec")):
-            with self.subTest(spec=spec.name):
-                tree = read_ast(spec)
-                if spec == standalone:
-                    for app, (exe, icon) in assignment(tree, "APPS").items():
-                        self.assertEqual(exe, entries[app]["Exe"])
-                        self.assertTrue((RAPIDPY / app / "assets" / icon).is_file())
-                        built.add(exe)
-                    continue
-                names = {
-                    ast.literal_eval(keyword.value)
-                    for call in ast.walk(tree)
-                    if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "EXE"
-                    for keyword in call.keywords if keyword.arg == "name"
-                }
-                self.assertTrue(names)
-                self.assertLessEqual(names, manifested)
-                built.update(names)
+        specs = {p.name for p in (ROOT / "installer").glob("*.spec")}
+        self.assertEqual(specs, {"rapidpy_suite.spec", "install_fwbell_drivers.spec"})
+        tree = read_ast(ROOT / "installer/rapidpy_suite.spec")
+        calls = [node.func.id for node in ast.walk(tree)
+                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)]
+        self.assertEqual(calls.count("Analysis"), 1)
+        self.assertEqual(calls.count("COLLECT"), 1)
+        project = tomllib.loads((RAPIDPY / "pyproject.toml").read_text(encoding="utf-8"))
+        entries.pop("install_fwbell_drivers")
+        self.assertEqual(len(entries), 18)
+        self.assertEqual(entries["rapid_main"]["Console"], "RapidPyMainConsole")
+        self.assertEqual(len({row["Exe"] for row in entries.values()}), len(entries))
+        for module in entries:
+            self.assertIn(module, project["tool"]["setuptools"]["packages"])
+            self.assertTrue(list((RAPIDPY / module / "assets").glob("*.ico")))
+        for batch in RAPIDPY.glob("*/build_windows.bat"):
+            script = batch.read_text(encoding="utf-8")
+            self.assertIn(f'build_rapid_main.ps1" -App {batch.parent.name}', script)
+            self.assertNotIn("PyInstaller", script)
+        builder = (ROOT / "installer/build_rapid_main.ps1").read_text()
+        self.assertIn("RAPIDPY_BUILD_PYTHON", builder)
+        self.assertIn("RAPIDPY_SKIP_INSTALL", builder)
+        self.assertIn("install_windows_apps.ps1", builder)
 
-        self.assertEqual(manifested, built)
-        for batch in sorted(RAPIDPY.glob("*/build_windows.bat")):
-            with self.subTest(batch=batch.parent.name):
-                script = batch.read_text(encoding="utf-8")
-                self.assertIn('if "%RAPIDPY_SKIP_INSTALL%"=="1" exit /b 0', script)
-                self.assertIn(f'install_windows_apps.ps1" -App {batch.parent.name}', script)
-                self.assertIn(entries[batch.parent.name]["Exe"] + ".exe", script)
+
+@unittest.skipUnless(os.name == "nt", "Windows junctions require Windows")
+class SuiteLayoutTests(unittest.TestCase):
+    def test_switch_verify_locks_migration_prune_and_uninstall(self):
+        # The child installer is always filesystem-only, even for -WhatIf.
+        with tempfile.TemporaryDirectory(dir=os.getenv("RAPIDPY_INSTALL_TEST_DIR")) as temp:
+            root = Path(temp)
+            dist = root / "dist" / "RapidPy"
+            dest = root / "install"
+            current = dest / "current"
+            versions = dest / "versions"
+            entries = app_entries()
+            entries.pop("install_fwbell_drivers")
+            files = [row[key] + ".exe" for row in entries.values()
+                     for key in ("Exe", "Console") if key in row]
+            files.extend(["OperatorGuide.md", "Verify-RapidPy.ps1", "portable_bundle.psm1",
+                          "_internal/runtime.dll", "_internal/launchers.json"])
+            inventory = []
+            for name in files:
+                path = dist / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                payload = name.encode()
+                path.write_bytes(payload)
+                inventory.append(dict(path=name, size_bytes=len(payload), sha256=hashlib.sha256(payload).hexdigest()))
+            (dist / "build_manifest.json").write_text(json.dumps(
+                dict(schema="rapidpy.portable_build.v2", files=inventory)))
+
+            def install(*args, success=True):
+                result = subprocess.run([
+                    "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                    "-File", str(ROOT / "tools/install_windows_apps.ps1"), "-FilesOnly", "-NoDesktop",
+                    "-InstallRoot", str(dest), "-DistDir", str(dist.parent), "-App", "RapidPyAFTuner", *args,
+                ], capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+                return result.stdout
+
+            install("-WhatIf")
+            self.assertFalse(dest.exists())
+            install()
+            first = current.resolve(strict=True)
+            self.assertEqual(first.parent, versions)
+            self.assertTrue((first / "RapidPyMainConsole.exe").is_file())
+            damaged = dist / "_internal/runtime.dll"
+            damaged.write_bytes(b"changed")
+            install(success=False)
+            self.assertEqual(current.resolve(), first)
+            self.assertEqual(list(versions.iterdir()), [first])
+            damaged.write_bytes(b"_internal/runtime.dll")
+            legacy = dest / "af_tuner/RapidPyAFTuner.exe"
+            legacy.parent.mkdir()
+            legacy.write_bytes(b"legacy")
+            with (first / "_internal/runtime.dll").open("rb"), legacy.open("rb"):
+                self.assertIn("Keeping busy legacy", install())
+                second = current.resolve(strict=True)
+                self.assertNotEqual(first, second)
+                self.assertIn("Keeping busy", install())
+                self.assertEqual(len(list(versions.iterdir())), 3)
+                self.assertTrue((first / "RapidPyMain.exe").is_file())
+                self.assertTrue(legacy.exists())
+            install()
+            self.assertEqual(len(list(versions.iterdir())), 2)
+            self.assertFalse(first.exists())
+            self.assertFalse(legacy.parent.exists())
+            install("-Uninstall")
+            self.assertFalse(dest.exists())
 
 
 if __name__ == "__main__":

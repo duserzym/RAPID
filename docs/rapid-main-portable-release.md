@@ -1,5 +1,6 @@
 # RapidPy main application: portable pilot release
 
+The Windows pilot includes 18 app launchers and Main Console sharing one runtime.
 The glass workspace includes Dashboard, Sample Queue, Sequence, Live Measure,
 Settings, and Calibration Center. Its Windows bundle also includes AF Tuner,
 Data Viewer, Gaussmeter, Up/Down, VRM, and Webcam helpers. No separate Python
@@ -8,8 +9,11 @@ and approved calibration remain necessary for hardware operation.
 
 ## Launch and verify
 
-Copy the **entire** `dist/RapidPyMain` folder, including `_internal`, to the
-operator computer. From a trusted copy of the release, run the bundled
+Copy the **entire** `dist/RapidPy` folder, including `_internal`, to the
+operator computer. Keep all files together. The signed release archive retains
+the folder name `RapidPyMain` for the portable updater. Station installs use the
+versioned installer described in the [Windows guide](../installer/README.md).
+From a trusted copy of the release, run the bundled
 verifier before launching `RapidPyMain.exe`.
 
 ```powershell
@@ -478,7 +482,7 @@ incompatible ICU/CRT shims discovered on the build host's tooling PATH, so Qt
 uses the Windows ICU API. Reproduce the checks with:
 
 ```powershell
-.\installer\verify_rapid_main.ps1 -Bundle .\dist\RapidPyMain
+.\installer\verify_rapid_main.ps1 -Bundle .\dist\RapidPy
 ```
 
 This validates offline launch on this computer; it does not replace a fresh

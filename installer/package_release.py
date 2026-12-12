@@ -4,7 +4,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
-import shutil
+import zipfile
 import sys
 import tempfile
 
@@ -17,7 +17,7 @@ from rapidpy_common.labupdate.release import build_feed
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bundle", type=Path, default=ROOT / "dist" / "RapidPyMain")
+    parser.add_argument("--bundle", type=Path, default=ROOT / "dist" / "RapidPy")
     parser.add_argument("--out", type=Path, default=ROOT / "dist" / "release" / f"v{__version__}")
     parser.add_argument("--sign-with", type=Path, default=os.environ.get("RAPID_UPDATER_SIGNING_KEY") or None,
                         help="Path to the Tauri private key (or set RAPID_UPDATER_SIGNING_KEY)")
@@ -27,9 +27,9 @@ def main(argv=None) -> int:
 
     bundle = args.bundle.resolve()
     out = args.out.resolve()
-    if (bundle.name != "RapidPyMain" or not (bundle / "RapidPyMain.exe").is_file()
+    if (bundle.name not in {"RapidPy", "RapidPyMain"} or not (bundle / "RapidPyMain.exe").is_file()
             or not (bundle / "build_manifest.json").is_file()):
-        parser.error("--bundle must be a built RapidPyMain folder containing its exe and build_manifest.json")
+        parser.error("--bundle must be a built RapidPy folder containing its exe and build_manifest.json")
     if out.is_relative_to(bundle):
         parser.error("--out must be outside the application bundle")
     if args.sign_with:
@@ -49,7 +49,13 @@ def main(argv=None) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".rapid-release-", dir=out.parent) as staging:
         stage = Path(staging)
-        archive = Path(shutil.make_archive(str(stage / archive_name), "zip", bundle.parent, bundle.name))
+        # The portable updater expects <folder>/<folder>.exe. Keep the
+        # published archive layout even though the build directory changed.
+        archive = stage / names[0]
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as output:
+            for file in sorted(bundle.rglob("*")):
+                if file.is_file():
+                    output.write(file, Path("RapidPyMain") / file.relative_to(bundle))
         if args.sign_with:
             build_feed(
                 repo="duserzym/RAPID", version=__version__, notes_file=args.notes_file,

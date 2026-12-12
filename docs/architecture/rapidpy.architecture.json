@@ -167,7 +167,7 @@
     {
       "id": "apps",
       "type": "frontend",
-      "label": "16 standalone apps",
+      "label": "17 companion apps",
       "sublabel": "Gaussmeter · VRM · XY",
       "pos": [
         40,
@@ -183,7 +183,7 @@
           "label": "Shared UI and window guard"
         }
       ],
-      "tag": "one-file EXE"
+      "tag": "Shared runtime"
     },
     {
       "id": "queue",

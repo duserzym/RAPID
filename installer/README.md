@@ -1,64 +1,91 @@
-# Install compiled RapidPy apps on Windows
+# RapidPy Windows suite
 
-From a RAPID checkout, use Windows PowerShell 5.1 as the station user. To install
-all existing RapidPy builds in `dist`, run the installer.
+Use Windows PowerShell 5.1 as the station user with a local NTFS install folder.
+The pilot suite has 18 GUI launchers and `RapidPyMainConsole.exe`. They share
+one `_internal` folder. Keep the full `dist\RapidPy` folder together when moving
+a portable copy. No Python installation is needed to run a build. Hardware still
+requires the appropriate vendor drivers, settings and station acceptance.
+
+## Install or update
+
+From the checkout, run the following command for an existing build.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\install_windows_apps.ps1
 ```
 
-The installer puts app files under `%LOCALAPPDATA%\Programs\RapidPy\<app>`.
-Open an app from **Start > All apps > RapidPy** or its desktop shortcut. Windows
-also lists each app under **Settings > Apps > Installed apps**. Keep the checkout
-at the same path for the Installed apps uninstall command.
+Open apps from **Start > RapidPy** or their desktop shortcuts. The installer
+checks the SHA-256 inventory before and after copying to a new directory under
+`%LOCALAPPDATA%\Programs\RapidPy\versions\<build-id>`. It switches the `current`
+junction in one filesystem operation. Launchers use `current\<Exe>.exe` and
+resolve their runtime to the physical version at startup. New launches use the
+new build without unpacking a temporary copy. **Never stop an app to update it.**
+Running apps keep their version. The installer retains the latest two versions
+and skips older versions with open files. Keep operator data outside the bundle.
+
+Existing Start menu links, desktop links and taskbar pins are retargeted in place.
+Shortcut AppUserModelIDs come from [the app inventory](../tools/windows_apps.psd1).
+The installer updates App Paths, replaces per-app registrations with one **RapidPy**
+entry in Installed apps and removes idle legacy folders. It reports busy or
+unrecognized folders. Rerun after normal shutdown to retry cleanup. Keep the
+checkout available at the same path for the Installed apps uninstall command.
 
 ```powershell
-# Preview all actions without changing files, shortcuts, or registry values
+# Preview the plan
 .\tools\install_windows_apps.ps1 -WhatIf
 
-# Install specific apps without creating or updating desktop links
+# Install the whole suite and create only these new Start links
 .\tools\install_windows_apps.ps1 -App af_tuner,gaussmeter_control -NoDesktop
 
-# Install from an alternate output directory or to a custom per-user directory
-.\tools\install_windows_apps.ps1 -DistDir D:\RapidPyBuilds -InstallRoot D:\RapidPyApps
+# Supply a dist folder or the extracted suite itself
+.\tools\install_windows_apps.ps1 -DistDir D:\Builds\RapidPy -InstallRoot D:\RapidPyApps
 
-# Remove selected apps or omit -App to remove all apps at this install root
-.\tools\install_windows_apps.ps1 -Uninstall -App af_tuner
+# Isolated filesystem installation without shortcuts, registry or taskbar changes
+.\tools\install_windows_apps.ps1 -InstallRoot D:\Test\RapidPy -NoDesktop -FilesOnly
+
+# Remove the suite and separate utility at the default root
+.\tools\install_windows_apps.ps1 -Uninstall
 ```
 
-An app selector accepts the source directory name or executable stem, such as
-`RapidPyAFTuner`. The app names and shortcut AUMIDs are listed in
-[`tools/windows_apps.psd1`](../tools/windows_apps.psd1). Close an app when its
-operator can safely do so, then rerun the installer to apply its staged update.
-One-file builds stage as `<exe>.new` beside the running executable. The portable
-RAPID Main layout stages the complete app in a sibling `<app>.new` directory
-so the executables and `_internal` runtime move together. Keep operator files
-outside the portable app folder so it can be replaced as a unit.
+`-App` accepts module names or executable stems. It limits new shortcuts.
+`-NoDesktop` suppresses new desktop links. Existing links still migrate.
+`-Uninstall -App rapid_main` removes the entire suite, as does selecting any
+suite member for uninstall. Use `-App install_fwbell_drivers` for the separate
+utility. Installing its shortcut does not install drivers. Running the utility
+requires administrator approval. Busy files are left in place during uninstall.
 
-RAPID Main includes `RapidPyMainConsole.exe` for command-line diagnostics. The
-installer keeps it with Main and registers it in App Paths. USB-234 Output Test
-installs separately from its standalone build or from the same portable bundle.
-You can point `-DistDir` at the extracted portable bundle. Installing the FW Bell
-driver utility makes it available in Start. Driver installation remains a separate
-administrator action, and instruments still require their documented drivers.
+## Build and verify
 
-## Build and install
-
-Set up Python 3.11 or newer and install the package and build dependencies into
-the interpreter you intend to use.
+Use 64-bit Python 3.11 or newer with the declared build dependencies.
 
 ```powershell
 python -m pip install 'setuptools>=69' wheel './RapidPy[build]'
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\build_and_install_all.ps1
+.\tools\build_and_install_all.ps1
 ```
 
-The build script uses `.venv\Scripts\python.exe` if present, then Python on
-`PATH`. Override it with `-Python` when needed. Every individual
-`RapidPy\<app>\build_windows.bat` installs its app after compilation. Set
-`RAPIDPY_SKIP_INSTALL=1` for an individual build used to produce artifacts
-only. For a direct standalone PyInstaller build, set `RAPIDPY_STANDALONE_APP`
-to a target in [`rapid_standalone.spec`](rapid_standalone.spec), then install
-that app with `-App` after compilation.
+The script builds the suite once plus `dist\install_fwbell_drivers.exe`.
+`-Skip` omits new shortcuts for named apps and can skip the separate driver
+build. The per-app `build_windows.bat` wrappers build the same suite and select
+one app for new links. Use `-Python` or `RAPIDPY_BUILD_PYTHON` to override
+`.venv\Scripts\python.exe` and the fallback Python on PATH.
+
+For artifacts only, set `RAPIDPY_SKIP_INSTALL=1` in the build shell. The
+[build script](build_rapid_main.ps1) stages a fresh wheel and the launcher
+inventory for [the suite spec](rapidpy_suite.spec). One analysis places Python
+bytecode and native dependencies in `_internal`. The Inno Setup gaussmeter
+recipe packages its launcher and that runtime. Only the driver uses a one-file spec.
+
+```powershell
+$env:RAPIDPY_SKIP_INSTALL = '1'
+.\installer\build_rapid_main.ps1
+python .\installer\check_suite.py
+```
+
+Each launcher accepts `--self-check`. The check imports its entry point with
+the hardware guard enabled and exits before creating any Qt application. The
+script checks each imported function and exit status. For portable qualification
+and release packaging see the [pilot guide](../docs/rapid-main-portable-release.md)
+and [update guide](../docs/rapid-updates.md).
 
 ## Optional Windows 11 taskbar policy
 

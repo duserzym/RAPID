@@ -71,11 +71,13 @@ jobs:
         env:
           RAPIDPY_SKIP_INSTALL: '1'
         run: .\installer\build_rapid_main.ps1 -Python (Get-Command python.exe).Source -SourceRevision $env:GITHUB_SHA
+      - name: Check every suite entry point without hardware or windows
+        run: python installer/check_suite.py
       - name: Upload the exact bundle for qualification
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: rapidpy-portable-windows
-          path: dist/RapidPyMain/
+          path: dist/RapidPy/
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 14

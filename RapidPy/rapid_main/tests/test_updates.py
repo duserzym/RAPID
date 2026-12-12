@@ -225,6 +225,15 @@ class UpdateTests(unittest.TestCase):
                     self.assertIsNone(self.updater(allow_install=False).root)
                     self.assertEqual(self.updater(with_root=False).root, self.root)
 
+    def test_station_version_cannot_be_replaced_by_portable_updater(self):
+        release = self.tmp / "versions" / "test-build"
+        release.mkdir(parents=True)
+        (release / "build_manifest.json").write_text("{}")
+        frozen_sys = SimpleNamespace(frozen=True, executable=str(release / "RapidPyMain.exe"),
+                                     _MEIPASS=str(release / "_internal"), platform="win32")
+        with patch.object(updates, "sys", frozen_sys):
+            self.assertIsNone(self.updater().root)
+
     def test_auto_download_defaults_off_and_preserves_existing_choice(self):
         self.assertFalse(self.settings.contains("updates/auto_download"))
         self.assertFalse(self.updater().auto_download)

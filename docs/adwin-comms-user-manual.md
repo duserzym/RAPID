@@ -165,7 +165,7 @@ If that happens:
 ### Built executable
 
 ```text
-E:\Github\RAPID\dist\RapidPyADWin.exe
+E:\Github\RAPID\dist\RapidPy\RapidPyADWin.exe
 ```
 
 ### Source-tree run

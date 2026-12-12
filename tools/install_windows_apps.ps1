@@ -3,8 +3,10 @@
 .SYNOPSIS
     Installs or removes compiled RapidPy apps for the current Windows user.
 .DESCRIPTION
-    Installs known builds from dist, including the RAPID Main portable bundle.
-    A busy executable is staged and picked up on the next installer run.
+    Install the full suite. -App limits new shortcuts, existing shortcuts
+    and pins migrate together. -Uninstall removes the suite as one unit.
+    -FilesOnly requires an explicit -InstallRoot and bypasses all shell,
+    policy and registry integration for isolated installations.
 
     -PinTaskbar opts into the Windows 11 Start Layout policy. It appends
     installed Start menu links, preserves existing personal and default pins,
@@ -21,23 +23,6 @@
 
     -Uninstall -PinTaskbar restores the two original policy values for this
     user, independently of which apps are being removed.
-.PARAMETER App
-    App directory names or executable stems. Defaults to the known apps
-    with a build or staged update. For uninstall it defaults to installed apps.
-.PARAMETER DistDir
-    Build output directory. Defaults to dist in the repository.
-.PARAMETER InstallRoot
-    Parent directory of the installed apps. Defaults to LOCALAPPDATA\Programs\RapidPy.
-.PARAMETER NoDesktop
-    Skip creating or updating desktop shortcuts. Uninstall removes them.
-.PARAMETER PinTaskbar
-    Opt into the taskbar XML policy or restore its backup during uninstall.
-.PARAMETER Uninstall
-    Remove the selected apps, staged updates, shortcuts and registrations.
-.PARAMETER WhatIf
-    Show filesystem, shortcut and registry actions without making changes.
-.EXAMPLE
-    .\tools\install_windows_apps.ps1 -App af_tuner,rapid_main -WhatIf
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
@@ -46,23 +31,33 @@ param(
     [string]$InstallRoot,
     [switch]$NoDesktop,
     [switch]$PinTaskbar,
+    [switch]$FilesOnly,
     [switch]$Uninstall
 )
 
 $ErrorActionPreference = 'Stop'
+if ($FilesOnly -and (-not $InstallRoot -or $PinTaskbar)) {
+    throw '-FilesOnly requires -InstallRoot and cannot be combined with -PinTaskbar.'
+}
 $apps = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'windows_apps.psd1')
 $repoRoot = Split-Path -Parent $PSScriptRoot
 if (-not $DistDir) { $DistDir = Join-Path $repoRoot 'dist' }
 if (-not $InstallRoot) { $InstallRoot = Join-Path $env:LOCALAPPDATA 'Programs\RapidPy' }
 $DistDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DistDir)
 $InstallRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallRoot)
+$InstallRoot = $InstallRoot.TrimEnd('\')
+if ($InstallRoot.Length -le 3) { throw 'Specify an application folder, not a drive root.' }
+$versions = Join-Path $InstallRoot 'versions'
+$current = Join-Path $InstallRoot 'current'
+$versionPattern = '^\d{17}-[0-9a-f]{8}$'
+$driver = 'install_fwbell_drivers'
 $startMenu = Join-Path ([Environment]::GetFolderPath('Programs', 'DoNotVerify')) 'RapidPy'
 $desktop = [Environment]::GetFolderPath('DesktopDirectory', 'DoNotVerify')
 $uninstallRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
 $appPathsRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths'
 $policyKey = 'Software\Policies\Microsoft\Windows\Explorer'
 $policyNames = @('StartLayoutFile', 'LockedStartLayout')
-$policyFolder = Join-Path $env:LOCALAPPDATA 'Programs\RapidPy'
+$policyFolder = $InstallRoot
 $layoutPath = Join-Path $policyFolder 'LayoutModification.xml'
 $backupPath = Join-Path $policyFolder 'StartLayoutPolicyBackup.clixml'
 
@@ -83,6 +78,42 @@ namespace RapidPy {
             // Same-volume rename, with replacement and write-through.
             if (!MoveFileEx(source, target, 0x1 | 0x8))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(
+            string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHandle handle,
+            uint code, byte[] input, int size, IntPtr output, int capacity, out int count, IntPtr overlapped);
+
+        // Replace the mount point data in one filesystem operation. Renaming two
+        // directories separately would leave a gap at "current" between renames.
+        public static void SetJunction(string path, string target) {
+            var substitute = System.Text.Encoding.Unicode.GetBytes(@"\??\" + target);
+            var display = System.Text.Encoding.Unicode.GetBytes(target);
+            using (var stream = new System.IO.MemoryStream())
+            using (var writer = new System.IO.BinaryWriter(stream)) {
+                writer.Write(0xA0000003u); // IO_REPARSE_TAG_MOUNT_POINT
+                writer.Write(checked((ushort)(12 + substitute.Length + display.Length)));
+                writer.Write((ushort)0);
+                writer.Write((ushort)0);
+                writer.Write((ushort)substitute.Length);
+                writer.Write((ushort)(substitute.Length + 2));
+                writer.Write((ushort)display.Length);
+                writer.Write(substitute);
+                writer.Write((ushort)0);
+                writer.Write(display);
+                writer.Write((ushort)0);
+                // GENERIC_WRITE, OPEN_EXISTING, OPEN_REPARSE_POINT | BACKUP_SEMANTICS
+                using (var handle = CreateFile(path, 0x40000000, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
+                    int count;
+                    if (handle.IsInvalid || !DeviceIoControl(handle, 0x900A4, stream.ToArray(),
+                            (int)stream.Length, IntPtr.Zero, 0, out count, IntPtr.Zero))
+                        throw new Win32Exception(Marshal.GetLastWin32Error());
+                }
+            }
         }
 
         [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
@@ -169,21 +200,13 @@ function Test-FileLockError($Failure) {
     return ($exception.HResult -band 0xffff) -in @(32, 33, 1224)
 }
 
-function Remove-BundleDirectory($Path) {
-    # Only the generated staging and backup siblings below may be removed recursively.
-    if ([IO.Path]::GetDirectoryName($Path).TrimEnd('\') -ne $InstallRoot.TrimEnd('\') -or
-        [IO.Path]::GetFileName($Path) -notmatch '\.(old|new|[0-9a-f]{32}\.tmp)$') {
-        throw "Refusing to remove unexpected bundle directory $Path"
-    }
-    if ([IO.Directory]::Exists($Path)) { [IO.Directory]::Delete($Path, $true) }
-}
-
-function New-AppShortcut($Path, $Target, $Metadata) {
+function New-AppShortcut($Path, $Target, $Metadata, $Arguments = '') {
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path))
     $temporary = Join-Path ([IO.Path]::GetDirectoryName($Path)) ([guid]::NewGuid().ToString('N') + '.lnk')
     $link = $shell.CreateShortcut($temporary)
     try {
         $link.TargetPath = $Target
+        $link.Arguments = $Arguments
         $link.WorkingDirectory = [IO.Path]::GetDirectoryName($Target)
         $link.IconLocation = "$Target,0"
         $link.Description = $Metadata.Name
@@ -328,59 +351,6 @@ function Install-OneFile($Source, $Target) {
     return $true
 }
 
-function Install-PortableBundle($SourceDir, $Location, $ExeNames, $PayloadFiles) {
-    $pending = $Location + '.new'
-    $backup = $Location + '.old'
-    if ([IO.Directory]::Exists($backup)) {
-        if (-not [IO.Directory]::Exists($Location)) { [IO.Directory]::Move($backup, $Location) }
-        else { Remove-BundleDirectory $backup }
-    }
-    if ($SourceDir -and (-not [IO.Directory]::Exists($pending) -or
-        [IO.File]::GetLastWriteTimeUtc((Join-Path $SourceDir $ExeNames[0])) -ge
-        [IO.File]::GetLastWriteTimeUtc((Join-Path $pending $ExeNames[0])))) {
-        $temporary = $Location + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
-        try {
-            [void][IO.Directory]::CreateDirectory($temporary)
-            foreach ($name in $ExeNames + $PayloadFiles + @('_internal')) {
-                $item = Join-Path $SourceDir $name
-                if (Test-Path -LiteralPath $item) {
-                    Copy-Item -LiteralPath $item -Destination $temporary -Recurse
-                }
-            }
-            Remove-BundleDirectory $pending
-            [IO.Directory]::Move($temporary, $pending)
-        } finally {
-            Remove-BundleDirectory $temporary
-        }
-    }
-    # The staged bundle supersedes an earlier standalone USB-234 update.
-    $standaloneUpdate = (Join-Path $Location $ExeNames[0]) + '.new'
-    if ([IO.File]::Exists($standaloneUpdate)) { [IO.File]::Delete($standaloneUpdate) }
-    foreach ($name in $ExeNames) {
-        if (Test-BusyExecutable (Join-Path $Location $name)) { return $false }
-    }
-    if ([IO.Directory]::Exists($Location)) {
-        $managed = $ExeNames + $PayloadFiles + @('_internal')
-        $other = Get-ChildItem -LiteralPath $Location -Force | Where-Object { $_.Name -notin $managed }
-        if ($other) { throw "Move files outside the portable bundle before updating: $($other.FullName -join ', ')" }
-        try {
-            [IO.Directory]::Move($Location, $backup)
-        } catch {
-            if ((Test-FileLockError $_) -or
-                ($ExeNames | Where-Object { Test-BusyExecutable (Join-Path $Location $_) })) { return $false }
-            throw
-        }
-    }
-    try {
-        [IO.Directory]::Move($pending, $Location)
-    } catch {
-        if ([IO.Directory]::Exists($backup)) { [IO.Directory]::Move($backup, $Location) }
-        throw
-    }
-    Remove-BundleDirectory $backup
-    return $true
-}
-
 $requested = if ($App) {
     foreach ($selector in ($App -split ',')) {
         $name = $selector.Trim()
@@ -395,166 +365,294 @@ $requested = if ($App) {
     $apps.Keys
 }
 
-$project = Join-Path $repoRoot 'RapidPy\pyproject.toml'
-if (-not $Uninstall) {
-    $versionMatch = [regex]::Match([IO.File]::ReadAllText($project), '(?m)^version\s*=\s*"([^"]+)"')
-    if (-not $versionMatch.Success) { throw "Could not read the RapidPy package version from $project" }
-    $version = $versionMatch.Groups[1].Value
+
+function Assert-OrdinaryDirectory($Path) {
+    $item = Get-Item -LiteralPath $Path -Force
+    if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Expected an ordinary directory: $Path"
+    }
 }
 
-$mutex = $null
+function Get-CurrentVersion {
+    if (-not [IO.Directory]::Exists($InstallRoot)) { return }
+    Assert-OrdinaryDirectory $InstallRoot
+    if ([IO.Directory]::Exists($versions)) { Assert-OrdinaryDirectory $versions }
+    $link = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue
+    if (-not $link) { return }
+    $target = [string]$link.Target
+    if ($link.LinkType -ne 'Junction' -or [IO.Path]::GetDirectoryName($target) -ne $versions -or
+        [IO.Path]::GetFileName($target) -notmatch $versionPattern) {
+        throw "Refusing to replace an unmanaged path: $current"
+    }
+    return $target
+}
+
+function Install-Suite($Source) {
+    if ($versions.StartsWith("$Source\", [StringComparison]::OrdinalIgnoreCase) -or $versions -eq $Source) {
+        throw 'InstallRoot must be outside the source bundle.'
+    }
+    Import-Module (Join-Path $repoRoot 'installer\portable_bundle.psm1') -Force
+    $before = Test-RapidPyBundle -Bundle $Source -RequireFullInventory
+    foreach ($name in $suiteExes + @('_internal\launchers.json')) {
+        if (-not [IO.File]::Exists((Join-Path $Source $name))) { throw "Missing suite executable: $name" }
+    }
+    [void][IO.Directory]::CreateDirectory($versions)
+    Assert-OrdinaryDirectory $versions
+    $id = [DateTime]::UtcNow.ToString('yyyyMMddHHmmssfff') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8)
+    $target = Join-Path $versions $id
+    $stage = "$target.tmp"
+    if ([IO.Directory]::Exists($stage)) { throw "Staging folder exists: $stage" }
+    try {
+        Copy-Item -LiteralPath $Source -Destination $stage -Recurse -Force
+        $after = Test-RapidPyBundle -Bundle $stage -RequireFullInventory
+        if ($before.manifest_sha256 -ne $after.manifest_sha256) { throw 'Build changed during copy.' }
+        [IO.Directory]::Move($stage, $target)
+        if ($previous) {
+            [RapidPy.WindowsInstall]::SetJunction($current, $target)
+        } else {
+            # Publish the initial junction only once it has a valid target.
+            [void][IO.Directory]::CreateDirectory($stage)
+            [RapidPy.WindowsInstall]::SetJunction($stage, $target)
+            [IO.Directory]::Move($stage, $current)
+        }
+        Write-Host "Verified $($after.files_checked) files. $current -> $target"
+    } finally {
+        if ([IO.Directory]::Exists($stage)) {
+            # A junction must always be unlinked non-recursively.
+            $junction = [IO.File]::GetAttributes($stage) -band [IO.FileAttributes]::ReparsePoint
+            [IO.Directory]::Delete($stage, (-not $junction))
+        }
+    }
+}
+
+function Test-IdleTree($Path) {
+    # Probe the entire tree before deleting ANY file. A mapped image (even
+    # when launched through current) rejects write access. Fail closed on
+    # access errors, unexpected links, and handles without exclusive access.
+    try {
+        $todo = [Collections.Generic.Stack[string]]::new()
+        $todo.Push($Path)
+        while ($todo.Count) {
+            $dir = $todo.Pop()
+            Assert-OrdinaryDirectory $dir
+            foreach ($item in [IO.DirectoryInfo]::new($dir).EnumerateFileSystemInfos()) {
+                if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+                if ($item -is [IO.DirectoryInfo]) { $todo.Push($item.FullName); continue }
+                $probe = [IO.File]::Open($item.FullName, 'Open', 'ReadWrite', 'None')
+                $probe.Dispose()
+            }
+        }
+        return $true
+    } catch { return $false }
+}
+
+function Remove-OldVersions {
+    if (-not [IO.Directory]::Exists($versions)) { return }
+    $active = Get-CurrentVersion
+    $keep = if ($Uninstall) { 0 } else { 1 }
+    $candidates = Get-ChildItem -LiteralPath $versions -Directory -Force |
+        Where-Object { $_.Name -match $versionPattern -and $_.FullName -ne $active } |
+        Sort-Object Name -Descending | Select-Object -Skip $keep
+    foreach ($folder in $candidates) {
+        $path = $folder.FullName
+        if ($folder.Parent.FullName -ne $versions -or -not (Test-IdleTree $path)) {
+            Write-Warning "Keeping busy or inaccessible version $path"
+            continue
+        }
+        if (-not [IO.File]::Exists((Join-Path $path 'build_manifest.json'))) {
+            Write-Warning "Keeping unrecognized folder $path"
+            continue
+        }
+        [IO.Directory]::Delete($path, $true)
+    }
+    if (-not (Get-ChildItem -LiteralPath $versions -Force)) { [IO.Directory]::Delete($versions) }
+}
+
+function Remove-LegacyApp($Name) {
+    $meta = $apps[$Name]
+    $exe = $meta.Exe + '.exe'
+    $allowed = @($exe, "$exe.new")
+    if ($Name -in @('rapid_main', 'usb234_output_test')) {
+        $allowed += @('_internal','build_manifest.json','OperatorGuide.md','StationAcceptance.md',
+                      'Verify-RapidPy.ps1','portable_bundle.psm1','RapidPyUSB234Test.exe')
+        if ($meta.Console) { $allowed += $meta.Console + '.exe' }
+    }
+    foreach ($suffix in @('', '.old', '.new')) {
+        $path = Join-Path $InstallRoot ($Name + $suffix)
+        if (-not [IO.Directory]::Exists($path)) { continue }
+        if (-not (Test-IdleTree $path) -or (Test-BusyExecutable (Join-Path $path $exe))) {
+            Write-Warning "Keeping busy legacy app $path. Rerun after normal shutdown."
+            continue
+        }
+        $other = Get-ChildItem -LiteralPath $path -Force | Where-Object {
+            $_.Name -notin $allowed -or ($_.PSIsContainer -and $_.Name -ne '_internal')
+        }
+        if ($other -or -not ([IO.File]::Exists((Join-Path $path $exe)) -or
+                              [IO.File]::Exists((Join-Path $path "$exe.new")))) {
+            Write-Warning "Keeping unrecognized legacy contents in $path"
+            continue
+        }
+        [IO.Directory]::Delete($path, $true)
+    }
+}
+
+function Remove-Registration($Key, $Location) {
+    if (-not (Test-Path -LiteralPath $Key)) { return }
+    $registered = Get-Item -LiteralPath $Key
+    try {
+        $path = $registered.GetValue('InstallLocation', $registered.GetValue('Path', ''))
+        if ($path -ne $Location) { return }
+    } finally { $registered.Dispose() }
+    Remove-Item -LiteralPath $Key
+}
+
+function Update-ShellLinks($Names, $Location) {
+    $byExe = @{}
+    $updated = @{}
+    foreach ($name in $Names) {
+        $meta = $apps[$name]
+        $byExe[$meta.Exe + '.exe'] = $meta
+        if ($meta.Console) { $byExe[$meta.Console + '.exe'] = $meta }
+    }
+    $pinFolder = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
+    # Match by target, including renamed links and pins. Leave unrelated
+    # shortcuts and other installations alone. Never create a pin here.
+    foreach ($folder in @($startMenu, $desktop, $pinFolder)) {
+        if (-not [IO.Directory]::Exists($folder)) { continue }
+        foreach ($file in Get-ChildItem -LiteralPath $folder -Filter '*.lnk' -File) {
+            $link = $shell.CreateShortcut($file.FullName)
+            try {
+                $old = $link.TargetPath
+                if (-not $old) { continue }
+                $installed = $old.StartsWith("$InstallRoot\", [StringComparison]::OrdinalIgnoreCase)
+                $fromDist = [IO.Path]::GetDirectoryName($old) -in @($DistDir, $bundle)
+                if (-not $installed -and ($Uninstall -or -not $fromDist)) { continue }
+                $exe = [IO.Path]::GetFileName($old)
+                if (-not $byExe.ContainsKey($exe)) { continue }
+                if ($Uninstall) {
+                    [IO.File]::Delete($file.FullName)
+                } else {
+                    New-AppShortcut $file.FullName (Join-Path $Location $exe) $byExe[$exe] $link.Arguments
+                    $updated[$file.FullName] = $true
+                }
+            } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($link) }
+        }
+    }
+    if ($Uninstall) { return }
+    foreach ($name in $Names) {
+        if ($name -notin $requested) { continue }
+        $meta = $apps[$name]
+        $label = if ($meta.Link) { $meta.Link } else { $meta.Name }
+        $target = Join-Path $Location ($meta.Exe + '.exe')
+        $startLink = Join-Path $startMenu "$label.lnk"
+        if (-not $updated[$startLink]) { New-AppShortcut $startLink $target $meta }
+        $pins.Add($startLink)
+        $desktopLink = Join-Path $desktop "$label.lnk"
+        if (-not $NoDesktop -and -not $updated[$desktopLink]) {
+            New-AppShortcut $desktopLink $target $meta
+        }
+    }
+}
+
+$suiteNames = @($apps.Keys | Where-Object { $_ -ne $driver } | Sort-Object)
+$suiteExes = @(foreach ($name in $suiteNames) {
+    $apps[$name].Exe + '.exe'
+    if ($apps[$name].Console) { $apps[$name].Console + '.exe' }
+})
+$bundle = Join-Path $DistDir 'RapidPy'
+if ([IO.Directory]::Exists((Join-Path $DistDir '_internal'))) { $bundle = $DistDir }
+$driverSource = Join-Path $DistDir 'install_fwbell_drivers.exe'
+$driverFolder = Join-Path $InstallRoot $driver
+$driverTarget = Join-Path $driverFolder 'install_fwbell_drivers.exe'
+$doSuite = @($requested | Where-Object { $_ -ne $driver }).Count -gt 0
+$doDriver = $driver -in $requested -and ($Uninstall -or $App -or [IO.File]::Exists($driverSource))
+if (-not $doDriver) { $requested = @($requested | Where-Object { $_ -ne $driver }) }
+$action = if ($Uninstall) { 'Uninstall' } else { 'Install' }
+$plan = @()
+if ($doSuite) { $plan += "suite ($bundle, verified versions, junction $current, legacy cleanup)" }
+if ($doDriver) { $plan += "separate driver utility $driverTarget" }
+if (-not $FilesOnly) {
+    $linkNames = if ($doSuite -and $Uninstall) { $suiteNames } else { $requested }
+    $plan += "Start links ($($linkNames -join ', ')), existing desktop links and taskbar pins, App Paths and Installed apps"
+    if (-not $NoDesktop) { $plan += 'desktop shortcuts' }
+    if ($PinTaskbar) { $plan += 'taskbar policy' }
+}
+if (-not $PSCmdlet.ShouldProcess($InstallRoot, "$action $($plan -join '; ')")) { return }
+
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$mutex = [Threading.Mutex]::new($false, "Local\RapidPy.WindowsInstall.$sid")
 $ownsMutex = $false
 $shell = $null
-$pins = @()
-$errors = @()
+$pins = [Collections.Generic.List[string]]::new()
 try {
-    if (-not $WhatIfPreference) {
-        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-        $mutex = [Threading.Mutex]::new($false, "Local\RapidPy.WindowsInstall.$sid")
-        try {
-            $ownsMutex = $mutex.WaitOne([TimeSpan]::FromSeconds(30))
-            if (-not $ownsMutex) { throw 'Another RapidPy installer is running.' }
-        } catch [Threading.AbandonedMutexException] {
-            $ownsMutex = $true
-        }
-        Initialize-NativeSupport
-    }
-    foreach ($appName in $requested | Sort-Object -Unique) {
-        try {
-            $metadata = $apps[$appName]
-            $location = Join-Path $InstallRoot $appName
-            $exe = $metadata.Exe + '.exe'
-            $target = Join-Path $location $exe
-            $entry = Join-Path $uninstallRoot "RapidPy.$appName"
-            $linkName = if ($metadata.Link) { $metadata.Link } else { $metadata.Name }
-            $startLink = Join-Path $startMenu ($linkName + '.lnk')
-            $desktopLink = Join-Path $desktop ($linkName + '.lnk')
-            $exeNames = @($exe)
-            $appPathNames = @($exe)
-            $payloadFiles = @()
-            if ($metadata.Console) {
-                $appPathNames += $metadata.Console + '.exe'
-                $exeNames = $appPathNames + @('RapidPyUSB234Test.exe')
-                $payloadFiles = @('OperatorGuide.md', 'StationAcceptance.md', 'Verify-RapidPy.ps1',
-                                  'portable_bundle.psm1', 'build_manifest.json')
-            }
+    try { $ownsMutex = $mutex.WaitOne([TimeSpan]::FromSeconds(30)) }
+    catch [Threading.AbandonedMutexException] { $ownsMutex = $true }
+    if (-not $ownsMutex) { throw 'Another RapidPy installer is running.' }
+    Initialize-NativeSupport
+    $previous = Get-CurrentVersion
+    if (-not $FilesOnly) { $shell = New-Object -ComObject WScript.Shell }
 
+    if ($doSuite) {
+        $entry = Join-Path $uninstallRoot 'RapidPy'
+        if (-not $Uninstall) { Install-Suite $bundle }
+        if (-not $FilesOnly) {
+            Update-ShellLinks $suiteNames $current
             if ($Uninstall) {
-                if (-not $App -and -not (Test-Path -LiteralPath $location) -and
-                    -not (Test-Path -LiteralPath ($location + '.new')) -and
-                    -not (Test-Path -LiteralPath ($location + '.old')) -and
-                    -not (Test-Path -LiteralPath $entry)) { continue }
-                if ($PSCmdlet.ShouldProcess($location, "Remove app files, staged updates, '$startLink', '$desktopLink', '$entry' and App Paths for $($appPathNames -join ', ')")) {
-                    if (Test-Path -LiteralPath $entry) {
-                        $registered = (Get-ItemProperty -LiteralPath $entry).InstallLocation
-                        if ($registered -and $registered -ne $location) {
-                            throw "$appName is registered at '$registered'. Use its install root to uninstall it."
-                        }
-                    }
-                    foreach ($name in $exeNames) {
-                        $path = Join-Path $location $name
-                        if (Test-BusyExecutable $path) { throw "Close $appName to uninstall it." }
-                    }
-                    foreach ($name in $exeNames + $payloadFiles + @($exe + '.new')) {
-                        $path = Join-Path $location $name
-                        if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
-                    }
-                    if ($metadata.Bundle) {
-                        $runtime = Join-Path $location '_internal'
-                        if ([IO.Directory]::Exists($runtime)) {
-                            # Use a verified sibling for recursive cleanup.
-                            Remove-BundleDirectory ($location + '.old')
-                            [IO.Directory]::Move($runtime, ($location + '.old'))
-                        }
-                        Remove-BundleDirectory ($location + '.old')
-                        Remove-BundleDirectory ($location + '.new')
-                    }
-                    foreach ($path in @($startLink, $desktopLink)) {
-                        if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
-                    }
-                    foreach ($key in @($entry) + @($appPathNames | ForEach-Object { Join-Path $appPathsRoot $_ })) {
-                        if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key }
-                    }
-                    if ([IO.Directory]::Exists($location) -and -not (Get-ChildItem -LiteralPath $location -Force)) {
-                        [IO.Directory]::Delete($location)
+                Remove-Registration $entry $current
+                foreach ($exe in $suiteExes) { Remove-Registration (Join-Path $appPathsRoot $exe) $current }
+            } else {
+                $version = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $current 'RapidPyMain.exe')).ProductVersion
+                Set-AppRegistration $entry 'rapid_main' $current @{ Name='RapidPy'; Exe='RapidPyMain' } $version $suiteExes
+            }
+        }
+        if ($Uninstall -and $previous) { [IO.Directory]::Delete($current) }
+        foreach ($name in $suiteNames) {
+            if (-not $FilesOnly) {
+                $legacy = Join-Path $InstallRoot $name
+                Remove-Registration (Join-Path $uninstallRoot "RapidPy.$name") $legacy
+                if ($Uninstall) {
+                    foreach ($stem in @($apps[$name].Exe, $apps[$name].Console)) {
+                        if ($stem) { Remove-Registration (Join-Path $appPathsRoot "$stem.exe") $legacy }
                     }
                 }
-                continue
             }
+            Remove-LegacyApp $name
+        }
+        Remove-OldVersions
+    }
 
-            $source = Join-Path $DistDir $exe
-            $bundle = $null
-            if ($metadata.Bundle -and [IO.File]::Exists($source) -and
-                [IO.Directory]::Exists((Join-Path $DistDir '_internal'))) {
-                $bundle = $DistDir
-            } elseif ($metadata.Bundle -and ($metadata.Console -or (-not [IO.File]::Exists($source) -and
-                -not [IO.File]::Exists($target + '.new')))) {
-                $candidate = Join-Path $DistDir $metadata.Bundle
-                if ([IO.File]::Exists((Join-Path $candidate $exe))) { $bundle = $candidate }
+    if ($doDriver) {
+        $key = Join-Path $uninstallRoot "RapidPy.$driver"
+        $file = 'install_fwbell_drivers.exe'
+        if ([IO.Directory]::Exists($driverFolder)) { Assert-OrdinaryDirectory $driverFolder }
+        if ($Uninstall) {
+            if (-not $FilesOnly) {
+                Update-ShellLinks @($driver) $driverFolder
+                Remove-Registration $key $driverFolder
+                Remove-Registration (Join-Path $appPathsRoot $file) $driverFolder
             }
-            $standalone = -not $metadata.Console -and -not $bundle -and [IO.File]::Exists($source)
-            $portable = $bundle -or (-not $standalone -and [IO.Directory]::Exists($location + '.new'))
-            if ($bundle) {
-                foreach ($name in $exeNames) {
-                    if (-not [IO.File]::Exists((Join-Path $bundle $name))) { throw "Missing $name in portable bundle $bundle." }
-                }
-                if (-not [IO.Directory]::Exists((Join-Path $bundle '_internal'))) { throw "Missing _internal in portable bundle $bundle." }
+            Remove-LegacyApp $driver
+        } else {
+            if (-not [IO.File]::Exists($driverSource)) { throw "Missing $driverSource" }
+            if (-not (Install-OneFile $driverSource $driverTarget)) {
+                Write-Warning 'Driver utility in use. Rerun the installer after it exits.'
+            } elseif (-not $FilesOnly) {
+                Update-ShellLinks @($driver) $driverFolder
+                $project = [IO.File]::ReadAllText((Join-Path $repoRoot 'RapidPy\pyproject.toml'))
+                $version = [regex]::Match($project, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+                Set-AppRegistration $key $driver $driverFolder $apps[$driver] $version @($file)
             }
-            if (-not $portable -and ($metadata.Console -or -not [IO.File]::Exists($source)) -and
-                -not [IO.File]::Exists($target + '.new')) {
-                if ($App) { throw "No build or staged update for $appName in $DistDir or $location." }
-                continue
-            }
-            $stage = $target + '.new'
-            $build = $source
-            if ($portable) {
-                $stage = $location + '.new'
-                $build = $bundle
-            }
-            $copyAction = "Apply staged update from '$stage' if the app is closed"
-            if ($build -and (Test-Path -LiteralPath $build)) {
-                $copyAction = "Copy '$build' to a temporary path, stage at '$stage', and promote when closed"
-            }
-            $ready = $false
-            if ($PSCmdlet.ShouldProcess($target, $copyAction)) {
-                if ($portable) {
-                    $ready = Install-PortableBundle $bundle $location $exeNames $payloadFiles
-                } else {
-                    if (-not [IO.File]::Exists($source)) { $source = $null }
-                    $ready = Install-OneFile $source $target
-                    if ($metadata.Bundle -and $standalone) { Remove-BundleDirectory ($location + '.new') }
-                }
-                if (-not $ready) { Write-Warning "close $appName to finish the update, then rerun this installer." }
-            }
-            if ($WhatIfPreference -or $ready) {
-                foreach ($link in @($startLink) + @($desktopLink | Where-Object { -not $NoDesktop })) {
-                    if ($PSCmdlet.ShouldProcess($link, "Create or update shortcut to '$target' with AUMID '$($metadata.Aumid)'")) {
-                        if (-not $shell) { $shell = New-Object -ComObject WScript.Shell }
-                        New-AppShortcut $link $target $metadata
-                    }
-                }
-                if ($PSCmdlet.ShouldProcess($entry, "Register Installed apps (version $version) and App Paths under '$appPathsRoot' for $($appPathNames -join ', ')")) {
-                    Set-AppRegistration $entry $appName $location $metadata $version $appPathNames
-                }
-            }
-            if ($WhatIfPreference -or [IO.File]::Exists($startLink)) { $pins += $startLink }
-        } catch {
-            $errors += "$($appName): $($_.Exception.Message)"
         }
     }
     if ($PinTaskbar) {
-        if ($Uninstall) {
-            if ($PSCmdlet.ShouldProcess("HKCU:\$policyKey", "Restore both policy values from '$backupPath' and remove '$layoutPath'")) {
-                Restore-TaskbarPolicy
-            }
-        } elseif ($pins.Count -and $PSCmdlet.ShouldProcess("HKCU:\$policyKey",
-            "Back up StartLayoutFile and LockedStartLayout to '$backupPath', write append layout '$layoutPath', and set both policy values")) {
-            Update-TaskbarPolicy $pins
-        }
+        if ($Uninstall) { Restore-TaskbarPolicy }
+        elseif ($pins.Count) { Update-TaskbarPolicy $pins }
     }
-    if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
+    if ($Uninstall -and [IO.Directory]::Exists($InstallRoot) -and -not (Get-ChildItem -LiteralPath $InstallRoot -Force)) {
+        [IO.Directory]::Delete($InstallRoot)
+    }
 } finally {
     if ($shell) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) }
     if ($ownsMutex) { $mutex.ReleaseMutex() }
-    if ($mutex) { $mutex.Dispose() }
+    $mutex.Dispose()
 }

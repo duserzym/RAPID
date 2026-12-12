@@ -3,7 +3,7 @@
     Builds the RapidPy Gaussmeter installer.
 
 .DESCRIPTION
-    1. Packages the Python app with PyInstaller (one-file executable).
+    1. Builds the RapidPy suite and the separate driver utility.
     2. Compiles the Inno Setup installer script into a single .exe installer.
 
 .REQUIREMENTS
@@ -48,18 +48,14 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $RepoRoot   = (Resolve-Path "$PSScriptRoot\..").Path
-$SpecFile        = Join-Path $PSScriptRoot "rapid_gaussmeter.spec"
-$DrvInstSpecFile = Join-Path $PSScriptRoot "install_fwbell_drivers.spec"
 $IssFile    = Join-Path $PSScriptRoot "rapid_gaussmeter_installer.iss"
 $DistDir    = Join-Path $RepoRoot "dist"
-$AppExe     = Join-Path $DistDir "RapidPy_Gaussmeter.exe"
+$AppExe     = Join-Path $DistDir "RapidPy\RapidPy_Gaussmeter.exe"
 $DriverExe = Join-Path $DistDir "install_fwbell_drivers.exe"
 
 Write-Host ""
 Write-Host "==== RapidPy Gaussmeter Installer Build ====" -ForegroundColor Cyan
 Write-Host "  Repo root          : $RepoRoot"
-Write-Host "  App spec           : $SpecFile"
-Write-Host "  Driver inst spec   : $DrvInstSpecFile"
 Write-Host "  ISS file           : $IssFile"
 Write-Host "  Output dir         : $DistDir"
 Write-Host ""
@@ -68,58 +64,13 @@ Write-Host ""
 if (-not $SkipPyInstaller) {
     Write-Host "-- Step 1: PyInstaller --" -ForegroundColor Yellow
 
-    # Verify spec exists
-    if (-not (Test-Path $SpecFile)) {
-        Write-Error "Spec file not found: $SpecFile"
-        exit 1
+    $python = $env:RAPIDPY_BUILD_PYTHON
+    if (-not $python) {
+        $python = conda run -n $CondaEnv python -c "import sys; print(sys.executable)"
+        if ($LASTEXITCODE) { throw "Could not locate Python in $CondaEnv" }
+        $python = ($python -join '').Trim()
     }
-
-    # Run PyInstaller inside the conda environment from the repo root so that
-    # relative paths in the spec resolve correctly.
-    Push-Location $RepoRoot
-    try {
-        conda run -n $CondaEnv --no-capture-output `
-            pyinstaller $SpecFile --noconfirm --clean
-        if ($LASTEXITCODE -ne 0) {
-            Write-Error "PyInstaller failed with exit code $LASTEXITCODE"
-            exit 1
-        }
-    } finally {
-        Pop-Location
-    }
-
-    if (-not (Test-Path $AppExe)) {
-        Write-Error "Expected PyInstaller output not found: $AppExe"
-        exit 1
-    }
-
-    Write-Host "  Executable created: $AppExe" -ForegroundColor Green
-
-    $builtApps = @("gaussmeter_control")
-
-    # Step 1b: Driver installer bundle
-    Write-Host ""
-    Write-Host "-- Step 1b: PyInstaller (driver installer) --" -ForegroundColor Yellow
-    if (Test-Path $DrvInstSpecFile) {
-        Push-Location $RepoRoot
-        try {
-            conda run -n $CondaEnv --no-capture-output `
-                pyinstaller $DrvInstSpecFile --noconfirm --clean
-            if ($LASTEXITCODE -ne 0) {
-                Write-Warning "Driver installer PyInstaller failed (exit $LASTEXITCODE). Continuing without it."
-            } else {
-                Write-Host "  Driver installer executable created: $DriverExe" -ForegroundColor Green
-                $builtApps += "install_fwbell_drivers"
-            }
-        } finally {
-            Pop-Location
-        }
-    } else {
-        Write-Host "  Driver installer spec not found, skipping." -ForegroundColor DarkGray
-    }
-    if ($env:RAPIDPY_SKIP_INSTALL -ne "1") {
-        & (Join-Path $RepoRoot "tools\install_windows_apps.ps1") -App $builtApps -DistDir $DistDir
-    }
+    & (Join-Path $PSScriptRoot 'build_rapid_main.ps1') -Python $python -IncludeDriver -App gaussmeter_control,install_fwbell_drivers
 } else {
     Write-Host "-- Step 1: Skipped (PyInstaller) --" -ForegroundColor DarkGray
     if (-not (Test-Path $AppExe)) {

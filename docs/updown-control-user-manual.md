@@ -69,7 +69,7 @@ The current Windows build script now prefers the repository virtual environment 
 The compiled bundle is written to the repository root:
 
 ```text
-dist/RapidPyUpDown.exe
+dist/RapidPy/RapidPyUpDown.exe
 ```
 
 ### Default Startup Inputs

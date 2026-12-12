@@ -16,7 +16,7 @@ if (-not $Bundle) {
     $Bundle = if ((Split-Path -Leaf $PSCommandPath) -eq 'Verify-RapidPy.ps1') {
         $PSScriptRoot
     } else {
-        Join-Path (Split-Path -Parent $PSScriptRoot) 'dist\RapidPyMain'
+        Join-Path (Split-Path -Parent $PSScriptRoot) 'dist\RapidPy'
     }
 }
 $Bundle = (Get-Item -LiteralPath $Bundle).FullName.TrimEnd('\', '/')

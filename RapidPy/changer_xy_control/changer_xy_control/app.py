@@ -56,9 +56,16 @@ from rapidpy_common.sample_tray import (  # noqa: E402
 from rapidpy_common.paths import station_data_directory  # noqa: E402
 from rapidpy_common.safety_ui import LifecycleRunner, SafetyBanner  # noqa: E402
 from rapidpy_common.startup_closeout import SafeStateResult, describe_pending  # noqa: E402
-from dc_motor_control.dc_motor_control.motor_safety import (  # noqa: E402
-    MotorCloseoutGuard, MotorCommandThread, MotorLifecycle, MotorSafety,
-)
+try:
+    from dc_motor_control.motor_safety import (
+        MotorCloseoutGuard, MotorCommandThread, MotorLifecycle, MotorSafety,
+    )
+except ModuleNotFoundError as exc:
+    if exc.name != "dc_motor_control.motor_safety":
+        raise
+    from dc_motor_control.dc_motor_control.motor_safety import (
+        MotorCloseoutGuard, MotorCommandThread, MotorLifecycle, MotorSafety,
+    )
 from rapidpy_common.ui import (  # noqa: E402
     apply_window_bounds_guard,
     set_app_icon,

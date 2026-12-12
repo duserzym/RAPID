@@ -1,8 +1,5 @@
 ; Inno Setup 6 script for RapidPy Gaussmeter Control
-; Build after running PyInstaller for both specs:
-;   pyinstaller installer\rapid_gaussmeter.spec --noconfirm
-;   pyinstaller installer\install_fwbell_drivers.spec --noconfirm
-;   iscc installer\rapid_gaussmeter_installer.iss
+; Build with installer\build_installer.ps1
 ;
 ; Download Inno Setup: https://jrsoftware.org/isinfo.php
 
@@ -10,7 +7,7 @@
 #define AppVersion   "1.0.0"
 #define AppPublisher "RAPID Lab"
 #define AppExeName   "RapidPy_Gaussmeter.exe"
-#define GaussExe     "..\dist\RapidPy_Gaussmeter.exe"
+#define GaussExe     "..\dist\RapidPy\RapidPy_Gaussmeter.exe"
 #define DrvInstExe   "..\dist\install_fwbell_drivers.exe"
 
 [Setup]
@@ -44,7 +41,8 @@ DllPageDesc=Locate the FW Bell vendor DLLs so the app can find them automaticall
 DllNote=These files come from the FW Bell PC5180 software package:%n  usb5100.dll%n  libusb0.dll%nIf you skip this step you can run the driver installer separately from the Start Menu.
 
 [Files]
-; Main application (one-file bundle)
+; Only expose the gaussmeter launcher in this standalone installer.
+Source: "..\dist\RapidPy\_internal\*"; DestDir: "{app}\_internal"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#GaussExe}"; DestDir: "{app}"; Flags: ignoreversion
 
 ; Standalone driver installer (one-file bundle)

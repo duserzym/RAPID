@@ -10,7 +10,7 @@
 
 ## Install compiled apps on the station after every build
 
-- Whenever a RapidPy app is compiled (any `RapidPy/*/build_windows.bat` or PyInstaller spec under `installer/`), run the installer step `tools/install_windows_apps.ps1` for the apps that were built, in the same session. The station operator must never have to look for a new build.
-- The installer copies each built executable to a fixed per-user location (`%LOCALAPPDATA%\Programs\RapidPy\<App>\`), so shortcuts and taskbar pins stay valid across rebuilds; registers each app in the Start menu (`RapidPy` folder) and in Installed apps; creates or updates its desktop shortcut; and keeps its taskbar pin, setting the app's AppUserModelID on every shortcut so the running window groups under the pin.
-- Never stop a running RapidPy app to replace its executable: it may be driving hardware. If the target is in use, stage the new build next to it and report that the app must be closed to finish the update.
+- Build the shared suite once with `tools/build_and_install_all.ps1` or any `RapidPy/*/build_windows.bat`. Run `tools/install_windows_apps.ps1` in the same session after compilation. The wrappers do this automatically unless the user requests an artifact-only build (`RAPIDPY_SKIP_INSTALL=1`). The separate FW Bell driver utility stays outside the suite.
+- The installer verifies the entire `dist\RapidPy` bundle before switching the per-user `%LOCALAPPDATA%\Programs\RapidPy\current` junction to an immutable `versions\<build-id>`. Start menu shortcuts, desktop shortcuts, App Paths and taskbar pins use `current\<Exe>.exe`. Keep every shortcut's AppUserModelID from `tools/windows_apps.psd1`. Installed apps lists RapidPy once.
+- Never stop a running RapidPy app. It may be driving hardware. The junction switches and running apps keep their version. Leave busy legacy folders and older versions intact and report them. A later installation retries cleanup.
 - Agents running inside the Claude desktop app run the installer through the app's terminal (`run_in_terminal`), not the sandboxed shell, so the Start menu, desktop and `%LOCALAPPDATA%` changes are visible to Windows.

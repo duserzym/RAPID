@@ -35,7 +35,18 @@ rapid-susceptibility-meter = "susceptibility_meter.app:main"
 [tool.setuptools]
 include-package-data = true
 packages = [
+  "adwin_comms",
+  "af_clip_test",
+  "changer_xy_control",
+  "com_port_mapper",
+  "dc_motor_control",
+  "manual_measurement_harness",
+  "sample_prep_queue_builder",
+  "settings_editor",
+  "system_shell",
   "rapid_main",
+  "rapid_main.autocal",
+  "rapid_main.twin",
   "rapid_main.dialogs",
   "rapid_main.io",
   "rapid_main.panels",
@@ -60,6 +71,15 @@ packages = [
 ]
 
 [tool.setuptools.package-dir]
+adwin_comms = "adwin_comms/adwin_comms"
+af_clip_test = "af_clip_test/af_clip_test"
+changer_xy_control = "changer_xy_control/changer_xy_control"
+com_port_mapper = "com_port_mapper/com_port_mapper"
+dc_motor_control = "dc_motor_control/dc_motor_control"
+manual_measurement_harness = "manual_measurement_harness/manual_measurement_harness"
+sample_prep_queue_builder = "sample_prep_queue_builder/sample_prep_queue_builder"
+settings_editor = "settings_editor/settings_editor"
+system_shell = "system_shell/system_shell"
 rapid_main = "rapid_main/rapid_main"
 rapid_main_assets = "rapid_main/assets"
 rapidpy_common = "rapidpy_common"

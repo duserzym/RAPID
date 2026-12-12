@@ -13,12 +13,12 @@ Modern replacements live under `RapidPy/` — self-contained Python apps with a 
 ## Current Progress
 
 The integrated main app now has a portable Windows pilot build with six bundled
-helper tools. Launch `dist/RapidPyMain/RapidPyMain.exe`; copy the entire directory
+helper tools. Launch `dist/RapidPy/RapidPyMain.exe`; copy the entire directory
 to move it to another computer. See the [portable release and operator
 guide](docs/rapid-main-portable-release.md) for verification, rebuilding,
 operator workflow, and the remaining VB6 replacement gates.
 
-RapidPy is now beyond the initial three-app milestone. The repository currently contains seven released modules, additional in-progress migration panels, and bench or support utilities, with public app pages under the GitHub Pages site and recent one-file Windows builds landing in the repo-root `dist/` folder.
+RapidPy is now beyond the initial three-app milestone. The repository currently contains seven released modules, additional in-progress migration panels, and bench or support utilities, with public app pages under the GitHub Pages site and a shared Windows pilot suite under `dist/RapidPy/`.
 
 - **Website overview:** https://duserzym.github.io/RAPID/
 - **Interactive system map:** https://duserzym.github.io/RAPID/architecture.html
@@ -104,47 +104,10 @@ RapidPy/
 
 ## Build & Distribution
 
-Recent Windows builds are one-file PyInstaller bundles written to the repo-root `dist/` folder:
-
-| Executable | Description |
-|---|---|
-| `RapidPy_Gaussmeter.exe` | Gaussmeter Control |
-| `RapidPyVRM.exe` | VRM Decay Logger |
-| `RapidPyADWin.exe` | ADwin Communications Tester |
-| `RapidPyCOMMapper.exe` | COM Port Mapper |
-| `RapidPyChangerXY.exe` | XY Sample Changer |
-| `RapidPyUpDown.exe` | Up/Down Control |
-| `RapidPyAFTuner.exe` | AF Tuner |
-| `RapidPySystemShell.exe` | RAPID v4 System Shell |
-| `RapidPyDCMotors.exe` | DC Motor Control |
-| `RapidPyAFClipTest.exe` | AF Clip Test |
-| `install_fwbell_drivers.exe` | FW Bell USB driver installer (bundled with Gaussmeter Setup) |
-
-`RapidPy/data_viewer` is currently maintained as a source-launched utility rather than a packaged executable; its app assets are generated from `RapidPy/data_viewer/tools/generate_icon.py`.
-
-PyInstaller specs live under `installer/`. Most app folders provide a `build_windows.bat` that regenerates icons and invokes the matching spec from the repo root.
-
-Build from an app folder with:
-
-```powershell
-Set-Location RapidPy\<module_folder>
-conda run -n paleomag cmd /c build_windows.bat
-```
-
-Examples:
-
-```powershell
-Set-Location RapidPy\gaussmeter_control
-conda run -n paleomag cmd /c build_windows.bat
-
-Set-Location RapidPy\changer_xy_control
-conda run -n paleomag cmd /c build_windows.bat
-
-Set-Location RapidPy\updown_control
-conda run -n paleomag cmd /c build_windows.bat
-```
-
-**Requirements:** `conda env create -f environment.yml` creates the `paleomag` environment (Python 3.13, PySide6, pyqtgraph, PyInstaller).
+Build and install the Windows pilot suite with `tools\build_and_install_all.ps1`.
+The 18 GUI launchers and Main Console share one `dist\RapidPy\_internal` runtime.
+Open them from Start under RapidPy. The FW Bell driver utility is separate.
+See the [installation guide](installer/README.md) and [executable inventory](tools/windows_apps.psd1).
 
 ---
 

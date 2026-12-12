@@ -36,6 +36,9 @@ a = Analysis(
     noarchive=False,
 )
 
+if not any(name == "tkinter.filedialog" for name, _, _ in a.pure):
+    raise RuntimeError("Driver utility requires a working Tcl/Tk installation in the build interpreter.")
+
 pyz = PYZ(a.pure)
 
 exe = EXE(
