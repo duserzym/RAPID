@@ -19,6 +19,7 @@ def _bootstrap_common_imports() -> None:
 _bootstrap_common_imports()
 from rapidpy_common.af_relay_settings import RELAY_MASK_KEYS, LEGACY_RELAY_KEYS, relay_migration_settings  # noqa: E402
 from rapidpy_common.af_relay_widget import RelayWiringSummary  # noqa: E402
+from rapidpy_common.paths import station_data_directory  # noqa: E402
 from rapidpy_common.safety_ui import SafetyBanner  # noqa: E402
 from rapidpy_common.startup_closeout import APPS, describe_pending  # noqa: E402
 from rapidpy_common.glass import (  # noqa: E402
@@ -35,9 +36,8 @@ from rapidpy_common.ui import (  # noqa: E402
 )
 
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_INI_PATH = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
-                    else REPO_ROOT) / "VB6" / "Defaults.ini"
+DEFAULT_INI_PATH = (station_data_directory("VB6") if getattr(sys, "frozen", False)
+                    else Path(__file__).resolve().parents[3] / "VB6") / "Defaults.ini"
 _ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
 _ICON_NAME = "settings_editor_icon.png"
 
@@ -1291,7 +1291,7 @@ class MainWindow(QtWidgets.QMainWindow):
         selected, _filter = QtWidgets.QFileDialog.getOpenFileName(
             self,
             "Open INI File",
-            str((self.current_path or DEFAULT_INI_PATH).parent if (self.current_path or DEFAULT_INI_PATH) else REPO_ROOT),
+            str((self.current_path or DEFAULT_INI_PATH).parent),
             "INI files (*.ini);;All files (*.*)",
         )
         if not selected:

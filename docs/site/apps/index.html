@@ -836,7 +836,7 @@
         ],
         description: [
           "Acts as a lightweight gateway into the converted subsystem apps while the broader integrated automation shell is still being assembled.",
-          "Useful for operator onboarding and staged migration away from the VB6 MDI launcher."
+          "In the Windows pilot, System Shell opens panels from its own build and uses the station data folder as their working directory. The default is %LOCALAPPDATA%\\RAPID."
         ],
         launch: "conda activate paleomag\npython RapidPy/system_shell/main.py",
         notes: [
@@ -870,7 +870,7 @@
           ["Input", "Station INI and JSON settings"]
         ],
         description: [
-          "Open the station settings file from the editor."
+          "In the Windows pilot, Settings Editor looks for %LOCALAPPDATA%\\RAPID\\VB6\\Defaults.ini. If an older build contains your settings, use Open INI and Save As to copy them into the station folder."
         ],
         launch: "conda activate paleomag\npython RapidPy/settings_editor/main.py",
         notes: [

@@ -1,5 +1,7 @@
 import os
 from pathlib import Path
+import runpy
+import sys
 import tempfile
 import threading
 import time
@@ -217,6 +219,44 @@ class MainStartupCloseoutTests(unittest.TestCase):
             window._launch_irm()
         self.wait_for(lambda: not window.isVisible())
         self.assertFalse(window._ownership.is_owned("irm"))
+
+    def test_frozen_settings_dialogs_default_to_station_data(self):
+        station = self.root / "station"
+        with (patch.dict(os.environ, RAPID_STATION_DATA_DIR=str(station)),
+              patch.object(sys, "frozen", True, create=True),
+              patch.object(sys, "executable", str(self.root / "version/RapidPySettingsEditor.exe"))):
+            editor = runpy.run_path(settings_app.__file__)
+            default = station / "VB6/Defaults.ini"
+            self.assertEqual(editor["DEFAULT_INI_PATH"], default)
+            self.assertTrue(default.parent.is_dir())
+            window = editor["MainWindow"]()
+            self.addCleanup(self.dispose, window)
+            with (patch.object(QtWidgets.QFileDialog, "getOpenFileName", return_value=("", "")) as opened,
+                  patch.object(QtWidgets.QFileDialog, "getSaveFileName", return_value=("", "")) as saved):
+                window._open_ini()
+                self.assertEqual(opened.call_args.args[2], str(default.parent))
+                window._save_as()
+                self.assertEqual(saved.call_args.args[2], str(default))
+                window._export_json()
+                window._import_json()
+                for dialog in (opened, saved):
+                    self.assertEqual(dialog.call_args.args[2], str(default.with_suffix(".json")))
+
+    def test_frozen_system_shell_launches_sibling_with_station_workspace(self):
+        station = self.root / "station"
+        version = self.root / "versions/build"
+        version.mkdir(parents=True)
+        target = version / "RapidPyADWin.exe"
+        target.touch()
+        with (patch.dict(os.environ, RAPID_STATION_DATA_DIR=str(station)),
+              patch.object(sys, "frozen", True, create=True),
+              patch.object(sys, "executable", str(version / "RapidPySystemShell.exe")),
+              patch.object(shell_app.subprocess, "Popen") as launch):
+            window = shell_app.MainWindow()
+            self.addCleanup(self.dispose, window)
+            window._launch("adwin_comms", target.name)
+            launch.assert_called_once_with([str(target)], cwd=str(station))
+            self.assertTrue(station.is_dir())
 
     def test_settings_warns_before_save_and_keeps_the_pending_record(self):
         self.store.begin("af_diagnostic", {"action": "auto_tune_sweep"}, {"board": "fake"})

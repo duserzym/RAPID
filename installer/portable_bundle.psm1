@@ -83,8 +83,11 @@ function Test-RapidPyBundle {
     }
 
     $actualFiles = @(Get-RapidPyBundleInventory -Bundle $Bundle)
+    $extra = @(foreach ($file in $actualFiles) {
+        if (-not $expected.ContainsKey($file.path)) { $file.path }
+    })
+    if ($extra.Count) { throw "Unexpected portable files: $($extra -join ', ')" }
     foreach ($file in $actualFiles) {
-        if (-not $expected.ContainsKey($file.path)) { throw "Unexpected portable file: $($file.path)" }
         $entry = $expected[$file.path]
         if ($file.sha256 -cne $entry.sha256 -or $file.size_bytes -ne $entry.size_bytes) {
             throw "Portable file differs from its manifest: $($file.path)"

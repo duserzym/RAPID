@@ -8,12 +8,18 @@ import subprocess
 import tempfile
 from pathlib import Path
 import re
+import shutil
+import sys
 import tomllib
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 
 ROOT = Path(__file__).resolve().parents[3]
 RAPIDPY = ROOT / "RapidPy"
+INSTALLER = ROOT / "tools/install_windows_apps.ps1"
+POWERSHELL = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]
 
 
 def read_ast(path):
@@ -107,15 +113,124 @@ class WindowsInstallerInventoryTests(unittest.TestCase):
         for batch in RAPIDPY.glob("*/build_windows.bat"):
             script = batch.read_text(encoding="utf-8")
             self.assertIn(f'build_rapid_main.ps1" -App {batch.parent.name}', script)
+            self.assertIn("exit /b %errorlevel%", script.lower())
             self.assertNotIn("PyInstaller", script)
         builder = (ROOT / "installer/build_rapid_main.ps1").read_text()
         self.assertIn("RAPIDPY_BUILD_PYTHON", builder)
         self.assertIn("RAPIDPY_SKIP_INSTALL", builder)
         self.assertIn("install_windows_apps.ps1", builder)
 
+    def test_pin_runtime_resolves_only_the_executable_once(self):
+        hook = ROOT / "installer/pin_runtime.py"
+        code = compile(hook.read_bytes(), str(hook), "exec")
+        current = ROOT / "current"
+        version = ROOT / "versions" / "first"
+        exe = current / "RapidPyMain.exe"
+        runtime = version / "_internal"
+        old = current / "_internal"
+        unrelated = ROOT / "current-other"
+        frozen = SimpleNamespace(executable=str(exe), _MEIPASS=str(old),
+                                 path=list(map(str, (old, old / "base_library.zip", current, unrelated))))
+        dll = Mock()
+        with (patch.dict(sys.modules, sys=frozen, ctypes=SimpleNamespace(windll=SimpleNamespace(kernel32=dll))),
+              patch.object(os.path, "realpath", side_effect=[str(version / exe.name)]) as resolve,
+              patch("builtins.open") as inventory):
+            exec(code, {})
+        resolve.assert_called_once_with(str(exe), strict=True)
+        self.assertEqual(frozen.executable, str(version / exe.name))
+        self.assertEqual(frozen._base_executable, frozen.executable)
+        inventory.assert_called_once_with(str(runtime / "launchers.json"), "rb")
+        self.assertIs(frozen._rapidpy_version_handle, inventory.return_value)
+        self.assertEqual(frozen.path, list(map(str, (runtime, runtime / "base_library.zip", version, unrelated))))
+        for attr in ("_MEIPASS", "_stdlib_dir", "prefix", "exec_prefix", "base_prefix", "base_exec_prefix"):
+            self.assertEqual(getattr(frozen, attr), str(runtime))
+        dll.SetDllDirectoryW.assert_called_once_with(str(runtime))
+
+    def test_registration_uses_installed_copy(self):
+        script = INSTALLER.read_text()
+        registration = script.split("function Set-AppRegistration")[1].split("$properties =")[0]
+        self.assertIn("$uninstallScript", registration)
+        self.assertNotIn("$PSCommandPath", registration)
+
 
 @unittest.skipUnless(os.name == "nt", "Windows junctions require Windows")
 class SuiteLayoutTests(unittest.TestCase):
+    def test_default_root_and_unavailable_shell_in_dry_run(self):
+        # Load the helpers via -WhatIf. Never run the installer without a
+        # scratch root, create a COM object or use real Windows links.
+        with tempfile.TemporaryDirectory(dir=os.getenv("RAPIDPY_INSTALL_TEST_DIR")) as temp:
+            sentinel = Path(temp) / "sentinel.txt"
+            sentinel.write_bytes(b"untouched")
+            result = subprocess.run(
+                [*POWERSHELL, "-Command", """
+                    $ErrorActionPreference = 'Stop'
+                    . $env:INSTALL_SCRIPT -InstallRoot $env:TEST_ROOT -NoDesktop -WhatIf -Uninstall
+                    foreach ($bad in @($null, '', '  ', 'relative')) {
+                        $env:LOCALAPPDATA = $bad
+                        try { Get-DefaultInstallRoot; throw 'Accepted invalid path' }
+                        catch { if ($_.Exception.Message -notlike 'LOCALAPPDATA must*') { throw } }
+                    }
+                    function New-Object { throw 'Mock shell unavailable' }
+                    $file = Get-Item -LiteralPath (Join-Path $env:TEST_ROOT 'sentinel.txt')
+                    try { Remove-TaskbarPin $file; throw 'Unexpected successful unpin' }
+                    catch { if ($_.Exception.Message -notlike 'Keeping taskbar pin*sentinel.txt*') { throw } }
+                    exit 0
+                """],
+                env={**os.environ, "INSTALL_SCRIPT": str(INSTALLER), "TEST_ROOT": temp},
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("Mock shell unavailable", " ".join(result.stdout.split()))
+            self.assertEqual(sentinel.read_bytes(), b"untouched")
+
+    def test_failed_launcher_check_blocks_wrapper_install_and_artifact_build(self):
+        # A scratch checkout uses a fake interpreter and a marker in place of
+        # the installer. No compiler, packaged executable or shell integration.
+        with tempfile.TemporaryDirectory(dir=os.getenv("RAPIDPY_INSTALL_TEST_DIR")) as temp:
+            root = Path(temp)
+            for relative in ("installer/build_rapid_main.ps1", "installer/portable_bundle.psm1",
+                             "tools/build_and_install_all.ps1", "tools/windows_apps.psd1"):
+                (root / relative).parent.mkdir(exist_ok=True)
+                shutil.copyfile(ROOT / relative, root / relative)
+            (root / "docs").mkdir()
+            for name in ("docs/rapid-main-portable-release.md", "docs/rapid_hardware_acceptance_procedure_2026-08-29.md",
+                         "installer/verify_rapid_main.ps1"):
+                (root / name).touch()
+            (root / "tools/install_windows_apps.ps1").write_text("Set-Content installed yes")
+            (root / "python.cmd").write_text(f'@"{sys.executable}" "%~dp0fake.py" %*\n')
+            (root / "fake.py").write_text("""
+from pathlib import Path
+import sys
+args = sys.argv[1:]
+if '--wheel-dir' in args:
+    wheel = Path(args[args.index('--wheel-dir') + 1])
+    wheel.mkdir(parents=True)
+    (wheel / 'berkeley_rapidpy-test.whl').touch()
+elif '--target' in args:
+    Path(args[args.index('--target') + 1]).mkdir()
+elif 'PyInstaller' in args:
+    Path('dist/RapidPy').mkdir(parents=True, exist_ok=True)
+elif Path(args[0]).name == 'check_suite.py':
+    assert Path(args[1]) == Path.cwd() / 'dist/RapidPy'
+    Path('checked').touch()
+    sys.exit(9)
+else:
+    sys.exit(2)
+""")
+            for skip in ("0", "1"):
+                result = subprocess.run(
+                    [*POWERSHELL, "-File", "tools/build_and_install_all.ps1", "-NoDesktop",
+                     "-Python", str(root / "python.cmd"), "-Skip", "install_fwbell_drivers"],
+                    cwd=root, env={**os.environ, "RAPIDPY_SKIP_INSTALL": skip},
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertTrue((root / "checked").exists(), result.stdout + result.stderr)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("self-check failed", result.stderr)
+                self.assertFalse((root / "installed").exists())
+                self.assertFalse((root / "dist/RapidPy/build_manifest.json").exists())
+                (root / "checked").unlink()
+
     def test_switch_verify_locks_migration_prune_and_uninstall(self):
         # The child installer is always filesystem-only, even for -WhatIf.
         with tempfile.TemporaryDirectory(dir=os.getenv("RAPIDPY_INSTALL_TEST_DIR")) as temp:
@@ -140,10 +255,9 @@ class SuiteLayoutTests(unittest.TestCase):
             (dist / "build_manifest.json").write_text(json.dumps(
                 dict(schema="rapidpy.portable_build.v2", files=inventory)))
 
-            def install(*args, success=True):
+            def install(*args, success=True, script=INSTALLER):
                 result = subprocess.run([
-                    "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                    "-File", str(ROOT / "tools/install_windows_apps.ps1"), "-FilesOnly", "-NoDesktop",
+                    *POWERSHELL, "-File", str(script), "-FilesOnly", "-NoDesktop",
                     "-InstallRoot", str(dest), "-DistDir", str(dist.parent), "-App", "RapidPyAFTuner", *args,
                 ], capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
@@ -155,12 +269,23 @@ class SuiteLayoutTests(unittest.TestCase):
             first = current.resolve(strict=True)
             self.assertEqual(first.parent, versions)
             self.assertTrue((first / "RapidPyMainConsole.exe").is_file())
+            local_script = dest / "installer" / INSTALLER.name
+            for source in (INSTALLER, ROOT / "tools/windows_apps.psd1", ROOT / "installer/portable_bundle.psm1"):
+                self.assertEqual((local_script.parent / source.name).read_bytes(), source.read_bytes())
+            history = dest / "activation.json"
+            first_activation = history.read_bytes()
+            stage = versions / "99990101000000000-abcdef01.tmp"
+            stage.mkdir()
+            (stage / "unfinished").touch()
             damaged = dist / "_internal/runtime.dll"
             damaged.write_bytes(b"changed")
             install(success=False)
             self.assertEqual(current.resolve(), first)
+            self.assertEqual(history.read_bytes(), first_activation)
             self.assertEqual(list(versions.iterdir()), [first])
             damaged.write_bytes(b"_internal/runtime.dll")
+            orphan = versions / "99990101000000000-abcdef02"
+            shutil.copytree(first, orphan)
             legacy = dest / "af_tuner/RapidPyAFTuner.exe"
             legacy.parent.mkdir()
             legacy.write_bytes(b"legacy")
@@ -168,6 +293,8 @@ class SuiteLayoutTests(unittest.TestCase):
                 self.assertIn("Keeping busy legacy", install())
                 second = current.resolve(strict=True)
                 self.assertNotEqual(first, second)
+                self.assertFalse(orphan.exists())
+                self.assertEqual(json.loads(history.read_bytes()), dict(active=second.name, previous=first.name))
                 self.assertIn("Keeping busy", install())
                 self.assertEqual(len(list(versions.iterdir())), 3)
                 self.assertTrue((first / "RapidPyMain.exe").is_file())
@@ -176,6 +303,37 @@ class SuiteLayoutTests(unittest.TestCase):
             self.assertEqual(len(list(versions.iterdir())), 2)
             self.assertFalse(first.exists())
             self.assertFalse(legacy.parent.exists())
+            # If current is lost, activation history still identifies the live
+            # build. A later orphan must not displace it.
+            last_active = current.resolve(strict=True)
+            shutil.copytree(last_active, orphan)
+            current.rmdir()
+            install()
+            self.assertFalse(orphan.exists())
+            self.assertTrue(last_active.exists())
+            self.assertEqual(json.loads(history.read_bytes())["previous"], last_active.name)
+            # Put user files in the rollback version, then age it out.
+            rollback = versions / json.loads(history.read_bytes())["previous"]
+            extra = [rollback / "VB6/Defaults.ini", rollback / "_internal/notes.txt"]
+            for path in extra:
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(b"operator")
+            stage.mkdir()
+            locked = stage / "partial"
+            locked.touch()
+            with locked.open("rb"):
+                output = install()
+                self.assertTrue(locked.exists())
+                for path in extra:
+                    self.assertIn(path.name, output)
+            output = install("-Uninstall", script=local_script)
+            self.assertFalse(stage.exists())
+            self.assertFalse(current.exists())
+            self.assertFalse(history.exists())
+            for path in extra:
+                self.assertIn(path.name, output)
+                self.assertEqual(path.read_bytes(), b"operator")
+                path.unlink()
             install("-Uninstall")
             self.assertFalse(dest.exists())
 

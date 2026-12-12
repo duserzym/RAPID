@@ -15,6 +15,7 @@ def _bootstrap_common_imports() -> None:
 
 
 _bootstrap_common_imports()
+from rapidpy_common.paths import station_data_directory  # noqa: E402
 from rapidpy_common.safety_ui import SafetyBanner  # noqa: E402
 from rapidpy_common.startup_closeout import APPS, describe_pending  # noqa: E402
 from rapidpy_common.glass import (  # noqa: E402
@@ -358,7 +359,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setWindowTitle("RapidPy System Shell")
         self.setAccessibleName("RapidPy System Shell")
         self.resize(1280, 800)
-        self.root = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
+        self.root = (station_data_directory() if getattr(sys, "frozen", False)
                      else Path(__file__).resolve().parents[2])
         self._build_ui()
         self.setStyleSheet(SYSTEM_SHELL_QSS)
@@ -467,7 +468,8 @@ class MainWindow(QtWidgets.QMainWindow):
         icon_lbl.setObjectName("panelIcon")
         icon_lbl.setFixedSize(32, 32)
         icon_lbl.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        panel_icon = load_app_icon(spec.icon_file, self.root / spec.app_dir / "assets")
+        assets = _ASSETS_DIR if getattr(sys, "frozen", False) else self.root / spec.app_dir / "assets"
+        panel_icon = load_app_icon(spec.icon_file, assets)
         if not panel_icon.isNull():
             icon_lbl.setPixmap(panel_icon.pixmap(26, 26))
         top.addWidget(icon_lbl, 0, QtCore.Qt.AlignmentFlag.AlignVCenter)
@@ -743,12 +745,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _launch_target(self, app: str, exe: str) -> Path:
         if getattr(sys, "frozen", False):
-            target = self.root.parent / app / exe
-            if app == "usb234_output_test" and not target.is_file():
-                bundled = self.root.parent / "rapid_main" / exe
-                if bundled.is_file():
-                    return bundled
-            return target if target.is_file() else self.root / exe
+            # The runtime hook already pinned this path to the active build.
+            return Path(sys.executable).with_name(exe)
         return self.root / app / "main.py"
 
     def _launch(self, app: str, exe: str) -> None:
@@ -760,7 +758,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
         command = [str(target)] if getattr(sys, "frozen", False) else [sys.executable, str(target)]
         try:
-            subprocess.Popen(command, cwd=str(target.parent))
+            workspace = self.root if getattr(sys, "frozen", False) else target.parent
+            subprocess.Popen(command, cwd=str(workspace))
         except OSError as exc:
             self._show_launch_failure(f"Could not open {name}. {exc}")
             return

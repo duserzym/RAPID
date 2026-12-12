@@ -6,6 +6,7 @@ param(
     [switch]$NoDesktop,
     [string[]]$Skip = @()
 )
+$ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $apps = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'windows_apps.psd1')
 $Skip = @($Skip -split ',' | ForEach-Object { $_.Trim() })
@@ -17,6 +18,7 @@ if (-not $Python) {
 }
 $Python = (Get-Command $Python -CommandType Application -ErrorAction Stop).Source
 if ($selected -ne 'install_fwbell_drivers') {
+    # The shared builder checks every launcher before installing the suite.
     $includeDriver = 'install_fwbell_drivers' -in $selected
     & (Join-Path $repo 'installer\build_rapid_main.ps1') -Python $Python -App $selected -NoDesktop:$NoDesktop -IncludeDriver:$includeDriver
 } else {

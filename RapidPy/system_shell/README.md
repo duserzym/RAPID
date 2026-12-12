@@ -17,6 +17,10 @@ cd RapidPy\system_shell
 build_windows.bat
 ```
 
+In the Windows pilot, panels run from the same build as System Shell. Their
+working directory is the station data folder, normally `%LOCALAPPDATA%\RAPID`.
+Set `RAPID_STATION_DATA_DIR` to use another folder.
+
 ## Purpose
 
 - Gives operators a single entry point while migration is in progress.

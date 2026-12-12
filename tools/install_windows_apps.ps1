@@ -36,23 +36,37 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($FilesOnly -and (-not $InstallRoot -or $PinTaskbar)) {
+if ($FilesOnly -and ([string]::IsNullOrWhiteSpace($InstallRoot) -or $PinTaskbar)) {
     throw '-FilesOnly requires -InstallRoot and cannot be combined with -PinTaskbar.'
 }
 $apps = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'windows_apps.psd1')
 $repoRoot = Split-Path -Parent $PSScriptRoot
 if (-not $DistDir) { $DistDir = Join-Path $repoRoot 'dist' }
-if (-not $InstallRoot) { $InstallRoot = Join-Path $env:LOCALAPPDATA 'Programs\RapidPy' }
+
+function Get-DefaultInstallRoot {
+    if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA) -or $env:LOCALAPPDATA -notmatch '^(?:[A-Za-z]:[\\/]|\\\\)') {
+        throw 'LOCALAPPDATA must be an absolute path. Supply -InstallRoot explicitly.'
+    }
+    Join-Path $env:LOCALAPPDATA 'Programs\RapidPy'
+}
+
+if ([string]::IsNullOrWhiteSpace($InstallRoot)) { $InstallRoot = Get-DefaultInstallRoot }
 $DistDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DistDir)
 $InstallRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallRoot)
 $InstallRoot = $InstallRoot.TrimEnd('\')
 if ($InstallRoot.Length -le 3) { throw 'Specify an application folder, not a drive root.' }
 $versions = Join-Path $InstallRoot 'versions'
 $current = Join-Path $InstallRoot 'current'
+$historyPath = Join-Path $InstallRoot 'activation.json'
+$installerDir = Join-Path $InstallRoot 'installer'
+$uninstallScript = Join-Path $installerDir 'install_windows_apps.ps1'
+$installerSources = @(
+    (Join-Path $PSScriptRoot 'windows_apps.psd1')
+    (Join-Path $repoRoot 'installer\portable_bundle.psm1')
+    $PSCommandPath
+)
 $versionPattern = '^\d{17}-[0-9a-f]{8}$'
 $driver = 'install_fwbell_drivers'
-$startMenu = Join-Path ([Environment]::GetFolderPath('Programs', 'DoNotVerify')) 'RapidPy'
-$desktop = [Environment]::GetFolderPath('DesktopDirectory', 'DoNotVerify')
 $uninstallRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
 $appPathsRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths'
 $policyKey = 'Software\Policies\Microsoft\Windows\Explorer'
@@ -219,11 +233,36 @@ function New-AppShortcut($Path, $Target, $Metadata, $Arguments = '') {
     }
 }
 
+function Install-Uninstaller {
+    [void][IO.Directory]::CreateDirectory($installerDir)
+    Assert-OrdinaryDirectory $installerDir
+    foreach ($source in $installerSources) {
+        $target = Join-Path $installerDir ([IO.Path]::GetFileName($source))
+        if ($source -eq $target) { continue }
+        $temporary = "$target.$([guid]::NewGuid()).tmp"
+        try {
+            [IO.File]::Copy($source, $temporary)
+            [RapidPy.WindowsInstall]::ReplaceFile($temporary, $target)
+        } finally { [IO.File]::Delete($temporary) }
+    }
+}
+
+function Remove-Uninstaller {
+    # The suite and separate driver share this copy.
+    if ($null -ne (Get-CurrentVersion) -or [IO.File]::Exists($driverTarget) -or
+        -not [IO.File]::Exists($uninstallScript)) { return }
+    Assert-OrdinaryDirectory $installerDir
+    foreach ($source in $installerSources) {
+        [IO.File]::Delete((Join-Path $installerDir ([IO.Path]::GetFileName($source))))
+    }
+    if (-not (Get-ChildItem -LiteralPath $installerDir -Force)) { [IO.Directory]::Delete($installerDir) }
+}
+
 function Set-AppRegistration($Key, $AppName, $Location, $Metadata, $Version, $Executables) {
     # Escape a trailing backslash when the caller supplies a drive root.
     $commandRoot = $InstallRoot -replace '(\\+)$', '$1$1'
     $uninstallCommand = '"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}" -Uninstall -App "{2}" -InstallRoot "{3}"' -f
-        (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'), $PSCommandPath, $AppName, $commandRoot
+        (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'), $uninstallScript, $AppName, $commandRoot
     $properties = @{
         DisplayName = $Metadata.Name
         DisplayIcon = (Join-Path $Location ($Metadata.Exe + '.exe')) + ',0'
@@ -387,14 +426,29 @@ function Get-CurrentVersion {
     return $target
 }
 
+function Save-Activation($Id, $PreviousId) {
+    $history = [ordered]@{ active = $Id; previous = $PreviousId }
+    $temporary = "$historyPath.$([guid]::NewGuid()).tmp"
+    try {
+        [IO.File]::WriteAllText($temporary, ($history | ConvertTo-Json))
+        [RapidPy.WindowsInstall]::ReplaceFile($temporary, $historyPath)
+    } finally { [IO.File]::Delete($temporary) }
+}
+
 function Install-Suite($Source) {
     if ($versions.StartsWith("$Source\", [StringComparison]::OrdinalIgnoreCase) -or $versions -eq $Source) {
         throw 'InstallRoot must be outside the source bundle.'
     }
-    Import-Module (Join-Path $repoRoot 'installer\portable_bundle.psm1') -Force
     $before = Test-RapidPyBundle -Bundle $Source -RequireFullInventory
     foreach ($name in $suiteExes + @('_internal\launchers.json')) {
         if (-not [IO.File]::Exists((Join-Path $Source $name))) { throw "Missing suite executable: $name" }
+    }
+    # Trust the live junction even if the previous installer stopped just
+    # after switching it. Recover a lost junction from recorded activations.
+    $previousId = [IO.Path]::GetFileName($previous)
+    if (-not $previousId -and [IO.File]::Exists($historyPath)) {
+        $record = [IO.File]::ReadAllText($historyPath) | ConvertFrom-Json
+        if ($record.active -match $versionPattern) { $previousId = $record.active }
     }
     [void][IO.Directory]::CreateDirectory($versions)
     Assert-OrdinaryDirectory $versions
@@ -406,6 +460,7 @@ function Install-Suite($Source) {
         Copy-Item -LiteralPath $Source -Destination $stage -Recurse -Force
         $after = Test-RapidPyBundle -Bundle $stage -RequireFullInventory
         if ($before.manifest_sha256 -ne $after.manifest_sha256) { throw 'Build changed during copy.' }
+        Install-Uninstaller
         [IO.Directory]::Move($stage, $target)
         if ($previous) {
             [RapidPy.WindowsInstall]::SetJunction($current, $target)
@@ -415,12 +470,14 @@ function Install-Suite($Source) {
             [RapidPy.WindowsInstall]::SetJunction($stage, $target)
             [IO.Directory]::Move($stage, $current)
         }
+        Save-Activation $id $previousId
         Write-Host "Verified $($after.files_checked) files. $current -> $target"
     } finally {
         if ([IO.Directory]::Exists($stage)) {
             # A junction must always be unlinked non-recursively.
             $junction = [IO.File]::GetAttributes($stage) -band [IO.FileAttributes]::ReparsePoint
-            [IO.Directory]::Delete($stage, (-not $junction))
+            if ($junction) { [IO.Directory]::Delete($stage) }
+            else { Remove-IdleStage $stage }
         }
     }
 }
@@ -446,21 +503,43 @@ function Test-IdleTree($Path) {
     } catch { return $false }
 }
 
+function Remove-IdleStage($Path) {
+    if (Test-IdleTree $Path) { [IO.Directory]::Delete($Path, $true) }
+    else { Write-Warning "Keeping busy or inaccessible staging folder $Path" }
+}
+
+function Remove-StaleStages {
+    if (-not [IO.Directory]::Exists($versions)) { return }
+    foreach ($folder in Get-ChildItem -LiteralPath $versions -Directory -Filter '*.tmp' -Force) {
+        if ($folder.Extension -eq '.tmp' -and [IO.Path]::GetFileNameWithoutExtension($folder.Name) -match $versionPattern) {
+            Remove-IdleStage $folder.FullName
+        }
+    }
+}
+
 function Remove-OldVersions {
     if (-not [IO.Directory]::Exists($versions)) { return }
     $active = Get-CurrentVersion
-    $keep = if ($Uninstall) { 0 } else { 1 }
+    $rollback = $null
+    if (-not $Uninstall) {
+        $history = [IO.File]::ReadAllText($historyPath) | ConvertFrom-Json
+        if ($history.active -ne [IO.Path]::GetFileName($active)) {
+            throw 'Activation history disagrees with current. Skipping version cleanup.'
+        }
+        $rollback = $history.previous
+    }
     $candidates = Get-ChildItem -LiteralPath $versions -Directory -Force |
-        Where-Object { $_.Name -match $versionPattern -and $_.FullName -ne $active } |
-        Sort-Object Name -Descending | Select-Object -Skip $keep
+        Where-Object { $_.Name -match $versionPattern -and $_.FullName -ne $active -and $_.Name -ne $rollback }
     foreach ($folder in $candidates) {
         $path = $folder.FullName
         if ($folder.Parent.FullName -ne $versions -or -not (Test-IdleTree $path)) {
             Write-Warning "Keeping busy or inaccessible version $path"
             continue
         }
-        if (-not [IO.File]::Exists((Join-Path $path 'build_manifest.json'))) {
-            Write-Warning "Keeping unrecognized folder $path"
+        try {
+            $null = Test-RapidPyBundle -Bundle $path -RequireFullInventory
+        } catch {
+            Write-Warning "Keeping version $path. $($_.Exception.Message)"
             continue
         }
         [IO.Directory]::Delete($path, $true)
@@ -506,6 +585,31 @@ function Remove-Registration($Key, $Location) {
     Remove-Item -LiteralPath $Key
 }
 
+function Remove-TaskbarPin($File) {
+    # Ask Explorer to update the pin and its Taskband state together. Never
+    # delete a pinned .lnk by itself or guess at a localized/different verb.
+    try {
+        $explorer = New-Object -ComObject Shell.Application
+        $item = $explorer.NameSpace($File.DirectoryName).ParseName($File.Name)
+        foreach ($verb in $item.Verbs()) {
+            if ($verb.Name.Replace('&', '').Trim() -eq 'Unpin from taskbar') {
+                $verb.DoIt()
+                for ($i = 0; $i -lt 20; $i++) {
+                    if (-not [IO.File]::Exists($File.FullName)) { return }
+                    Start-Sleep -Milliseconds 100
+                }
+                break
+            }
+        }
+    } catch {
+        Write-Warning "Explorer could not unpin $($File.FullName). $($_.Exception.Message)"
+    } finally {
+        if ($explorer) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($explorer) }
+    }
+    # Keep the target usable if the shell cannot confirm unpinning.
+    throw "Keeping taskbar pin and installation. Unpin '$($File.FullName)' manually, then retry uninstall."
+}
+
 function Update-ShellLinks($Names, $Location) {
     $byExe = @{}
     $updated = @{}
@@ -517,7 +621,7 @@ function Update-ShellLinks($Names, $Location) {
     $pinFolder = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
     # Match by target, including renamed links and pins. Leave unrelated
     # shortcuts and other installations alone. Never create a pin here.
-    foreach ($folder in @($startMenu, $desktop, $pinFolder)) {
+    foreach ($folder in @($pinFolder, $startMenu, $desktop)) {
         if (-not [IO.Directory]::Exists($folder)) { continue }
         foreach ($file in Get-ChildItem -LiteralPath $folder -Filter '*.lnk' -File) {
             $link = $shell.CreateShortcut($file.FullName)
@@ -529,7 +633,9 @@ function Update-ShellLinks($Names, $Location) {
                 if (-not $installed -and ($Uninstall -or -not $fromDist)) { continue }
                 $exe = [IO.Path]::GetFileName($old)
                 if (-not $byExe.ContainsKey($exe)) { continue }
-                if ($Uninstall) {
+                if ($Uninstall -and $folder -eq $pinFolder) {
+                    Remove-TaskbarPin $file
+                } elseif ($Uninstall) {
                     [IO.File]::Delete($file.FullName)
                 } else {
                     New-AppShortcut $file.FullName (Join-Path $Location $exe) $byExe[$exe] $link.Arguments
@@ -590,10 +696,17 @@ try {
     if (-not $ownsMutex) { throw 'Another RapidPy installer is running.' }
     Initialize-NativeSupport
     $previous = Get-CurrentVersion
-    if (-not $FilesOnly) { $shell = New-Object -ComObject WScript.Shell }
+    if (-not $FilesOnly) {
+        $startMenu = Join-Path ([Environment]::GetFolderPath('Programs', 'DoNotVerify')) 'RapidPy'
+        $desktop = [Environment]::GetFolderPath('DesktopDirectory', 'DoNotVerify')
+        $shell = New-Object -ComObject WScript.Shell
+        if ($Uninstall -and $PinTaskbar) { Restore-TaskbarPolicy }
+    }
 
     if ($doSuite) {
         $entry = Join-Path $uninstallRoot 'RapidPy'
+        Import-Module (Join-Path $repoRoot 'installer\portable_bundle.psm1') -Force
+        Remove-StaleStages
         if (-not $Uninstall) { Install-Suite $bundle }
         if (-not $FilesOnly) {
             Update-ShellLinks $suiteNames $current
@@ -605,7 +718,10 @@ try {
                 Set-AppRegistration $entry 'rapid_main' $current @{ Name='RapidPy'; Exe='RapidPyMain' } $version $suiteExes
             }
         }
-        if ($Uninstall -and $previous) { [IO.Directory]::Delete($current) }
+        if ($Uninstall) {
+            if ($previous) { [IO.Directory]::Delete($current) }
+            if ([IO.File]::Exists($historyPath)) { [IO.File]::Delete($historyPath) }
+        }
         foreach ($name in $suiteNames) {
             if (-not $FilesOnly) {
                 $legacy = Join-Path $InstallRoot $name
@@ -634,6 +750,7 @@ try {
             Remove-LegacyApp $driver
         } else {
             if (-not [IO.File]::Exists($driverSource)) { throw "Missing $driverSource" }
+            if (-not $doSuite) { Install-Uninstaller }
             if (-not (Install-OneFile $driverSource $driverTarget)) {
                 Write-Warning 'Driver utility in use. Rerun the installer after it exits.'
             } elseif (-not $FilesOnly) {
@@ -644,10 +761,8 @@ try {
             }
         }
     }
-    if ($PinTaskbar) {
-        if ($Uninstall) { Restore-TaskbarPolicy }
-        elseif ($pins.Count) { Update-TaskbarPolicy $pins }
-    }
+    if ($PinTaskbar -and $pins.Count) { Update-TaskbarPolicy $pins }
+    if ($Uninstall) { Remove-Uninstaller }
     if ($Uninstall -and [IO.Directory]::Exists($InstallRoot) -and -not (Get-ChildItem -LiteralPath $InstallRoot -Force)) {
         [IO.Directory]::Delete($InstallRoot)
     }

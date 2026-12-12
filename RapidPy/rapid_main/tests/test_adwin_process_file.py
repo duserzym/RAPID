@@ -52,10 +52,10 @@ class SineoutProcessFileTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"RAPID_ADWIN_PROCESS_FILE": str(target)}):
                 self.assertEqual(Path(default_sineout_process_file()), target)
 
-    def test_each_adwin_spec_bundles_the_process(self):
-        for spec in ("rapid_adwin_comms", "rapid_af_tuner", "rapid_af_clip_test"):
-            text = (REPO / "installer" / f"{spec}.spec").read_text(encoding="utf-8")
-            self.assertIn('"sineout.T91"), "VB6/ADwin")', text, spec)
+    def test_the_suite_spec_bundles_the_process(self):
+        # One shared-runtime bundle serves the tester, AF Tuner and AF Clip Test.
+        text = (REPO / "installer" / "rapidpy_suite.spec").read_text(encoding="utf-8")
+        self.assertIn('"VB6/ADwin/sineout.T91"), "VB6/ADwin")', text)
 
 
 if __name__ == "__main__":

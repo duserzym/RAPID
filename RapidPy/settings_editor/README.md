@@ -17,6 +17,12 @@ The station summary shows the six ADwin output roles, AF and IRM words, and conf
 
 ## Versioning Behavior
 
+The Windows pilot opens and saves `%LOCALAPPDATA%\RAPID\VB6\Defaults.ini` by
+default. Set `RAPID_STATION_DATA_DIR` to change the folder containing `VB6`.
+If you saved an INI inside an older build, use **Open INI** and **Save As**
+to copy it into the station folder. Source launches still use the checkout's
+`VB6\Defaults.ini`.
+
 The editor uses an internal snapshot history instead of scattering timestamped `.bak` files beside the active INI.
 
 Before every save, if the target INI already exists, the current file is copied to:

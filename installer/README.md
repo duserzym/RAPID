@@ -20,15 +20,25 @@ checks the SHA-256 inventory before and after copying to a new directory under
 junction in one filesystem operation. Launchers use `current\<Exe>.exe` and
 resolve their runtime to the physical version at startup. New launches use the
 new build without unpacking a temporary copy. **Never stop an app to update it.**
-Running apps keep their version. The installer retains the latest two versions
-and skips older versions with open files. Keep operator data outside the bundle.
+Running apps keep their version. The installer records the active and previous
+builds in `activation.json` and keeps both. It reports and preserves older
+versions with open files or a manifest mismatch. Move any reported operator
+files to station storage before retrying cleanup.
+
+The installed System Shell starts panels in `%LOCALAPPDATA%\RAPID`. Settings
+Editor looks for `VB6\Defaults.ini` under that directory. Set
+`RAPID_STATION_DATA_DIR` to override the station folder. Existing INI files
+in old builds stay in place. Use **Open INI** and **Save As** to copy them
+to station storage.
 
 Existing Start menu links, desktop links and taskbar pins are retargeted in place.
 Shortcut AppUserModelIDs come from [the app inventory](../tools/windows_apps.psd1).
 The installer updates App Paths, replaces per-app registrations with one **RapidPy**
 entry in Installed apps and removes idle legacy folders. It reports busy or
-unrecognized folders. Rerun after normal shutdown to retry cleanup. Keep the
-checkout available at the same path for the Installed apps uninstall command.
+unrecognized folders. Rerun after normal shutdown to retry cleanup. Installed
+apps runs the uninstaller from the installation's `installer` directory, so
+the checkout can move. If Explorer cannot confirm removal of a taskbar pin,
+uninstall stops with the target intact. Unpin the reported item and retry.
 
 ```powershell
 # Preview the plan
@@ -78,10 +88,11 @@ recipe packages its launcher and that runtime. Only the driver uses a one-file s
 ```powershell
 $env:RAPIDPY_SKIP_INSTALL = '1'
 .\installer\build_rapid_main.ps1
-python .\installer\check_suite.py
 ```
 
-Each launcher accepts `--self-check`. The check imports its entry point with
+Every suite build runs [check_suite.py](check_suite.py) before installation,
+including artifact-only builds. A failed check stops the build. Each launcher
+accepts `--self-check`. The check imports its entry point with
 the hardware guard enabled and exits before creating any Qt application. The
 script checks each imported function and exit status. For portable qualification
 and release packaging see the [pilot guide](../docs/rapid-main-portable-release.md)

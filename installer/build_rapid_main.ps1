@@ -54,6 +54,9 @@ $manifest = [ordered]@{
     wheel_sha256 = Get-RapidPyFileHash -Path $wheel.FullName
     files = @(Get-RapidPyBundleInventory -Bundle $bundleDir)
 }
+# Publish the installable manifest only after all launchers pass, even for artifacts.
+& $Python (Join-Path $PSScriptRoot 'check_suite.py') $bundleDir
+if ($LASTEXITCODE -ne 0) { throw 'Suite launcher self-check failed. Installation stopped.' }
 $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $bundleDir 'build_manifest.json') -Encoding utf8
 Write-Output "Portable app: $(Join-Path $repoRoot 'dist\RapidPy\RapidPyMain.exe')"
 if ($env:RAPIDPY_SKIP_INSTALL -ne '1') {
