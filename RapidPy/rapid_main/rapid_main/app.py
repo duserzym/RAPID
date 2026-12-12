@@ -1099,7 +1099,15 @@ class MainWindow(QtWidgets.QMainWindow):
     def _start_startup_safety(self):
         if self._startup_safety_started or self._shutdown_cleanup_requested or not self.isVisible():
             return
-        self._startup_safety_started = self._startup_safety_running = True
+        self._startup_safety_started = True
+        # Reading the safety file needs no hardware; only RAPID's own record
+        # needs the background recovery that holds off other controls.
+        status = self._pending_hardware_status()
+        if status.kind != "own":
+            if status.kind != "none":
+                self._show_pending_recovery(status)
+            return
+        self._startup_safety_running = True
         af, motors = self._af_demag_backend, self._dc_motor_backend
         store = getattr(self._measurement_backend, "_safety_store", None)
         with self._ownership._lock:
