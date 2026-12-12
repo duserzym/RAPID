@@ -1,11 +1,12 @@
 """Owner-checked recovery and Qt lifecycle wiring for the two AF diagnostics."""
 
 from contextlib import contextmanager
-from dataclasses import asdict, replace
+from dataclasses import replace
 from pathlib import Path
 import os
 import sys
 from tempfile import NamedTemporaryFile
+from types import SimpleNamespace
 
 from PySide6 import QtWidgets
 
@@ -272,7 +273,7 @@ class AfSafety:
         if self._boot_token is not None and self._boot_token != state["token"]:
             raise HardwareSafetyError("The unfinished operation changed. Select Recover now to check it.")
         board, limits = self.saved_board(), self.saved_limits()
-        profile = {"adwin_board": asdict(board), "limits": asdict(limits)}
+        profile = af_diagnostic_safety.station_profile(SimpleNamespace(board=board, limits=limits))
         if state["profile"] != profile:
             raise HardwareSafetyError(_SETTINGS_CHANGED)
         store = _OwnedRecoveryStore(self.store.path, self.app_id, state, profile)

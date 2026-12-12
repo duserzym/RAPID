@@ -49,6 +49,7 @@ from rapidpy_common.af_diagnostic_safety import af_diagnostic_operation  # noqa:
 from rapidpy_common.af_history import coil_calibration, firing_context, run_observed  # noqa: E402
 from rapidpy_common.af_readback_guard import AfCommissioningGuard, AfCommissioningSession, accepted_guard, load_guard_station  # noqa: E402
 from RapidPy.af_tuner.af_safety import AfSafety, coil_limits, ramp_board, stable_backend  # noqa: E402
+_ramp_board = ramp_board  # Name used before the shared safety module.
 
 APP_ID = "af_tuner"
 

@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 from threading import Event, get_ident
+from types import SimpleNamespace
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -16,8 +17,10 @@ from af_tuner import app as tuner
 from RapidPy.af_tuner.af_safety import coil_limits, ramp_board
 from rapidpy_common import af_diagnostic_safety, safety_ui
 from rapidpy_common.adwin_af import AdwinError
+from rapidpy_common.af_diagnostic_safety import station_profile
 from rapidpy_common.hardware_safety import HardwareSafetyStore
 from rapidpy_common.startup_closeout import APPS
+from tests.af_fakes import confirmed_relay_wiring
 
 
 class _AfLifecycleTests:
@@ -27,6 +30,7 @@ class _AfLifecycleTests:
 
     def setUp(self):
         self.enterContext(patch.dict(os.environ, {"RAPID_ADWIN_PROCESS_FILE": ""}))
+        self.enterContext(confirmed_relay_wiring())
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.store = HardwareSafetyStore(self.directory / "state.json")
         self.enterContext(patch.dict(os.environ, RAPID_SAFETY_STATE=str(self.store.path)))
@@ -57,7 +61,7 @@ class _AfLifecycleTests:
 
     def begin(self, owner=None, *, action="relay_test", family="af_diagnostic"):
         plan = {"action": action, "owner_app": owner or self.module.APP_ID}
-        profile = {"adwin_board": asdict(ramp_board(self.backend)), "limits": asdict(self.limits)}
+        profile = station_profile(SimpleNamespace(board=ramp_board(self.backend), limits=self.limits))
         return self.store.begin(family, plan, profile)
 
     def wait_for(self, condition):
@@ -130,7 +134,9 @@ class _AfLifecycleTests:
         window._ctrl = self.attach(board=ramp_board(self.backend), limits=self.limits)
         window.apply_relay_btn.click()
         self.wait_for(lambda: not window._safety.running)
-        self.assertEqual(steps, ["verified off",
+        # Recover the stale record, zero the field inside the journaled test,
+        # select the coil, then verify outputs off when the test finishes.
+        self.assertEqual(steps, ["verified off", "verified off",
                                  {"action": "relay_test", "owner_app": self.module.APP_ID, "coil": "axial"},
                                  "verified off"])
         self.assertIsNone(self.store.pending())
