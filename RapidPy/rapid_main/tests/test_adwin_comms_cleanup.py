@@ -380,9 +380,11 @@ class AdwinCommsCleanupTests(DiagnosticFixture, unittest.TestCase):
 
     def test_close_verifies_booted_board_without_manual_owner(self):
         window = self.make_window(startup=False)
-        with patch.object(window, "_sync_cfg", wraps=window._sync_cfg) as save:
+        with (patch.object(window, "_sync_cfg", wraps=window._sync_cfg) as save,
+              patch.object(comms, "_write_layout_settings", wraps=comms._write_layout_settings) as layout):
             self.assertFalse(window.close())
             save.assert_not_called()
+            layout.assert_called_once_with(window._cfg)
             self.wait_for(lambda: save.called)
         self.ctrl.recover_safe_field.assert_called_once()
         self.ctrl.boot_board.assert_not_called()
