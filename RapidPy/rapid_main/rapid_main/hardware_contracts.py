@@ -2200,7 +2200,8 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
             from .safety_recovery import pending_recovery_message
             from rapidpy_common.startup_closeout import owner_of
             if pending["family"] == "queue":
-                raise HardwareError(pending_recovery_message(state=pending))
+                raise HardwareError(pending_recovery_message(state=pending) + " Treatment-only recovery cannot "
+                                    "clear an unfinished queue; only the original queue coordinator can.")
             with store.operation_lease():
                 pending = store.pending()
                 if pending:
