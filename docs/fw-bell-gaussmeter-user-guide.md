@@ -244,6 +244,10 @@ Backend notes:
 
 If you try an unsupported operation, RAPID should show a clear backend-specific error instead of silently failing.
 
+## Startup and closing
+
+The startup banner reports FW Bell driver status. Gaussmeter Control keeps no unfinished-operation record. When you close the window, it stops sampling and releases the connection. If release fails, **Retry** tries again and **Cancel** keeps the window open. After **Close anyway (outputs NOT verified)**, have the station operator confirm that the meter connection has been released before another app uses it. See the [Gaussmeter Control manual](gaussmeter-user-manual.md#startup-and-closing).
+
 ## Troubleshooting
 
 ### Problem: The GUI says `usb5100.dll not found`

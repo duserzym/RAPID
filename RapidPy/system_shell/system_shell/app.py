@@ -15,6 +15,8 @@ def _bootstrap_common_imports() -> None:
 
 
 _bootstrap_common_imports()
+from rapidpy_common.safety_ui import SafetyBanner  # noqa: E402
+from rapidpy_common.startup_closeout import APPS, describe_pending  # noqa: E402
 from rapidpy_common.glass import (  # noqa: E402
     GLASS,
     apply_glass_shadow,
@@ -356,9 +358,49 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setWindowTitle("RapidPy System Shell")
         self.setAccessibleName("RapidPy System Shell")
         self.resize(1280, 800)
-        self.root = Path(__file__).resolve().parents[2]
+        self.root = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
+                     else Path(__file__).resolve().parents[2])
         self._build_ui()
         self.setStyleSheet(SYSTEM_SHELL_QSS)
+        self._safety_timer = QtCore.QTimer(self)
+        self._safety_timer.setInterval(2000)
+        self._safety_timer.timeout.connect(self._show_pending_safety)
+
+    def showEvent(self, event: QtGui.QShowEvent) -> None:
+        super().showEvent(event)
+        self._show_pending_safety()
+        self._safety_timer.start()
+
+    def hideEvent(self, event: QtGui.QHideEvent) -> None:
+        self._safety_timer.stop()
+        super().hideEvent(event)
+
+    def _show_pending_safety(self):
+        status = describe_pending("system_shell")
+        self._safety_banner.show_status(status)
+        app_id = status.owner.app_id
+        if app_id is not None:
+            self._safety_banner.recover_button.setText(f"Open {APPS[app_id][0]}")
+            self._safety_banner.recover_button.show()
+        return app_id
+
+    def _open_pending_app(self):
+        app_id = self._show_pending_safety()
+        if app_id is None:
+            return
+        for _, _, specs in _PANEL_GROUPS:
+            for spec in specs:
+                if spec.app_dir == app_id:
+                    self._launch(app_id, spec.executable)
+                    return
+        recovery_executables = {
+            "adwin_comms": "RapidPyADWin.exe",
+            "rapid_main": "RapidPyMain.exe",
+            "usb234_output_test": "RapidPyUSB234Test.exe",
+        }
+        executable = recovery_executables.get(app_id)
+        if executable:
+            self._launch(app_id, executable)
 
     @staticmethod
     def _make_card_header(eyebrow: str, title: str) -> QtWidgets.QVBoxLayout:
@@ -487,6 +529,10 @@ class MainWindow(QtWidgets.QMainWindow):
         root_layout = QtWidgets.QVBoxLayout(workspace)
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(8)
+        self._safety_banner = SafetyBanner(workspace)
+        self._safety_banner.label.setWordWrap(True)
+        self._safety_banner.recover_requested.connect(self._open_pending_app)
+        root_layout.addWidget(self._safety_banner)
 
         # Launcher and runtime details
         summary_strip = QtWidgets.QFrame()
@@ -697,20 +743,32 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _launch_target(self, app: str, exe: str) -> Path:
         if getattr(sys, "frozen", False):
-            shell_dir = Path(sys.executable).parent
-            target = shell_dir.parent / app / exe
-            return target if target.is_file() else shell_dir / exe
+            target = self.root.parent / app / exe
+            if app == "usb234_output_test" and not target.is_file():
+                bundled = self.root.parent / "rapid_main" / exe
+                if bundled.is_file():
+                    return bundled
+            return target if target.is_file() else self.root / exe
         return self.root / app / "main.py"
 
     def _launch(self, app: str, exe: str) -> None:
         target = self._launch_target(app, exe)
+        name = APPS.get(app, (app.replace("_", " ").title(),))[0]
         if not target.is_file():
-            self.console.appendPlainText(f"Missing app entrypoint: {target}")
+            self._show_launch_failure(f"Could not find {name}. Check that it is installed at {target}.")
             return
 
         command = [str(target)] if getattr(sys, "frozen", False) else [sys.executable, str(target)]
-        subprocess.Popen(command, cwd=str(target.parent))
+        try:
+            subprocess.Popen(command, cwd=str(target.parent))
+        except OSError as exc:
+            self._show_launch_failure(f"Could not open {name}. {exc}")
+            return
         self.console.appendPlainText(f"Launched: {target}")
+
+    def _show_launch_failure(self, message):
+        self.console.appendPlainText(message)
+        self.statusBar().showMessage(message)
 
 
 def main() -> int:

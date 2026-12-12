@@ -24,12 +24,16 @@ def _bootstrap_common_imports() -> None:
 
 _bootstrap_common_imports()
 from rapidpy_common.hardware import (  # noqa: E402
+    HardwareError,
     MotorAxisConfig,
     MotorSerialClient,
     MotorTelemetry,
     MoveResult,
     convert_position_to_hole,
 )
+from rapidpy_common.safety_ui import LifecycleRunner, SafetyBanner  # noqa: E402
+from rapidpy_common.startup_closeout import SafeStateResult, describe_pending  # noqa: E402
+from .motor_safety import MotorCloseoutGuard, MotorCommandThread, MotorLifecycle, MotorSafety  # noqa: E402
 from rapidpy_common.glass import (  # noqa: E402
     GLASS,
     apply_glass_shadow,
@@ -316,6 +320,11 @@ class TelemetryThread(QtCore.QThread):
     def stop_monitoring(self) -> None:
         self._stop_event.set()
 
+    def resume_monitoring(self) -> None:
+        if not self.isRunning():
+            self._stop_event.clear()
+            self.start()
+
     def run(self) -> None:
         previous_error = ""
         while not self._stop_event.is_set():
@@ -334,24 +343,8 @@ class TelemetryThread(QtCore.QThread):
             self._stop_event.wait(self._poll_interval_s)
 
 
-class MotorCommandThread(QtCore.QThread):
-    """Run one potentially blocking motor operation while telemetry continues."""
-
-    succeeded = QtCore.Signal(object)
-    failed = QtCore.Signal(str)
-
-    def __init__(self, operation: Callable[[], Any], parent: QtCore.QObject | None = None) -> None:
-        super().__init__(parent)
-        self._operation = operation
-
-    def run(self) -> None:
-        try:
-            self.succeeded.emit(self._operation())
-        except Exception as exc:
-            self.failed.emit(str(exc))
-
-
 class MainWindow(QtWidgets.QMainWindow):
+    _motion_admitted = QtCore.Signal()
     TRACE_LIMIT = 2400
     _TORQUE_FULL_SCALE = 32767.0
     _TORQUE_FIELD_ALIASES = (
@@ -452,6 +445,10 @@ class MainWindow(QtWidgets.QMainWindow):
             "Up/Down": MotorAxisConfig("UpDown", 3, 3),
             "Changer (Y)": MotorAxisConfig("ChangerY", 4, 4),
         }
+        self._motors = MotorSafety("dc_motor_control", self.axes, client_factory=MotorSerialClient)
+        self._safety_busy = False
+        self._startup_started = False
+        self._safety_ready = False
         self._command_thread: MotorCommandThread | None = None
         self._last_sample: object | None = None
         self._trace_origin: float | None = None
@@ -472,6 +469,14 @@ class MainWindow(QtWidgets.QMainWindow):
             )
         }
         self._build_ui()
+        self._lifecycle = MotorLifecycle(self._motors, stop_workers=self._stop_workers)
+        self._safety_runner = LifecycleRunner(self)
+        self._safety_runner.finished.connect(self._safety_finished)
+        self._closeout = MotorCloseoutGuard(self, self._lifecycle, banner=self._safety_banner, log=self._log)
+        self._closeout.cancelled.connect(self._close_cancelled)
+        self._motion_admitted.connect(self._resume_motion_telemetry, QtCore.Qt.ConnectionType.QueuedConnection)
+        self._safety_banner.recover_requested.connect(lambda: self._run_safety(self._lifecycle.recover_now))
+        self._set_motion_enabled(False)
 
         self._telemetry_thread = TelemetryThread(self.client, self)
         self._telemetry_thread.set_axis(self._selected_axis())
@@ -515,6 +520,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.status.setWordWrap(True)
         self.status.setMaximumWidth(260)
         self._header.title_label.setWordWrap(True)
+        self._safety_banner = SafetyBanner(self)
+        self._safety_banner.label.setWordWrap(True)
+        workspace_layout.addWidget(self._safety_banner)
+        self.menuBar().addMenu("File").addAction("Exit", self.close)
 
         splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False)
@@ -1142,24 +1151,77 @@ class MainWindow(QtWidgets.QMainWindow):
         self._log(f"Telemetry axis: {self.axis_combo.currentText()} (@{axis.address})")
 
     def _connect(self) -> None:
-        if self._command_is_running():
-            self._warn_busy()
-            return
-        try:
-            self.client.connect(self.port_edit.text().strip(), baudrate=57600)
-        except Exception as exc:
-            QtWidgets.QMessageBox.critical(self, "Connection Error", str(exc))
-            return
-        self._clear_traces()
-        self._log(f"Connected to motor serial on {self.port_edit.text().strip()}; telemetry active")
+        port = self.port_edit.text().strip().upper()
+
+        def connect():
+            result = self._lifecycle.prepare_output()
+            if not result.ok:
+                return result
+            if self._motors.bound and port != next(iter(self._motors.bound.values())).port:
+                self._motors.disconnect(self.axes)
+            self._motors.connect(port, self.axes, client=self.client)
+            return SafeStateResult(True, "none", f"Connected to motor serial on {port}.")
+
+        self._run_safety(connect, after=self._clear_traces)
 
     def _disconnect(self) -> None:
-        if self._command_is_running():
-            self._warn_busy()
+        def disconnect():
+            result = self._lifecycle.disconnect(self.axes)
+            if not result.ok:
+                return result
+            return SafeStateResult(True, "none", "Disconnected after verifying all motors stopped.")
+
+        self._run_safety(disconnect, after=self._clear_traces)
+
+    def _run_safety(self, operation, *, after=None) -> None:
+        if self._safety_busy or self._command_is_running() or self._closeout.closing:
             return
-        self.client.disconnect()
-        self._last_sample = None
-        self._log("Disconnected")
+        self._safety_busy = True
+        self._set_motion_enabled(False)
+        self._safety_banner.recover_button.setEnabled(False)
+        self._telemetry_thread.stop_monitoring()
+        self._after_safety = after
+
+        def check():
+            self._telemetry_thread.wait()
+            return operation()
+
+        self._safety_runner.start(check)
+
+    @QtCore.Slot(object)
+    def _safety_finished(self, result) -> None:
+        self._safety_busy = False
+        self._safety_ready = True
+        if not isinstance(result, Exception) and result.ok and self._after_safety is not None:
+            self._after_safety()
+        self._show_safety(result)
+        self._resume_controls()
+
+    def _show_safety(self, result):
+        result = self._motors.status_for_display(result)
+        self._safety_banner.show_status(result)
+        self._log(result.message)
+
+    def _resume_controls(self):
+        if not self._closeout.closing:
+            self._set_motion_enabled(self._safety_ready)
+            self._safety_banner.recover_button.setEnabled(True)
+            self._telemetry_thread.resume_monitoring()
+            self._plot_timer.start()
+
+    def _stop_workers(self):
+        self._set_motion_enabled(False)
+        self._safety_banner.recover_button.setEnabled(False)
+        self._plot_timer.stop()
+        self._telemetry_thread.stop_monitoring()
+        if self._command_thread is not None:
+            self._command_thread.cancel.set()
+        return not (self._command_is_running() or self._telemetry_thread.isRunning() or self._safety_busy)
+
+    @QtCore.Slot(str)
+    def _close_cancelled(self, message):
+        self._log(message)
+        self._resume_controls()
 
     def _log(self, text: str) -> None:
         self.console.appendPlainText(text)
@@ -1174,7 +1236,12 @@ class MainWindow(QtWidgets.QMainWindow):
         return False
 
     def _command_is_running(self) -> bool:
-        return self._command_thread is not None and self._command_thread.isRunning()
+        return self._command_thread is not None
+
+    @QtCore.Slot()
+    def _resume_motion_telemetry(self):
+        if self._command_is_running() and not self._closeout.closing:
+            self._telemetry_thread.resume_monitoring()
 
     def _warn_busy(self) -> None:
         QtWidgets.QMessageBox.information(
@@ -1202,39 +1269,76 @@ class MainWindow(QtWidgets.QMainWindow):
         label: str,
         operation: Callable[[], Any],
         formatter: Callable[[Any], str],
+        *,
+        action: str | None = None,
+        axes: tuple[str, ...] = (),
+        **parameters,
     ) -> None:
+        if not self._safety_ready or self._safety_busy or self._closeout.closing:
+            return
         if not self._require_connection():
             return
         if self._command_is_running():
             self._warn_busy()
             return
         self._set_motion_enabled(False)
+        self._safety_banner.recover_button.setEnabled(False)
+        self._telemetry_thread.stop_monitoring()
         self._log(f"{label} started")
-        thread = MotorCommandThread(operation, self)
-        thread.succeeded.connect(lambda result: self._log(formatter(result)))
-        thread.failed.connect(lambda message: self._command_failed(label, message))
+
+        def run(cancel):
+            self._telemetry_thread.wait()
+            if cancel.is_set():
+                raise HardwareError("Motor command cancelled.")
+            if action is None:
+                return operation()
+            result = self._lifecycle.prepare_output()
+            if not result.ok:
+                return result
+            self._motion_admitted.emit()
+            return self._motors.run_motion(action, axes, operation, cancel, **parameters)
+
+        self._command_label = label
+        self._command_formatter = formatter
+        thread = MotorCommandThread(run, self)
+        thread.succeeded.connect(self._command_succeeded)
+        thread.failed.connect(self._command_failed)
         thread.finished.connect(self._command_finished)
         self._command_thread = thread
         thread.start()
 
-    def _command_failed(self, label: str, message: str) -> None:
-        self._log(f"{label} failed: {message}")
-        QtWidgets.QMessageBox.warning(self, f"{label} Error", message)
+    @QtCore.Slot(object)
+    def _command_succeeded(self, result) -> None:
+        if isinstance(result, SafeStateResult):
+            self._show_safety(result)
+        elif not self._closeout.closing:
+            self._safety_banner.show_status(describe_pending(self._motors.app_id, self._motors.store))
+            self._log(self._command_formatter(result))
 
+    @QtCore.Slot(str)
+    def _command_failed(self, message: str) -> None:
+        pending = describe_pending(self._motors.app_id, self._motors.store)
+        self._safety_banner.show_status(pending)
+        label = self._command_label
+        self._log(f"{label} failed: {pending.message if pending.kind == 'foreign' else message}")
+
+    @QtCore.Slot()
     def _command_finished(self) -> None:
-        self._set_motion_enabled(True)
         if self._command_thread is not None:
             self._command_thread.deleteLater()
             self._command_thread = None
+        self._resume_controls()
 
     def _move(self) -> None:
-        axis = self._selected_axis()
+        name = self.axis_combo.currentText()
+        axis = self.axes[name]
         target = self.pos_spin.value()
         speed = self.speed_spin.value()
         self._run_command(
             f"{axis.name} move",
             lambda: self.client.move_motor(axis, target, speed, wait_for_stop=True),
             lambda result: self._format_move(axis.name, result),
+            action="move_motor", axes=(name,), target=target, speed=speed,
         )
 
     @staticmethod
@@ -1248,10 +1352,20 @@ class MainWindow(QtWidgets.QMainWindow):
         rps = self.spin_rps.value()
         turning = self.axes["Turning"]
         self.axis_combo.setCurrentText("Turning")
+
+        def spin():
+            result = self.client.turning_motor_spin(turning, speed_rps=rps, duration_s=60.0)
+            self.client.wait_for_motor_stop(turning, timeout_s=75.0)
+            position = self.client.read_position(turning)
+            if not result.success or abs(position - result.target) > 150:
+                raise HardwareError("Turning motor stopped short of the requested target.")
+            return MoveResult(result.target, position, True)
+
         self._run_command(
             "Turning spin",
-            lambda: self.client.turning_motor_spin(turning, speed_rps=rps, duration_s=60.0),
-            lambda result: self._format_move("Turning spin armed", result),
+            spin,
+            lambda result: self._format_move("Turning spin complete", result),
+            action="spin_turning", axes=("Turning",), speed_rps=rps, duration_s=60.0,
         )
 
     def _goto_hole(self) -> None:
@@ -1262,6 +1376,7 @@ class MainWindow(QtWidgets.QMainWindow):
             f"Changer move to hole {hole:.2f}",
             lambda: self.client.changer_motor_to_hole(axis, hole, wait_for_stop=True),
             lambda result: self._format_move(f"Changer hole {hole:.2f}", result),
+            action="go_to_hole", axes=("Changer (X)",), hole=hole,
         )
 
     def _read_hole(self) -> None:
@@ -1283,6 +1398,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "Home Z to top",
             lambda: self.client.home_to_top(axis),
             lambda result: self._format_move("Home Z", result),
+            action="home_to_top", axes=("Up/Down",),
         )
 
     def _home_xy_center(self) -> None:
@@ -1295,6 +1411,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 f"Home XY: x={results[0].final_position:,}, y={results[1].final_position:,}, "
                 f"success={results[0].success and results[1].success}"
             ),
+            action="home_xy_center", axes=("Changer (X)", "Changer (Y)", "Up/Down"),
         )
 
     def _move_xy_corner(self) -> None:
@@ -1306,6 +1423,7 @@ class MainWindow(QtWidgets.QMainWindow):
             lambda results: (
                 f"XY corner: x={results[0].final_position:,}, y={results[1].final_position:,}"
             ),
+            action="move_xy_corner", axes=("Changer (X)", "Changer (Y)", "Up/Down"),
         )
 
     def _sample_pickup(self) -> None:
@@ -1315,6 +1433,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "Sample pickup",
             lambda: self.client.sample_pickup(axis),
             lambda result: self._format_move("Sample pickup", result),
+            action="sample_pickup", axes=("Up/Down",),
         )
 
     def _sample_dropoff(self) -> None:
@@ -1324,6 +1443,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "Sample dropoff",
             lambda: self.client.sample_dropoff(axis, use_xy_table=True),
             lambda result: self._format_move("Sample dropoff", result),
+            action="sample_dropoff", axes=("Up/Down",),
         )
 
     @QtCore.Slot(object)
@@ -1437,6 +1557,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._plots[0].setXRange(latest - history, latest, padding=0.01)
 
     def _clear_traces(self) -> None:
+        self._last_sample = None
         for trace in self._traces.values():
             trace.clear()
         self._trace_origin = None
@@ -1457,6 +1578,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def showEvent(self, event: QtGui.QShowEvent) -> None:
         super().showEvent(event)
+        if not self._startup_started:
+            self._startup_started = True
+            QtCore.QTimer.singleShot(0, lambda: self._run_safety(self._lifecycle.startup))
         QtCore.QTimer.singleShot(0, self._fit_to_screen)
         handle = self.windowHandle()
         if handle is not None and not getattr(self, "_screen_signal_connected", False):
@@ -1533,19 +1657,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setGeometry(frame)
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
-        if self._command_is_running():
-            QtWidgets.QMessageBox.warning(
-                self,
-                "Motor Operation Active",
-                "Wait for the active motor operation to finish before closing the controller.",
-            )
-            event.ignore()
-            return
-        self._plot_timer.stop()
-        self._telemetry_thread.stop_monitoring()
-        self._telemetry_thread.wait(1000)
-        self.client.disconnect()
-        event.accept()
+        self._closeout.handle_close(event)
 
 
 def main() -> int:

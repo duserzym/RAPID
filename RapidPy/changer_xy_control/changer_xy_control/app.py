@@ -27,6 +27,8 @@ import sys
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from threading import Event
+from uuid import uuid4
 
 import serial
 from serial.tools import list_ports
@@ -51,6 +53,12 @@ from rapidpy_common.glass import (  # noqa: E402
 from rapidpy_common.sample_tray import (  # noqa: E402
     TRAY_CENTER_DROP_HOLE, TRAY_GRID_COLS, TRAY_GRID_ROWS, TRAY_ROW_OFFSET, TRAY_ROW_STEP, tray_logical_position,
 )
+from rapidpy_common.paths import station_data_directory  # noqa: E402
+from rapidpy_common.safety_ui import LifecycleRunner, SafetyBanner  # noqa: E402
+from rapidpy_common.startup_closeout import SafeStateResult, describe_pending  # noqa: E402
+from dc_motor_control.dc_motor_control.motor_safety import (  # noqa: E402
+    MotorCloseoutGuard, MotorCommandThread, MotorLifecycle, MotorSafety,
+)
 from rapidpy_common.ui import (  # noqa: E402
     apply_window_bounds_guard,
     set_app_icon,
@@ -58,7 +66,33 @@ from rapidpy_common.ui import (  # noqa: E402
 
 
 CONFIG_PATH = Path.home() / ".rapidpy_changer_xy_control.json"
-DEFAULT_SETTINGS_PATH = Path(__file__).resolve().parents[3] / "VB6" / "settings" / "Paleomag_v3.INI"
+_SETTINGS_FILE = Path("VB6") / "settings" / "Paleomag_v3.INI"
+
+
+def _stable_settings_path(path: Path) -> Path:
+    bundle = getattr(sys, "_MEIPASS", None)
+    if bundle is None:
+        return path
+    path = path.resolve()
+    in_bundle = path.is_relative_to(Path(bundle).resolve())
+    if not in_bundle and not any(part.upper().startswith("_MEI") for part in path.parts):
+        return path
+
+    installed = station_data_directory("changer_xy_control") / path.name
+    if in_bundle and path.is_file() and not installed.exists():
+        temporary = installed.with_name(f"{installed.name}.{uuid4().hex}.tmp")
+        try:
+            shutil.copyfile(path, temporary)
+            temporary.replace(installed)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return installed
+
+
+_BUNDLE = getattr(sys, "_MEIPASS", None)
+DEFAULT_SETTINGS_PATH = _stable_settings_path(
+    (Path(_BUNDLE) if _BUNDLE else Path(__file__).resolve().parents[3]) / _SETTINGS_FILE
+)
 TRAY_CUP_DIAMETER_IN = 1.0
 TRAY_CUP_PITCH_IN = 1.32
 TRAY_CENTER_DROP_DIAMETER_IN = 1.12
@@ -725,6 +759,7 @@ def _settings_profile_from_config(settings_path: Path, config: configparser.Conf
 
 
 def _load_settings_profile(settings_path: Path) -> SettingsProfile:
+    settings_path = _stable_settings_path(settings_path)
     return _settings_profile_from_config(settings_path, _load_settings_config(settings_path))
 
 
@@ -757,59 +792,48 @@ class SerialProbe:
 
 
 class ChangerStageController:
-    def __init__(self, profile: SettingsProfile) -> None:
+    def __init__(self, profile: SettingsProfile, *, store=None) -> None:
         self.motion_defaults = profile.motion_defaults
         self.x_axis = profile.x_axis
         self.y_axis = profile.y_axis
         self.updown_axis = profile.updown_axis
-        self._motor_clients: dict[str, MotorSerialClient] = {}
-        self._axis_ports: dict[str, str] = {"x": "", "y": "", "updown": ""}
+        self.motors = MotorSafety("changer_xy_control", {
+            "x": self.x_axis, "y": self.y_axis, "updown": self.updown_axis,
+        }, store=store, client_factory=lambda: MotorSerialClient(config=self.motion_defaults))
         self._sensor_probe = SerialProbe()
         self._sensor_port = ""
 
     def apply_settings_profile(self, profile: SettingsProfile) -> None:
+        axes = {"x": profile.x_axis, "y": profile.y_axis, "updown": profile.updown_axis}
+        if any(axes[name] != self.motors.axes[name] for name in self.motors.bound):
+            raise HardwareError("Disconnect the motors before changing their addresses.")
+        self.motors.axes = axes
         self.motion_defaults = profile.motion_defaults
         self.x_axis = profile.x_axis
         self.y_axis = profile.y_axis
         self.updown_axis = profile.updown_axis
-        for client in self._motor_clients.values():
+        for client in self.motors.clients.values():
             client.config = profile.motion_defaults
 
     def shutdown(self) -> None:
-        for client in list(self._motor_clients.values()):
-            client.disconnect()
-        self._motor_clients.clear()
-        self._axis_ports = {"x": "", "y": "", "updown": ""}
+        self.motors.disconnect(self.motors.bound)
         self.disconnect_sensor()
 
     def axis_port(self, key: str) -> str:
-        return self._axis_ports.get(key, "")
+        axis = self.motors.bound.get(key)
+        return axis.port if axis is not None else ""
 
     def connect_axis(self, key: str, port: str) -> None:
-        port = port.strip()
+        port = port.strip().upper()
         if not port:
             raise HardwareError("A COM port is required.")
-        existing_port = self._axis_ports.get(key, "")
-        if existing_port == port and port in self._motor_clients and self._motor_clients[port].is_connected:
-            return
+        existing_port = self.axis_port(key)
         if existing_port and existing_port != port:
             self.disconnect_axis(key)
-        client = self._motor_clients.get(port)
-        if client is None or not client.is_connected:
-            client = MotorSerialClient(config=self.motion_defaults)
-            client.connect(port, baudrate=57600)
-            self._motor_clients[port] = client
-        self._axis_ports[key] = port
+        self.motors.connect(port, (key,))
 
     def disconnect_axis(self, key: str) -> None:
-        port = self._axis_ports.get(key, "")
-        if not port:
-            return
-        self._axis_ports[key] = ""
-        if port and port not in self._axis_ports.values():
-            client = self._motor_clients.pop(port, None)
-            if client is not None:
-                client.disconnect()
+        self.motors.disconnect((key,))
 
     def connect_sensor(self, port: str) -> None:
         port = port.strip()
@@ -831,14 +855,14 @@ class ChangerStageController:
         return self._sensor_probe.is_connected
 
     def axis_connected(self, key: str) -> bool:
-        port = self._axis_ports.get(key, "")
-        return bool(port and port in self._motor_clients and self._motor_clients[port].is_connected)
+        client = self.motors.clients.get(self.axis_port(key))
+        return bool(client is not None and client.is_connected)
 
     def _client_for_axis(self, key: str) -> MotorSerialClient:
-        port = self._axis_ports.get(key, "")
+        port = self.axis_port(key)
         if not port:
             raise HardwareError(f"Axis {key.upper()} is not assigned to a COM port.")
-        client = self._motor_clients.get(port)
+        client = self.motors.clients.get(port)
         if client is None or not client.is_connected:
             raise HardwareError(f"Axis {key.upper()} is not connected.")
         return client
@@ -881,7 +905,11 @@ class ChangerStageController:
             states["y_center"] = self.check_status_bit("y", 6) == 0
         return states
 
-    def home_to_top(self) -> MoveResult:
+    def home_to_top(self, *, cancel=None) -> MoveResult:
+        self._require_axes("updown")
+        return self.motors.run_motion("home_to_top", ("updown",), self._home_to_top, cancel or Event())
+
+    def _home_to_top(self) -> MoveResult:
         client = self._client_for_axis("updown")
         return client.home_to_top(self.updown_axis)
 
@@ -897,11 +925,27 @@ class ChangerStageController:
                 return
             raise HardwareError(f"Cannot {action}: Z / up-down axis is not connected.")
         if self.check_status_bit("updown", 4) == 0:
-            self.home_to_top()
+            self._home_to_top()
         if self.check_status_bit("updown", 4) == 0:
             raise HardwareError(f"Cannot {action}: up/down axis is not homed to top.")
 
-    def home_xy_to_center(self, *, allow_without_updown: bool = False) -> tuple[MoveResult, MoveResult]:
+    def _xy_axes(self):
+        self._require_axes("x", "y")
+        return ("x", "y", "updown") if self.axis_connected("updown") else ("x", "y")
+
+    @staticmethod
+    def _check_cancel(cancel):
+        if cancel.is_set():
+            raise HardwareError("Motor command cancelled.")
+
+    def home_xy_to_center(self, *, allow_without_updown: bool = False, cancel=None) -> tuple[MoveResult, MoveResult]:
+        cancel = cancel or Event()
+        return self.motors.run_motion(
+            "home_xy_center", self._xy_axes(), lambda: self._home_xy_to_center(allow_without_updown, cancel),
+            cancel, allow_without_updown=allow_without_updown,
+        )
+
+    def _home_xy_to_center(self, allow_without_updown, cancel) -> tuple[MoveResult, MoveResult]:
         self._prepare_xy_motion("home XY to center", allow_without_updown=allow_without_updown)
 
         start = time.monotonic()
@@ -909,6 +953,7 @@ class ChangerStageController:
         stop_y = False
 
         while (self.check_status_bit("x", 4) != 0) or (self.check_status_bit("y", 5) != 0):
+            self._check_cancel(cancel)
             if time.monotonic() - start > 60.0:
                 raise HardwareError("Timed out during negative-limit XY homing pass.")
             if self.check_status_bit("x", 4) != 0 and not stop_x:
@@ -942,6 +987,7 @@ class ChangerStageController:
         stop_x = False
         stop_y = False
         while (self.check_status_bit("x", 5) != 0) or (self.check_status_bit("y", 6) != 0):
+            self._check_cancel(cancel)
             if time.monotonic() - start > 60.0:
                 raise HardwareError("Timed out during positive-limit XY homing pass.")
             if self.check_status_bit("x", 5) != 0 and not stop_x:
@@ -973,7 +1019,9 @@ class ChangerStageController:
 
         x_client = self._client_for_axis("x")
         y_client = self._client_for_axis("y")
+        self._check_cancel(cancel)
         x_client.zero_target_pos(self.x_axis)
+        self._check_cancel(cancel)
         y_client.zero_target_pos(self.y_axis)
         x_pos = x_client.read_position(self.x_axis)
         y_pos = y_client.read_position(self.y_axis)
@@ -982,13 +1030,21 @@ class ChangerStageController:
             MoveResult(target=0, final_position=y_pos, success=True),
         )
 
-    def move_xy_to_corner(self, *, allow_without_updown: bool = False) -> tuple[MoveResult, MoveResult]:
+    def move_xy_to_corner(self, *, allow_without_updown: bool = False, cancel=None) -> tuple[MoveResult, MoveResult]:
+        cancel = cancel or Event()
+        return self.motors.run_motion(
+            "move_xy_corner", self._xy_axes(), lambda: self._move_xy_to_corner(allow_without_updown, cancel),
+            cancel, allow_without_updown=allow_without_updown,
+        )
+
+    def _move_xy_to_corner(self, allow_without_updown, cancel) -> tuple[MoveResult, MoveResult]:
         self._prepare_xy_motion("move XY to corner", allow_without_updown=allow_without_updown)
 
         start = time.monotonic()
         stop_x = False
         stop_y = False
         while (self.check_status_bit("x", 4) != 0) or (self.check_status_bit("y", 5) != 0):
+            self._check_cancel(cancel)
             if time.monotonic() - start > 60.0:
                 raise HardwareError("Timed out moving XY stage to corner.")
             if self.check_status_bit("x", 4) != 0 and not stop_x:
@@ -1022,7 +1078,15 @@ class ChangerStageController:
             MoveResult(target=y_pos, final_position=y_pos, success=True),
         )
 
-    def move_xy_absolute(self, x_target: int, y_target: int, *, allow_without_updown: bool = False) -> tuple[MoveResult, MoveResult]:
+    def move_xy_absolute(self, x_target: int, y_target: int, *, allow_without_updown: bool = False,
+                         cancel=None) -> tuple[MoveResult, MoveResult]:
+        return self.motors.run_motion(
+            "move_xy_absolute", self._xy_axes(),
+            lambda: self._move_xy_absolute(x_target, y_target, allow_without_updown), cancel or Event(),
+            x_target=x_target, y_target=y_target, allow_without_updown=allow_without_updown,
+        )
+
+    def _move_xy_absolute(self, x_target, y_target, allow_without_updown) -> tuple[MoveResult, MoveResult]:
         self._prepare_xy_motion("move XY stage", allow_without_updown=allow_without_updown)
         x_result = self._client_for_axis("x").move_motor(
             self.x_axis,
@@ -1040,6 +1104,7 @@ class ChangerStageController:
             acceleration=483184,
             relative_mode=False,
         )
+        self._client_for_axis("x").wait_for_motor_stop(self.x_axis)
         final_x = self.read_axis_position("x")
         final_y = self.read_axis_position("y")
         return (
@@ -1047,8 +1112,14 @@ class ChangerStageController:
             MoveResult(target=y_result.target, final_position=final_y, success=True),
         )
 
-    def move_axis_relative(self, key: str, delta: int, velocity: int | None = None) -> MoveResult:
+    def move_axis_relative(self, key: str, delta: int, velocity: int | None = None, *, cancel=None) -> MoveResult:
         self._require_axes(key)
+        return self.motors.run_motion(
+            "jog_axis", (key,), lambda: self._move_axis_relative(key, delta, velocity), cancel or Event(),
+            delta=delta, velocity=velocity,
+        )
+
+    def _move_axis_relative(self, key, delta, velocity) -> MoveResult:
         current = self.read_axis_position(key)
         axis = self._axis(key)
         if velocity is None:
@@ -1427,11 +1498,20 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setObjectName("changerWindow")
         self.setWindowTitle("RapidPy Changer XY Control")
         self.config = self._load_config()
-        self.settings_profile = _load_settings_profile(Path(self.config.settings_path))
+        settings_path = _stable_settings_path(Path(self.config.settings_path))
+        self._settings_available = settings_path.is_file()
+        self.settings_profile = (
+            _load_settings_profile(settings_path) if self._settings_available
+            else _settings_profile_from_config(settings_path, _new_settings_config())
+        )
         self.motion_defaults = self.settings_profile.motion_defaults
         self.SLOT_MIN = self.settings_profile.slot_min
         self.SLOT_MAX = self.settings_profile.slot_max
         self.controller = ChangerStageController(self.settings_profile)
+        self._safety_busy = False
+        self._startup_started = False
+        self._safety_ready = False
+        self._command_thread = None
         self.config.calibrations = [HoleCalibration(hole=item.hole, x=item.x, y=item.y) for item in self.settings_profile.calibrations]
         self._port_boxes: dict[str, QtWidgets.QComboBox] = {}
         self._port_status: dict[str, QtWidgets.QLabel] = {}
@@ -1455,6 +1535,13 @@ class MainWindow(QtWidgets.QMainWindow):
             "y_center": self.settings_profile.xy_home_y,
         }
         self._build_ui()
+        self._lifecycle = MotorLifecycle(self.controller.motors, stop_workers=self._stop_workers,
+                                         shutdown=self.controller.disconnect_sensor)
+        self._safety_runner = LifecycleRunner(self)
+        self._safety_runner.finished.connect(self._safety_finished)
+        self._closeout = MotorCloseoutGuard(self, self._lifecycle, banner=self._safety_banner, log=self._append)
+        self._closeout.cancelled.connect(self._close_cancelled)
+        self._safety_banner.recover_requested.connect(lambda: self._run_safety(self._lifecycle.recover_now))
         self._apply_compact_font()
         self._apply_module_style_overrides()
         self._configure_accessibility()
@@ -1465,8 +1552,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._poll_timer = QtCore.QTimer(self)
         self._poll_timer.setInterval(900)
         self._poll_timer.timeout.connect(self._poll_stage_state)
-        self._poll_timer.start()
-        QtCore.QTimer.singleShot(0, self._poll_stage_state)
+        self._workspace.setEnabled(False)
 
     def _load_config(self) -> AppConfig:
         if not CONFIG_PATH.exists():
@@ -1493,7 +1579,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.config.updown_port = self._port_boxes["updown"].currentText().strip()
         self.config.sensor_port = self._port_boxes["sensor"].currentText().strip()
         self.config.updown_disabled = self._xy_only_mode_enabled()
-        self.config.settings_path = self.settings_path_edit.text().strip() or str(DEFAULT_SETTINGS_PATH)
+        self.config.settings_path = str(self.settings_profile.path)
         self.config.selected_hole = self.target_hole.value()
         self.config.calibrations = [
             HoleCalibration(hole=hole, x=x_pos, y=y_pos)
@@ -1918,9 +2004,10 @@ class MainWindow(QtWidgets.QMainWindow):
     def _apply_settings_profile(self, profile: SettingsProfile) -> None:
         if profile.slot_min != self.SLOT_MIN or profile.slot_max != self.SLOT_MAX:
             raise ValueError("Loading settings files with a different slot range is not supported by this UI yet.")
+        self.controller.apply_settings_profile(profile)
         self.settings_profile = profile
         self.motion_defaults = profile.motion_defaults
-        self.controller.apply_settings_profile(profile)
+        self._settings_available = profile.path.is_file()
         self.config.calibrations = [HoleCalibration(hole=item.hole, x=item.x, y=item.y) for item in profile.calibrations]
         self._switch_anchor_positions["x_center"] = profile.xy_home_x
         self._switch_anchor_positions["y_center"] = profile.xy_home_y
@@ -1968,11 +2055,10 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         if not file_name:
             return
-        self.settings_path_edit.setText(file_name)
         self._load_settings_file(Path(file_name))
 
     def _save_settings_file(self) -> None:
-        target = Path(self.settings_path_edit.text().strip() or str(self.settings_profile.path))
+        target = _stable_settings_path(Path(self.settings_path_edit.text().strip() or str(self.settings_profile.path)))
         if target.suffix.lower() != ".ini":
             target = target.with_suffix(".ini")
             self.settings_path_edit.setText(str(target))
@@ -1998,7 +2084,7 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         if not selected:
             return
-        target = Path(selected)
+        target = _stable_settings_path(Path(selected))
         self.settings_path_edit.setText(str(target))
         try:
             snapshot = self._write_settings_ini(target)
@@ -2051,7 +2137,6 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         if not selected:
             return
-        self.settings_path_edit.setText(selected)
         self._load_settings_file(Path(selected))
 
     def _set_port_toggle_state(self, key: str, connected: bool) -> None:
@@ -2115,9 +2200,6 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _apply_updown_mode(self) -> None:
         disabled = self._xy_only_mode_enabled()
-        if disabled and self.controller.axis_connected("updown"):
-            self.controller.disconnect_axis("updown")
-            self._append("Up/down axis disconnected because XY-only mode is active.")
 
         for widget in self._port_row_widgets.get("updown", ()):  # Z port row
             widget.setEnabled(not disabled)
@@ -2163,6 +2245,14 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.z_pos_label.setText("--")
 
     def _on_disable_updown_toggled(self, checked: bool) -> None:
+        def finish():
+            self.disable_updown_check.blockSignals(True)
+            self.disable_updown_check.setChecked(checked)
+            self.disable_updown_check.blockSignals(False)
+            self._apply_updown_mode()
+            self._save_config()
+            self._append("XY-only mode enabled after operator confirmation." if checked else "Up/down control re-enabled.")
+
         if checked:
             response = QtWidgets.QMessageBox.question(
                 self,
@@ -2179,12 +2269,13 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.disable_updown_check.blockSignals(False)
                 self._apply_updown_mode()
                 return
-            self._append("XY-only mode enabled after operator confirmation.")
-        else:
-            self._append("Up/down control re-enabled.")
-
-        self._apply_updown_mode()
-        self._save_config()
+            if self.controller.axis_port("updown"):
+                self.disable_updown_check.blockSignals(True)
+                self.disable_updown_check.setChecked(False)
+                self.disable_updown_check.blockSignals(False)
+                self._disconnect_port("updown", after=finish)
+                return
+        finish()
         self._poll_stage_state()
 
     def _fit_to_screen(self, screen: QtGui.QScreen | None = None) -> None:
@@ -2231,12 +2322,21 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _build_ui(self) -> None:
         root = QtWidgets.QWidget(self)
+        self._workspace = root
         shell = QtWidgets.QHBoxLayout(root)
         shell.setContentsMargins(0, 0, 0, 0)
         shell.setSpacing(10)
+        workspace = QtWidgets.QWidget(self)
+        workspace_layout = QtWidgets.QVBoxLayout(workspace)
+        workspace_layout.setContentsMargins(0, 0, 0, 0)
+        self._safety_banner = SafetyBanner(workspace)
+        self._safety_banner.label.setWordWrap(True)
+        workspace_layout.addWidget(self._safety_banner)
+        workspace_layout.addWidget(root, 1)
+        self.menuBar().addMenu("File").addAction("Exit", self.close)
         self.header = install_glass_shell(
             self,
-            root,
+            workspace,
             title="Changer XY Control",
             subtitle="Stage-first sample changer · X/Y/Z telemetry, limit switches, tray map, and cup calibration",
             margins=10,
@@ -2875,33 +2975,131 @@ class MainWindow(QtWidgets.QMainWindow):
             self._set_port_toggle_state(key, False)
             return
         port = self._port_boxes[key].currentText().strip()
-        try:
+
+        def connect():
             if key == "sensor":
                 self.controller.connect_sensor(port)
             else:
+                result = self._lifecycle.prepare_output()
+                if not result.ok:
+                    return result
                 self.controller.connect_axis(key, port)
-        except Exception as exc:
-            self._set_port_toggle_state(key, False)
-            QtWidgets.QMessageBox.warning(self, "Connection Error", str(exc))
-            return
-        self._port_status[key].setText(f"On {port}")
-        _set_widget_status(self._port_status[key], "ready")
-        self._set_port_toggle_state(key, True)
-        self._append(f"Connected {key.upper()} on {port}.")
-        self._save_config()
-        self._poll_stage_state()
+            return SafeStateResult(True, "none", f"Connected {key.upper()} on {port}.")
 
-    def _disconnect_port(self, key: str) -> None:
-        if key == "sensor":
-            self.controller.disconnect_sensor()
-        else:
-            self.controller.disconnect_axis(key)
-        self._port_status[key].setText("Off")
-        _set_widget_status(self._port_status[key], "neutral")
-        self._set_port_toggle_state(key, False)
-        self._append(f"Disconnected {key.upper()}.")
-        self._save_config()
-        self._poll_stage_state()
+        if key != "sensor" and not self._settings_available:
+            self.statusBar().showMessage("Load the station settings before connecting a motor.")
+            self._poll_stage_state()
+            return
+        self._run_safety(connect, after=self._save_config)
+
+    def _disconnect_port(self, key: str, *, after=None) -> None:
+        def disconnect():
+            if key == "sensor":
+                self.controller.disconnect_sensor()
+                return SafeStateResult(True, "none", "Disconnected switch monitor.")
+            result = self._lifecycle.disconnect((key,))
+            if not result.ok:
+                return result
+            return SafeStateResult(True, "none", f"Disconnected {key.upper()} after verifying it stopped.")
+
+        self._run_safety(disconnect, after=after or self._save_config)
+
+    def _busy(self):
+        return self._safety_busy or self._command_thread is not None or self._closeout.closing
+
+    def _pause_controls(self):
+        self._workspace.setEnabled(False)
+        self._safety_banner.recover_button.setEnabled(False)
+        self._poll_timer.stop()
+
+    def _resume_controls(self):
+        if not self._busy():
+            self._workspace.setEnabled(self._safety_ready)
+            self._safety_banner.recover_button.setEnabled(True)
+            self._poll_timer.start()
+            self._poll_stage_state()
+
+    def _stop_workers(self):
+        self._pause_controls()
+        if self._command_thread is not None:
+            self._command_thread.cancel.set()
+        return not (self._safety_busy or self._command_thread is not None)
+
+    @QtCore.Slot(str)
+    def _close_cancelled(self, message):
+        self.statusBar().showMessage(message)
+        self._append(message)
+        self._resume_controls()
+
+    def _run_safety(self, operation, *, after=None):
+        if self._busy():
+            return
+        self._safety_busy = True
+        self._pause_controls()
+        self._after_safety = after
+        self._safety_runner.start(operation)
+
+    @QtCore.Slot(object)
+    def _safety_finished(self, result):
+        self._safety_busy = False
+        self._safety_ready = True
+        if not isinstance(result, Exception) and result.ok and self._after_safety is not None:
+            self._after_safety()
+        self._show_safety(result)
+        self._resume_controls()
+
+    def _show_safety(self, result):
+        result = self.controller.motors.status_for_display(result)
+        self._safety_banner.show_status(result)
+        self.statusBar().showMessage(result.message)
+        self._append(result.message)
+
+    def _run_command(self, label, operation, after):
+        if not self._safety_ready or self._busy():
+            return
+        self._pause_controls()
+        self._command_label = label
+        self._after_command = after
+        self.statusBar().showMessage(f"{label} started.")
+
+        def run(cancel):
+            if cancel.is_set():
+                raise HardwareError("Motor command cancelled.")
+            result = self._lifecycle.prepare_output()
+            return operation(cancel) if result.ok else result
+
+        thread = MotorCommandThread(run, self)
+        thread.succeeded.connect(self._command_succeeded)
+        thread.failed.connect(self._command_failed)
+        thread.finished.connect(self._command_finished)
+        self._command_thread = thread
+        thread.start()
+
+    @QtCore.Slot(object)
+    def _command_succeeded(self, result):
+        if isinstance(result, SafeStateResult):
+            self._show_safety(result)
+        elif not self._closeout.closing:
+            motors = self.controller.motors
+            self._safety_banner.show_status(describe_pending(motors.app_id, motors.store))
+            self.statusBar().showMessage(f"{self._command_label} finished. Motors verified stopped.")
+            self._after_command(result)
+
+    @QtCore.Slot(str)
+    def _command_failed(self, message):
+        motors = self.controller.motors
+        pending = describe_pending(motors.app_id, motors.store)
+        self._safety_banner.show_status(pending)
+        detail = pending.message if pending.kind == "foreign" else message
+        message = f"{self._command_label} failed: {detail}"
+        self.statusBar().showMessage(message)
+        self._append(message)
+
+    @QtCore.Slot()
+    def _command_finished(self):
+        self._command_thread.deleteLater()
+        self._command_thread = None
+        self._resume_controls()
 
     def _sync_selected_hole(self, value: int) -> None:
         self.stage_scene.set_target_hole(value)
@@ -3044,6 +3242,8 @@ class MainWindow(QtWidgets.QMainWindow):
         return None
 
     def _poll_stage_state(self) -> None:
+        if self._busy():
+            return
         for key in ("x", "y", "updown"):
             if key == "updown" and self._xy_only_mode_enabled():
                 self._set_port_toggle_state(key, False)
@@ -3121,14 +3321,11 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._xy_only_mode_enabled():
             QtWidgets.QMessageBox.information(self, "Up/Down Disabled", "XY-only mode is active. Re-enable up/down before using Z homing.")
             return
-        try:
-            result = self.controller.home_to_top()
-        except Exception as exc:
-            QtWidgets.QMessageBox.warning(self, "Home Z Error", str(exc))
-            return
-        self._last_live_positions["updown"] = result.final_position
-        self._append(f"HomeToTop complete: z={result.final_position}, success={result.success}.")
-        self._poll_stage_state()
+        def finished(result):
+            self._last_live_positions["updown"] = result.final_position
+            self._append(f"HomeToTop complete: z={result.final_position}, success={result.success}.")
+
+        self._run_command("Home Z", lambda cancel: self.controller.home_to_top(cancel=cancel), finished)
 
     def _confirm_xy_motion_without_z(self, action: str) -> bool:
         if self._xy_only_mode_enabled():
@@ -3153,32 +3350,36 @@ class MainWindow(QtWidgets.QMainWindow):
         allow_without_updown = not self.controller.axis_connected("updown")
         if allow_without_updown and not self._confirm_xy_motion_without_z("Home XY"):
             return
-        try:
-            x_res, y_res = self.controller.home_xy_to_center(allow_without_updown=allow_without_updown)
-        except Exception as exc:
-            QtWidgets.QMessageBox.warning(self, "Home XY Error", str(exc))
-            return
-        self._append(
-            "HomeToCenter complete: "
-            f"x={x_res.final_position}, y={y_res.final_position}, success={x_res.success and y_res.success}."
+        def finished(results):
+            x_res, y_res = results
+            self._append(
+                "HomeToCenter complete: "
+                f"x={x_res.final_position}, y={y_res.final_position}, success={x_res.success and y_res.success}."
+            )
+            self._last_live_positions["x"] = x_res.final_position
+            self._last_live_positions["y"] = y_res.final_position
+
+        self._run_command(
+            "Home XY",
+            lambda cancel: self.controller.home_xy_to_center(allow_without_updown=allow_without_updown, cancel=cancel),
+            finished,
         )
-        self._last_live_positions["x"] = x_res.final_position
-        self._last_live_positions["y"] = y_res.final_position
-        self._poll_stage_state()
 
     def _move_xy_corner(self) -> None:
         allow_without_updown = not self.controller.axis_connected("updown")
         if allow_without_updown and not self._confirm_xy_motion_without_z("Move To Corner"):
             return
-        try:
-            x_res, y_res = self.controller.move_xy_to_corner(allow_without_updown=allow_without_updown)
-        except Exception as exc:
-            QtWidgets.QMessageBox.warning(self, "Corner Move Error", str(exc))
-            return
-        self._last_live_positions["x"] = x_res.final_position
-        self._last_live_positions["y"] = y_res.final_position
-        self._append(f"MoveToCorner complete: x={x_res.final_position}, y={y_res.final_position}.")
-        self._poll_stage_state()
+        def finished(results):
+            x_res, y_res = results
+            self._last_live_positions["x"] = x_res.final_position
+            self._last_live_positions["y"] = y_res.final_position
+            self._append(f"MoveToCorner complete: x={x_res.final_position}, y={y_res.final_position}.")
+
+        self._run_command(
+            "Move to corner",
+            lambda cancel: self.controller.move_xy_to_corner(allow_without_updown=allow_without_updown, cancel=cancel),
+            finished,
+        )
 
     def _move_to_selected_hole(self) -> None:
         hole = self.target_hole.value()
@@ -3193,23 +3394,23 @@ class MainWindow(QtWidgets.QMainWindow):
         allow_without_updown = not self.controller.axis_connected("updown")
         if allow_without_updown and not self._confirm_xy_motion_without_z(f"Move To Cup {hole}"):
             return
-        try:
-            x_res, y_res = self.controller.move_xy_absolute(
-                calibration[0],
-                calibration[1],
-                allow_without_updown=allow_without_updown,
+        def finished(results):
+            x_res, y_res = results
+            self._append(
+                f"Moved to cup {hole}: x_target={x_res.target}, x_final={x_res.final_position}, "
+                f"y_target={y_res.target}, y_final={y_res.final_position}."
             )
-        except Exception as exc:
-            QtWidgets.QMessageBox.warning(self, "Move Error", str(exc))
-            return
-        self._append(
-            f"Moved to cup {hole}: x_target={x_res.target}, x_final={x_res.final_position}, "
-            f"y_target={y_res.target}, y_final={y_res.final_position}."
+            self._last_live_positions["x"] = x_res.final_position
+            self._last_live_positions["y"] = y_res.final_position
+            self.stage_status.setText(f"Cup {hole} is the active target.")
+
+        self._run_command(
+            f"Move to cup {hole}",
+            lambda cancel: self.controller.move_xy_absolute(
+                *calibration, allow_without_updown=allow_without_updown, cancel=cancel,
+            ),
+            finished,
         )
-        self._last_live_positions["x"] = x_res.final_position
-        self._last_live_positions["y"] = y_res.final_position
-        self.stage_status.setText(f"Cup {hole} is the active target.")
-        self._poll_stage_state()
 
     def _capture_calibration(self) -> None:
         try:
@@ -3261,14 +3462,15 @@ class MainWindow(QtWidgets.QMainWindow):
         if key == "updown" and self._xy_only_mode_enabled():
             QtWidgets.QMessageBox.information(self, "Up/Down Disabled", "XY-only mode is active. Re-enable up/down before jogging Z.")
             return
-        try:
-            result = self.controller.move_axis_relative(key, delta, velocity=velocity)
-        except Exception as exc:
-            QtWidgets.QMessageBox.warning(self, "Jog Error", str(exc))
-            return
-        self._last_live_positions[key] = result.final_position
-        self._append(f"Jogged {key.upper()} by {delta}: final={result.final_position}.")
-        self._poll_stage_state()
+        def finished(result):
+            self._last_live_positions[key] = result.final_position
+            self._append(f"Jogged {key.upper()} by {delta}: final={result.final_position}.")
+
+        self._run_command(
+            f"Jog {key.upper()}",
+            lambda cancel: self.controller.move_axis_relative(key, delta, velocity=velocity, cancel=cancel),
+            finished,
+        )
 
     def _render_overlay_payload(self) -> str:
         target = self.target_hole.value()
@@ -3285,10 +3487,19 @@ class MainWindow(QtWidgets.QMainWindow):
             f"target={target_text}; current={current_text}; calibrated={len(self._calibration_map())} cups"
         )
 
+    def showEvent(self, event: QtGui.QShowEvent) -> None:
+        super().showEvent(event)
+        if not self._startup_started:
+            self._startup_started = True
+            QtCore.QTimer.singleShot(0, lambda: self._run_safety(self._lifecycle.startup))
+
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
-        self._save_config()
-        self.controller.shutdown()
-        super().closeEvent(event)
+        self._closeout.handle_close(event)
+        if event.isAccepted():
+            try:
+                self._save_config()
+            except OSError as exc:
+                self._append(f"Could not save changer settings. {exc}")
 
 
 def main() -> int:

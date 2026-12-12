@@ -11,7 +11,7 @@ The published website currently uses the high-resolution tray photograph above a
 ## Table of Contents
 
 1. [Purpose](#1-purpose)
-2. [Launch](#2-launch)
+2. [Launch](#2-launch) · [Startup and closing](#startup-and-closing)
 3. [Window Overview](#3-window-overview)
 4. [Connections and Hardware Roles](#4-connections-and-hardware-roles)
 5. [Current Position and Switch Interpretation](#5-current-position-and-switch-interpretation)
@@ -48,7 +48,15 @@ conda activate paleomag
 python RapidPy/changer_xy_control/main.py
 ```
 
-The app starts by loading `VB6/settings/Paleomag_v3.INI` unless another settings file was selected previously.
+The app starts with the last selected settings file. The source default is `VB6/settings/Paleomag_v3.INI`. The Windows build copies its bundled default to `%LOCALAPPDATA%\RAPID\changer_xy_control\Paleomag_v3.INI`.
+
+### Startup and closing
+
+Wait for the startup safety check before moving the changer. If a previous Changer XY operation was interrupted, the app makes one attempt to verify that its recorded axes have stopped using the original motor ports and addresses. If the check fails, make sure those controllers are available and select **Recover now**. If the banner names another app, open that app and use the recovery control it names.
+
+Before a new move, the app checks for unfinished work and verifies any outstanding stop it owns. **Disconnect** and closing cancel active motion work and verify that the connected axes have stopped before releasing their ports.
+
+If closing cannot verify the stop or release the ports, **Retry** checks again and **Cancel** keeps this window open. If you select **Close anyway (outputs NOT verified)**, have the station operator verify the axes are stopped and the connections are released before using the changer again.
 
 ---
 

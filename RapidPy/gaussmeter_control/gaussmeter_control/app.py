@@ -20,6 +20,7 @@ def _bootstrap_common_imports() -> None:
 
 
 _bootstrap_common_imports()
+from rapidpy_common.safety_ui import LifecycleRunner, ask_close_unverified
 from rapidpy_common.gaussmeter import (  # noqa: E402
     AUTO_PORT,
     BASE_UNIT_LABELS,
@@ -424,6 +425,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self._poll_timer = QtCore.QTimer(self)
         self._poll_timer.timeout.connect(self._poll_once)
         self._sample_timer = QtCore.QTimer(self)
+        self._close_runner = LifecycleRunner(self)
+        self._close_runner.finished.connect(self._close_released)
+        self._closing = False
+        self._close_confirmed = False
         self._sample_timer.timeout.connect(self._sample_session_step)
         self._session_samples: list[SessionSample] = []
         self._session_anchor_s: float | None = None
@@ -1271,7 +1276,7 @@ class MainWindow(QtWidgets.QMainWindow):
         return serial_port_name_to_number(str(data))
 
     def _toggle_connection(self) -> None:
-        if self._client is not None and self._client.connected:
+        if self._client is not None:
             self._disconnect()
             return
 
@@ -1294,15 +1299,34 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.warning(self, "Gaussmeter", str(exc))
 
     def _disconnect(self, *, log_message: bool = True) -> None:
+        self._stop_for_disconnect()
+        try:
+            if self._client is not None:
+                self._client.disconnect()
+        except Exception as exc:
+            self._release_failed(exc)
+            return
+        self._finish_disconnect()
+        if log_message:
+            self._log("Disconnected")
+
+    def _stop_for_disconnect(self) -> None:
         self._stop_sampling_session(log_message=None, restart_poll=False)
         self._poll_timer.stop()
-        if self._client is not None:
-            self._client.disconnect()
+
+    def _finish_disconnect(self) -> None:
         self._client = None
         self._set_connected_state(False)
         self._set_reading(None)
-        if log_message:
-            self._log("Disconnected")
+        self.statusBar().showMessage("Gaussmeter disconnected.")
+
+    def _release_failed(self, exc) -> str:
+        self._set_connected_state(False)
+        self.connect_btn.setText("Retry disconnect")
+        message = f"Could not release the gaussmeter connection. {exc}"
+        self.statusBar().showMessage(message)
+        self._log(message)
+        return message
 
     def _set_connected_state(self, connected: bool) -> None:
         self._connected_ui = connected
@@ -1688,8 +1712,32 @@ class MainWindow(QtWidgets.QMainWindow):
         self.console.appendPlainText(message)
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
-        self._disconnect(log_message=False)
-        super().closeEvent(event)
+        self._stop_for_disconnect()
+        if self._close_confirmed or self._client is None:
+            super().closeEvent(event)
+            return
+        event.ignore()
+        if not self._closing:
+            self._closing = True
+            self.centralWidget().setEnabled(False)
+            self.statusBar().showMessage("Releasing the gaussmeter connection.")
+            self._close_runner.start(self._client.disconnect)
+
+    @QtCore.Slot(object)
+    def _close_released(self, result) -> None:
+        if isinstance(result, Exception):
+            choice = ask_close_unverified(self, self._release_failed(result))
+            if choice == "retry":
+                self._close_runner.start(self._client.disconnect)
+                return
+            if choice != "close_anyway":
+                self._closing = False
+                self.centralWidget().setEnabled(True)
+                return
+        else:
+            self._finish_disconnect()
+        self._close_confirmed = True
+        self.close()
 
 
 def main() -> int:

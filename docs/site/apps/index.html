@@ -503,6 +503,7 @@
         ],
         launch: "conda activate paleomag\npython RapidPy/gaussmeter_control/main.py",
         notes: [
+          "<strong>Startup and closeout · bench-tested with simulated hardware.</strong> The meter keeps no startup recovery record. Closing stops readings and sampling and disconnects the meter. The GM0 driver checks whether its handle was released. If release fails, select Retry or Cancel, or confirm release before reconnecting after Close anyway.",
           "Best suited for standalone gaussmeter checks and logging sessions.",
           "The user manual includes full installer and DLL guidance."
         ],
@@ -532,6 +533,7 @@
         ],
         launch: "conda activate paleomag\npython RapidPy/vrm_logger/main.py",
         notes: [
+          "<strong>Startup and closeout · bench-tested with simulated hardware.</strong> The logger keeps no startup recovery record. Close stops the baseline or run, waits for it to finish, and checks SQUID serial port release. Select Retry or Cancel if the port remains open. After Close anyway, confirm the port is available before reconnecting.",
           "Uses the legacy Paleomag_v3.INI layout for calibration values.",
           "Runs independently from the system shell."
         ],
@@ -567,6 +569,7 @@
         ],
         launch: "conda activate paleomag\npython RapidPy/adwin_comms/main.py",
         notes: [
+          "<strong>Startup and closeout · bench-tested with simulated hardware.</strong> Startup checks the configured board and verifies outputs off. Use Recover now if the tester reports a recovery problem. Self-Test and Sine Loopback release held manual outputs before starting. If close cannot verify off, select Retry or have the station operator check the DACs and relays after Close anyway. The packaged sine process is installed at a fixed station path for recovery across launches.",
           "Best used while validating board state and cable routing before higher-level AF workflows.",
           "DAC → ADC self-loopback on the ADwin-light-16: unplug the station cable from the 37-pin D-sub, then jumper pin 1 (DAC1) to pin 5 (ADC01+) and pin 20 (AGND DAC) to pin 23 (ADC01−). Never connect pins 18, 19 or 36 (supply outputs). Keep DAC 1 and ADC 1, then run the self-test and the sine loopback. Hover Run Self-Test in the app for the diagram. <a href=\"../images/adwin-light16-loopback-wiring.png\"><img src=\"../images/adwin-light16-loopback-wiring.png\" alt=\"ADwin-light-16 37-pin D-sub loopback jumpers: pin 1 to pin 5, pin 20 to pin 23\" style=\"display:block;max-width:100%;margin-top:8px;border-radius:8px\" /></a>",
           "The user manual covers waveforms, plots, and export behavior."
@@ -601,9 +604,9 @@
         ],
         launch: "conda activate paleomag\npython RapidPy/usb234_output_test/main.py",
         notes: [
+          "<strong>Startup and closeout · bench-tested with simulated hardware.</strong> Startup attempts recovery once on the original USB-234. Select Recover now if the check fails. Selecting another output releases the previous hold, and closing resets held outputs. OFF means the driver accepted the commands. Check the physical outputs with a meter, especially after Close anyway.",
           "The built-in tester is under Diagnostics → USB-234 Output Test in Hardware mode with the station idle.",
-          "Disconnect the lab harness before confirming the bench setup. This initializes both analog channels to 0 V and returns all digital lines to input mode.",
-          "A selected output stays set until you switch it off, reset all outputs, or close the test. Normal close resets every output."
+          "Disconnect the lab harness before confirming the bench setup. This initializes both analog channels to 0 V and returns all digital lines to input mode."
         ],
         links: [
           ["App source folder", "RapidPy/usb234_output_test", "https://github.com/duserzym/RAPID/tree/main/RapidPy/usb234_output_test"],
@@ -629,6 +632,7 @@
         ],
         launch: "python RapidPy/susceptibility_meter/main.py",
         notes: [
+          "<strong>Startup and closeout · bench-tested with simulated hardware.</strong> The meter keeps no startup recovery record. Closing stops logging and diagnostics before checking serial release. Retry or keep the window open if release fails. After Close anyway, confirm the port is released before another app opens it.",
           "Build and install with RapidPy/susceptibility_meter/build_windows.bat, then open RapidPy Susceptibility Meter from the RapidPy Start menu folder.",
           "Match the app's meter units and range to the physical switches. Use the station's VB6 INI to import serial and calibration settings if needed.",
           "Use the Bartington RS-232 lead and check the meter's rear selector. Fake serial and software loopback checks passed. The station's P4-to-COM6 mapping was checked at the cable, and the station meter's first serial reply and calibration acceptance are pending."
@@ -661,6 +665,7 @@
         ],
         launch: "conda activate paleomag\npython RapidPy/com_port_mapper/main.py",
         notes: [
+          "<strong>Startup and closeout · bench-tested with simulated hardware.</strong> The startup scan skips active probes if the safety banner names an unfinished operation. Recover in the app it names, then scan again. Close stops the probes and checks port release. Retry a failed release before using the port in another app.",
           "Open RapidPy COM Port Mapper from the RapidPy Start menu folder. The MS2 test requires the meter's Measure/Zero toggle to be centered.",
           "No separate manual exists yet; the README is the current operating guide."
         ],
@@ -691,6 +696,7 @@
         ],
         launch: "conda activate paleomag\npython RapidPy/af_tuner/main.py",
         notes: [
+          "<strong>Startup and closeout · bench-tested with simulated hardware.</strong> Startup tries once to verify this app's unfinished ADwin operation on the original board without booting. Follow the banner to the owning app, or use Recover now here to retry. Relay tests, sweeps and captures check pending outputs before starting. Closing stops active work and checks its outstanding outputs. After Close anyway, have the station operator verify outputs before using the board.",
           "Uses the shared ADwin backend and shared RapidPy theming.",
           "From the RAPID checkout, run python RapidPy/rapidpy_common/af_history.py list to browse records, or use the export subcommand for CSV. The reader uses standard Python and opens no hardware.",
           "The hardware panel shows shared relay wiring. Confirm it on the ADwin-light-16 in the tester before auto-tuning. The source update was tested with fakes.",
@@ -713,7 +719,10 @@
         facts: [["Backend", "ADwin-light-16"]],
         description: ["Confirm the shared relay wiring in the ADwin tester before running a clipping scan. The source update was tested with fakes."],
         launch: "python RapidPy/af_clip_test/main.py",
-        notes: ["Requires the ADwin driver on Windows for live scans."],
+        notes: [
+          "Requires the ADwin driver on Windows for live scans.",
+          "<strong>Startup and closeout · bench-tested with simulated hardware.</strong> Startup tries one recovery of this app's unfinished ADwin operation on the original board without booting. Use Recover now to retry or open the app named in the banner. Relay tests and scans check pending outputs before starting. Close stops the scan and checks its outstanding outputs. After Close anyway, have the station operator verify outputs before using the board."
+        ],
         links: [["README", "RapidPy/af_clip_test/README.md", "https://github.com/duserzym/RAPID/blob/main/RapidPy/af_clip_test/README.md"]]
       },
       "settings-editor": {
@@ -748,7 +757,8 @@
         ],
         launch: "conda activate paleomag\npython RapidPy/changer_xy_control/main.py",
         notes: [
-          "Default startup settings come from VB6/settings/Paleomag_v3.INI.",
+          "<strong>Startup and closeout · bench-tested with simulated hardware.</strong> Startup tries once to verify the recorded axes have stopped on the original controllers. Use Recover now to retry, or follow the banner to the app it names. New moves check pending cleanup. Disconnect and close cancel active commands and verify the connected axes are stopped before release.",
+          "Source runs default to VB6/settings/Paleomag_v3.INI. The Windows build uses a local copy under %LOCALAPPDATA%/RAPID/changer_xy_control.",
           "COM assignments remain machine-local and are intentionally not overwritten by settings imports.",
           "Disable Up/Down (XY-only mode) lets operators home and move X/Y without a connected Z axis after an explicit safety confirmation.",
           "The published page uses a captured main-window screenshot so operators see the actual control surface instead of the hardware photo."
@@ -757,6 +767,28 @@
           ["App source folder", "RapidPy/changer_xy_control", "https://github.com/duserzym/RAPID/tree/main/RapidPy/changer_xy_control"],
           ["README", "RapidPy/changer_xy_control/README.md", "https://github.com/duserzym/RAPID/blob/main/RapidPy/changer_xy_control/README.md"],
           ["User manual", "docs/changer-xy-control-user-manual.md", "https://github.com/duserzym/RAPID/blob/main/docs/changer-xy-control-user-manual.md"]
+        ]
+      },
+      "dc-motor-control": {
+        title: "DC Motor Control",
+        status: "In Progress",
+        statusClass: "wip",
+        summary: "Operate and diagnose the changer, lift and turning axes from a standalone panel.",
+        icon: "https://raw.githubusercontent.com/duserzym/RAPID/main/RapidPy/dc_motor_control/assets/dc_motor_control_icon.png",
+        facts: [
+          ["Module", "RapidPy/dc_motor_control"],
+          ["Hardware", "Quicksilver motor controllers on the station serial ports"]
+        ],
+        description: [
+          "Use the assigned ports and addresses for the connected axes."
+        ],
+        launch: "conda activate paleomag\npython RapidPy/dc_motor_control/main.py",
+        notes: [
+          "<strong>Startup and closeout · bench-tested with simulated hardware.</strong> Startup tries once to verify a previous motion command has stopped on the original controllers. Use Recover now if it fails. New commands check pending stops. Disconnect and close cancel commands and check the connected axes are stopped before releasing their ports. After Close anyway, have the station operator verify the axes are stopped."
+        ],
+        links: [
+          ["App source folder", "RapidPy/dc_motor_control", "https://github.com/duserzym/RAPID/tree/main/RapidPy/dc_motor_control"],
+          ["README", "RapidPy/dc_motor_control/README.md", "https://github.com/duserzym/RAPID/blob/main/RapidPy/dc_motor_control/README.md"]
         ]
       },
       "updown-control": {
@@ -779,7 +811,8 @@
         ],
         launch: "conda activate paleomag\npython RapidPy/updown_control/main.py",
         notes: [
-          "Default startup references come from VB6/settings/Paleomag_v3.INI unless another settings file was selected previously.",
+          "<strong>Startup and closeout · bench-tested with simulated hardware.</strong> Startup tries once to recover this app's lift or vacuum record on the original devices. Use Recover now after resolving a failure. New vacuum commands release prior holds. Lift work can preserve the grip under the same valid hold. Close checks outstanding lift and vacuum work before disconnecting.",
+          "Source runs default to VB6/settings/Paleomag_v3.INI. The Windows build uses a settings path under %LOCALAPPDATA%/RAPID/updown_control. Load the station file for calibrated references.",
           "The published screenshots are captured from the current Python UI and mirrored into docs/site/images so the Pages deploy can publish them directly.",
           "The full user manual now includes a VB6 transition sheet so operators can map legacy frmDCMotors and vacuum tasks directly onto the Python panel.",
           "The current safety path uses a MeasPos-relative lower clip plus stopped-short detection because the shared Python motor wrapper does not yet expose a dedicated motor-resistance bit."
@@ -807,6 +840,7 @@
         ],
         launch: "conda activate paleomag\npython RapidPy/system_shell/main.py",
         notes: [
+          "<strong>Startup and closeout · bench-tested with simulated hardware.</strong> In rapid-main, startup attempts only Clean Coils and DC Motors recovery, using connected backends in Hardware mode while idle. Follow the banner to the named app or panel. Queue and treatment recovery require operator action. A pending RAPID record can prompt for Retry, Close anyway or Cancel on shutdown. After Close anyway, have the station operator verify outputs before use. In System Shell, select Open on the banner to launch the owning app.",
           "For integrated diagnostics, install RapidPy and launch rapid-main. In Hardware mode with the station INI and MCC Universal Library for Windows, open Diagnostics → Vacuum and choose Release / all vacuum outputs OFF. Secure any specimen independently before release.",
           "The action verifies MCC valve and pump OFF and can clear an interrupted vacuum stage. The queue still requires station recovery. PCI-DAS6030 bench verification is pending. With an empty rod and the station idle, use Diagnostics → Read Configured DAQ Channel to check AUX bits 5, 6 and 2 (DO-0-CH5, DO-0-CH6 and DO-0-CH2).",
           "In rapid-main, Settings → AF Demag shows station relay wiring. Confirm wiring in the ADwin tester before live AF treatment or calibration. RAPID main loads confirmed changes when idle. The source update was tested with fakes.",
@@ -825,14 +859,78 @@
           ["Instrument Twin design", "Passive desktop view and Companion payload", "https://github.com/duserzym/RAPID/blob/main/docs/design/digital-twin.md"]
         ]
       },
+      "settings-editor": {
+        title: "Settings Editor",
+        status: "Station utility",
+        statusClass: "wip",
+        summary: "Review and save station settings and exchange them as INI or JSON.",
+        icon: "https://raw.githubusercontent.com/duserzym/RAPID/main/RapidPy/settings_editor/assets/settings_editor_icon.png",
+        facts: [
+          ["Module", "RapidPy/settings_editor"],
+          ["Input", "Station INI and JSON settings"]
+        ],
+        description: [
+          "Open the station settings file from the editor."
+        ],
+        launch: "conda activate paleomag\npython RapidPy/settings_editor/main.py",
+        notes: [
+          "<strong>Startup and closeout · bench-tested with simulated hardware.</strong> The banner identifies an unfinished operation on startup and warns again before saving. Open the named app for recovery. Keep the original wiring and board settings available. Close uses the normal save prompt for unsaved edits."
+        ],
+        links: [
+          ["App source folder", "RapidPy/settings_editor", "https://github.com/duserzym/RAPID/tree/main/RapidPy/settings_editor"],
+          ["README", "RapidPy/settings_editor/README.md", "https://github.com/duserzym/RAPID/blob/main/RapidPy/settings_editor/README.md"]
+        ]
+      },
+      "webcam-viewer": {
+        title: "Webcam Viewer",
+        status: "Station utility",
+        statusClass: "wip",
+        summary: "View local USB or network camera video.",
+        icon: "https://raw.githubusercontent.com/duserzym/RAPID/main/RapidPy/webcam_viewer/assets/webcam_viewer_icon.png",
+        facts: [
+          ["Module", "RapidPy/webcam_viewer"],
+          ["Hardware", "USB camera or reachable network stream"]
+        ],
+        description: [
+          "Select a local camera or enter the network stream URL."
+        ],
+        launch: "conda activate paleomag\npython RapidPy/webcam_viewer/main.py",
+        notes: [
+          "<strong>Startup and closeout · bench-tested with simulated hardware.</strong> The viewer starts disconnected. Close checks that capture or playback has stopped. If release fails, use Retry or Cancel. After Close anyway, confirm release before opening the camera elsewhere."
+        ],
+        links: [
+          ["App source folder", "RapidPy/webcam_viewer", "https://github.com/duserzym/RAPID/tree/main/RapidPy/webcam_viewer"],
+          ["Camera closeout source", "RapidPy/webcam_viewer/webcam_viewer/app.py", "https://github.com/duserzym/RAPID/blob/main/RapidPy/webcam_viewer/webcam_viewer/app.py"]
+        ]
+      },
+      "manual-measurement-harness": {
+        title: "Manual Measurement Harness",
+        status: "Simulation utility",
+        statusClass: "wip",
+        summary: "Exercise the manual measurement workflow using simulated runs.",
+        icon: "https://raw.githubusercontent.com/duserzym/RAPID/main/RapidPy/manual_measurement_harness/assets/manual_measurement_harness_icon.png",
+        facts: [
+          ["Module", "RapidPy/manual_measurement_harness"],
+          ["Mode", "NoComm"]
+        ],
+        description: [
+          "Enter a specimen name and the steps to simulate in the measurement window."
+        ],
+        launch: "conda activate paleomag\npython RapidPy/manual_measurement_harness/main.py",
+        notes: [
+          "Closing during a simulated run requests Halt and keeps the window open until the worker has finished."
+        ],
+        links: [
+          ["App source folder", "RapidPy/manual_measurement_harness", "https://github.com/duserzym/RAPID/tree/main/RapidPy/manual_measurement_harness"],
+          ["Harness source", "RapidPy/manual_measurement_harness/manual_measurement_harness/app.py", "https://github.com/duserzym/RAPID/blob/main/RapidPy/manual_measurement_harness/manual_measurement_harness/app.py"]
+        ]
+      },
       "data-viewer": {
         title: "RapidPy DataViewer",
         status: "Released",
         statusClass: "ready",
         summary: "Standalone demagnetisation data viewer for CIT, MagIC, and CSV inputs with 2D/3D views, stereonets, moment curves, and quick next-step guidance.",
         icon: "https://raw.githubusercontent.com/duserzym/RAPID/main/RapidPy/data_viewer/assets/data_viewer_icon.png?v=20260526",
-        screenshot: "../images/zijderveld-viewer-overview.png",
-        screenshotAlt: "RapidPy DataViewer screenshot",
         placeholderIcon: "📊",
         facts: [
           ["Module", "RapidPy/data_viewer"],

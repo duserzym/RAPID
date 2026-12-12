@@ -24,6 +24,7 @@ def _bootstrap_common_imports() -> None:
 
 
 _bootstrap_common_imports()
+from rapidpy_common.safety_ui import ask_close_unverified
 
 from rapidpy_common.glass import (  # noqa: E402
     GLASS,
@@ -1014,7 +1015,7 @@ class WebcamWidget(QtWidgets.QWidget):
             self.disconnect_camera()
 
     def _toggle_connection(self) -> None:
-        if self._sink is not None:
+        if any(obj is not None for obj in (self._sink, self._camera, self._player, self._session)):
             self.disconnect_camera()
         else:
             self._connect()
@@ -1033,8 +1034,8 @@ class WebcamWidget(QtWidgets.QWidget):
             self._set_status(False, "Select a USB or network camera")
 
     def _begin_connection(self):
-        if self._sink is not None:
-            self.disconnect_camera()
+        if not self.disconnect_camera():
+            return None
         sink = self._sink = QtMultimedia.QVideoSink(self)
         sink.videoFrameChanged.connect(self._receive_frame, QtCore.Qt.ConnectionType.QueuedConnection)
         self._frame_deadline.start()
@@ -1048,6 +1049,8 @@ class WebcamWidget(QtWidgets.QWidget):
 
     def _open_camera(self, device):
         sink = self._begin_connection()
+        if sink is None:
+            return
         camera = self._camera = QtMultimedia.QCamera(device, self)
         session = self._session = QtMultimedia.QMediaCaptureSession(self)
         session.setCamera(camera)
@@ -1064,6 +1067,8 @@ class WebcamWidget(QtWidgets.QWidget):
 
     def _open_stream(self, url):
         sink = self._begin_connection()
+        if sink is None:
+            return
         player = self._player = QtMultimedia.QMediaPlayer(self)
         player.setVideoSink(sink)
         player.errorOccurred.connect(
@@ -1085,26 +1090,38 @@ class WebcamWidget(QtWidgets.QWidget):
     def _frame_timed_out(self):
         self.disconnect_camera("No video frames received")
 
-    def disconnect_camera(self, message="Disconnected") -> None:
+    def disconnect_camera(self, message="Disconnected") -> bool:
         self._frame_deadline.stop()
+        if all(obj is None for obj in (self._sink, self._camera, self._session, self._player)):
+            return True
         sink, self._sink = self._sink, None
-        camera, self._camera = self._camera, None
-        session, self._session = self._session, None
-        player, self._player = self._player, None
-        if session is not None:
-            session.setVideoSink(None)
-            session.setCamera(None)
-            session.deleteLater()
-        if camera is not None:
-            camera.stop()
-            camera.deleteLater()
-        if player is not None:
-            player.setVideoSink(None)
-            player.stop()
-            player.setSource(QtCore.QUrl())
-            player.deleteLater()
-        if sink is not None:
-            sink.deleteLater()
+        try:
+            if self._session is not None:
+                self._session.setVideoSink(None)
+                self._session.setCamera(None)
+                self._session.deleteLater()
+                self._session = None
+            if self._camera is not None:
+                self._camera.stop()
+                if self._camera.isActive() is True:
+                    raise RuntimeError("The USB camera is still active.")
+                self._camera.deleteLater()
+                self._camera = None
+            if self._player is not None:
+                self._player.setVideoSink(None)
+                self._player.stop()
+                if self._player.playbackState() != QtMultimedia.QMediaPlayer.PlaybackState.StoppedState:
+                    raise RuntimeError("The network camera stream is still playing.")
+                self._player.setSource(QtCore.QUrl())
+                self._player.deleteLater()
+                self._player = None
+        except Exception as exc:
+            self._sink = sink
+            self._set_status(False, f"Could not release the camera connection. {exc}")
+            return False
+        else:
+            if sink is not None:
+                sink.deleteLater()
         self._image = QtGui.QImage()
         self._frame_time.invalidate()
         self._placeholder_msg = message
@@ -1119,6 +1136,7 @@ class WebcamWidget(QtWidgets.QWidget):
         self._snapshot_btn.setEnabled(False)
         self._connect_btn.setText("Connect")
         self._sync_connect_button_style(False)
+        return True
 
     def _set_status(self, ok: bool, msg: str) -> None:
         self._connected = ok
@@ -1228,8 +1246,17 @@ class WebcamWidget(QtWidgets.QWidget):
     # ── Cleanup ───────────────────────────────────────────────────────────────
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:  # type: ignore[override]
-        self.disconnect_camera()
-        super().closeEvent(event)
+        if self._release_for_close(self):
+            super().closeEvent(event)
+        else:
+            event.ignore()
+
+    def _release_for_close(self, window) -> bool:
+        while not self.disconnect_camera():
+            choice = ask_close_unverified(window, self._status_label.text())
+            if choice != "retry":
+                return choice == "close_anyway"
+        return True
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1304,8 +1331,10 @@ class WebcamWindow(QtWidgets.QMainWindow):
         self._on_status_changed(self._widget._status_label.text(), self._widget._status_chip.property("status"))
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
-        self._widget.disconnect_camera()
-        super().closeEvent(event)
+        if self._widget._release_for_close(self):
+            super().closeEvent(event)
+        else:
+            event.ignore()
 
 
 # ─────────────────────────────────────────────────────────────────────────────

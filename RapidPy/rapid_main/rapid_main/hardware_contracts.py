@@ -2197,12 +2197,17 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
             return
         pending = store.pending() if store is not None and not self._config.general.nocomm else None
         if pending:
-            if pending['family'] == 'queue':
-                raise HardwareError('An unfinished queue owns its vacuum and participating outputs. Recover it through the original queue coordinator; treatment-only recovery cannot clear this lifetime.')
+            from .safety_recovery import pending_recovery_message
+            from rapidpy_common.startup_closeout import owner_of
+            if pending["family"] == "queue":
+                raise HardwareError(pending_recovery_message(state=pending) + " Treatment-only recovery cannot "
+                                    "clear an unfinished queue; only the original queue coordinator can.")
             with store.operation_lease():
                 pending = store.pending()
                 if pending:
-                    if pending["family"] not in {"af_diagnostic", "motion_diagnostic", "station_diagnostic"}:
+                    if owner_of(pending).app_id != "rapid_main" or pending["family"] == "queue":
+                        raise HardwareError(pending_recovery_message(state=pending))
+                    if pending["family"] in {"pulse", "rrm", "af", "arm"}:
                         pending = store.pending(self._safety_profile(saved_profile=pending["profile"]))
                     self._recover_durable_treatment(pending)
         records = getattr(self,"_pulse_treatment_records",())
@@ -2293,20 +2298,11 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
 
     def _recover_durable_treatment(self, pending):
         """Recover only the persisted station; never replay its treatment."""
-        if pending['family'] in {'queue', 'motion', 'acquisition', 'vacuum'}:
-            raise HardwareError('This unfinished queue stage requires coordinated original-station stop/output recovery; no treatment or specimen motion will be replayed.')
-        if pending["family"] == "af_diagnostic":
-            raise HardwareError("An unfinished ADwin helper diagnostic requires recovery in its original helper using its original board settings.")
-        if pending["family"] == "motion_diagnostic":
-            if pending['profile'].get('helper') == 'rapid_main_dc_motors':
-                raise HardwareError('Open Diagnostics > DC Motors and use Recover Verify Stopped with the original station wiring.')
-            raise HardwareError("An unfinished motor helper diagnostic requires verified stop recovery in its original helper using its original port and axis settings.")
-        if pending["family"] == "station_diagnostic":
-            if pending['profile'].get('helper') == 'rapid_main_transverse_probe':
-                raise HardwareError('Open Diagnostics > Transverse Probe Scan and use Verify Safe State with the original wiring.')
-            if pending['profile'].get('helper') == 'rapid_main_vacuum':
-                raise HardwareError('Open Diagnostics > Vacuum and use Release / Verify Off with the original port and baud.')
-            raise HardwareError("A held vacuum/lift diagnostic requires recovery in Up/Down Control with its original participating ports before main-app motion or treatment.")
+        from .safety_recovery import pending_recovery_message
+        from rapidpy_common.startup_closeout import owner_of
+
+        if owner_of(pending).app_id != "rapid_main" or pending["family"] not in {"pulse", "rrm", "af", "arm"}:
+            raise HardwareError(pending_recovery_message(state=pending))
         sample_id, run_id = pending["sample_id"], pending["run_id"]
         token = pending["token"]
         if pending["family"] == "pulse":

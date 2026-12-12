@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 import json
 from pathlib import Path
@@ -19,6 +19,8 @@ def _bootstrap_common_imports() -> None:
 _bootstrap_common_imports()
 from rapidpy_common.af_relay_settings import RELAY_MASK_KEYS, LEGACY_RELAY_KEYS, relay_migration_settings  # noqa: E402
 from rapidpy_common.af_relay_widget import RelayWiringSummary  # noqa: E402
+from rapidpy_common.safety_ui import SafetyBanner  # noqa: E402
+from rapidpy_common.startup_closeout import APPS, describe_pending  # noqa: E402
 from rapidpy_common.glass import (  # noqa: E402
     GLASS,
     apply_glass_shadow,
@@ -34,7 +36,8 @@ from rapidpy_common.ui import (  # noqa: E402
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_INI_PATH = REPO_ROOT / "VB6" / "Defaults.ini"
+DEFAULT_INI_PATH = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
+                    else REPO_ROOT) / "VB6" / "Defaults.ini"
 _ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
 _ICON_NAME = "settings_editor_icon.png"
 
@@ -564,6 +567,21 @@ class MainWindow(QtWidgets.QMainWindow):
             self._refresh_ui()
             self._update_status_bar("STATUS — Ready. Open an INI file or import JSON to begin.")
 
+    def showEvent(self, event: QtGui.QShowEvent) -> None:
+        super().showEvent(event)
+        self._show_pending_safety()
+
+    def _show_pending_safety(self) -> None:
+        status = describe_pending("settings_editor")
+        if status.state is not None:
+            owner = status.owner.app_id
+            operation = f"{APPS[owner][0]}'s unfinished operation" if owner else "the unfinished operation"
+            status = replace(status, message=(
+                f"{status.message} Changing wiring or board settings can prevent recovery of "
+                f"{operation} until the original settings are restored."
+            ))
+        self._safety_banner.show_status(status)
+
     def _fit_to_screen(self, screen: QtGui.QScreen | None = None) -> None:
         target_screen = screen or self.screen() or QtWidgets.QApplication.primaryScreen()
         if target_screen is None:
@@ -613,6 +631,9 @@ class MainWindow(QtWidgets.QMainWindow):
         layout = QtWidgets.QVBoxLayout(content)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
+        self._safety_banner = SafetyBanner(content)
+        self._safety_banner.label.setWordWrap(True)
+        layout.addWidget(self._safety_banner)
 
         self._header = install_glass_shell(
             self,
@@ -1239,6 +1260,7 @@ class MainWindow(QtWidgets.QMainWindow):
         return self._save_current_file()
 
     def _save_document_to(self, target: Path) -> bool:
+        self._show_pending_safety()
         try:
             snapshot = self._create_snapshot(target)
             save_ini_document(self.document, target)

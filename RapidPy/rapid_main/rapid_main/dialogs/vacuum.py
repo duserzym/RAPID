@@ -304,15 +304,16 @@ class VacuumDialog(QtWidgets.QDialog):
 
         self._set_pump_state(pump_on)
         busy = self._command_thread is not None or self._closing
+        safety_readable = True
         try:
-            recovery = getattr(self._backend, 'can_recover_pending', False) is True
+            getattr(self._backend, 'can_recover_pending', False)
         except Exception as exc:
-            recovery = True
+            safety_readable = False
             self._last_error = 'Hardware safety state is unverified: ' + str(exc)
         available = getattr(self._backend, 'is_available', lambda: True)()
         self._connect_btn.setEnabled(bool(available and not connected and not busy and callable(getattr(self._backend, 'connect', None))))
         self._disconnect_btn.setEnabled(bool(connected and not busy and not getattr(self._backend, 'outputs_held', False) and callable(getattr(self._backend, 'disconnect', None))))
-        self._pump_btn.setEnabled(connected and not busy and not recovery and not self._recovery_only)
+        self._pump_btn.setEnabled(connected and not busy and safety_readable and not self._recovery_only)
         self._release_btn.setEnabled((connected or self._manual_mcc_release) and not busy)
         if self._last_error:
             self._set_status(self._last_error, 'error')

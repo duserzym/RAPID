@@ -14,8 +14,9 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 def _bootstrap_common_imports() -> None:
     root = Path(__file__).resolve().parents[2]
-    if str(root) not in sys.path:
-        sys.path.insert(0, str(root))
+    for directory in (root, root.parent):
+        if str(directory) not in sys.path:
+            sys.path.insert(0, str(directory))
 
 
 _bootstrap_common_imports()
@@ -45,7 +46,10 @@ from rapidpy_common.ui import (  # noqa: E402
     load_app_icon,
     set_app_icon,
 )
-from rapidpy_common.af_diagnostic_safety import af_diagnostic_operation, recover_af_diagnostic  # noqa: E402
+from rapidpy_common.af_diagnostic_safety import af_diagnostic_operation  # noqa: E402
+from RapidPy.af_tuner.af_safety import AfSafety, coil_limits, ramp_board, stable_backend  # noqa: E402
+
+APP_ID = "af_clip_test"
 
 
 def _set_semantic_chip(
@@ -455,10 +459,6 @@ BACKEND_CONFIG_PATH = Path.home() / ".rapidpy_af_backend.json"
 CLIP_TEST_CONFIG_PATH = Path.home() / ".rapidpy_af_clip_test.json"
 
 
-def _repo_root() -> Path:
-    return Path(__file__).resolve().parents[3]
-
-
 def _default_process_file() -> str:
     from rapidpy_common.adwin_af import default_sineout_process_file
     return default_sineout_process_file()
@@ -466,15 +466,6 @@ def _default_process_file() -> str:
 
 def _assets_dir() -> Path:
     return Path(__file__).resolve().parents[1] / "assets"
-
-
-def _ramp_board(backend):
-    return AdwinBoardConfig.for_station(
-        legacy=backend.legacy_relay_settings, board_num=backend.board_num,
-        bin_folder=backend.bin_folder, boot_file=backend.boot_file,
-        process_file=backend.process_file or _default_process_file(), ramp_dac_chan=backend.ramp_dac_chan,
-        monitor_adc_chan=backend.monitor_adc_chan,
-    )
 
 
 def _copy_config(obj):
@@ -613,7 +604,7 @@ class AutoClipWorker(QtCore.QObject):
                     or isinstance(self._config.scan_points, bool) or not isinstance(self._config.scan_points, int)
                     or not 2 <= self._config.scan_points <= 501):
                 raise AdwinError("Clipping scan requires 2..501 points and an explicit increasing voltage range within 0..10 V.")
-            board = _ramp_board(self._backend)
+            board = ramp_board(self._backend)
             board.require_confirmed_wiring()
             controller = AdwinAFController(board=board, limits=self._limits)
 
@@ -627,7 +618,9 @@ class AutoClipWorker(QtCore.QObject):
             down_points: list[ClipPoint] = []
             preview_capture: AdwinDenseCaptureResult | None = None
 
-            with af_diagnostic_operation(controller, {"action": "clipping_scan", "coil": self._coil, "config": asdict(self._config)}) as observations:
+            operation = {"action": "clipping_scan", "owner_app": APP_ID,
+                         "coil": self._coil, "config": asdict(self._config)}
+            with af_diagnostic_operation(controller, operation) as observations:
                 for pass_name, sweep in (("up", amplitudes), ("down", list(reversed(amplitudes)))):
                     point_total = len(sweep)
                     for index, amplitude in enumerate(sweep, start=1):
@@ -702,6 +695,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._backend_config = load_dataclass(BACKEND_CONFIG_PATH, BackendConfig)
         if not self._backend_config.process_file:
             self._backend_config.process_file = _default_process_file()
+        self._backend_config = stable_backend(self._backend_config)
         self._clip_test_config = load_dataclass(CLIP_TEST_CONFIG_PATH, ClipTestConfig)
 
         self._fit_ramp_by_coil = {
@@ -721,6 +715,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self._worker: AutoClipWorker | None = None
         self._last_result: ClipScanResult | None = None
 
+        self._safety = AfSafety(
+            self, APP_ID,
+            saved_board=lambda: ramp_board(load_dataclass(BACKEND_CONFIG_PATH, BackendConfig)),
+            saved_limits=lambda: coil_limits(load_dataclass(COIL_CONFIG_PATH, CoilTuningConfig)),
+            controller=lambda **config: AdwinAFController(**config),
+            stop_workers=self._stop_workers,
+        )
         self._build_ui()
         self._setup_tab_order()
         self.history_warning.connect(self._append)
@@ -735,6 +736,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setMinimumSize(960, 640)
         self.resize(1280, 800)
         self._fit_to_screen()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        QtCore.QTimer.singleShot(0, self._safety.startup)
 
     def _fit_to_screen(self, screen=None) -> None:
         screen = screen or self.screen() or QtWidgets.QApplication.primaryScreen()
@@ -888,6 +893,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.header.layout().setContentsMargins(14, 6, 12, 6)
         if self.centralWidget() is not None and self.centralWidget().layout() is not None:
             self.centralWidget().layout().setSpacing(6)
+            self.centralWidget().layout().insertWidget(1, self._safety.banner)
+        self._file_menu = self.menuBar().addMenu("File")
+        self._file_menu.addAction("Exit", self.close)
         icon = load_app_icon("af_clip_test_icon.ico", _assets_dir())
         if not icon.isNull() and isinstance(self.header.layout(), QtWidgets.QHBoxLayout):
             mark = QtWidgets.QLabel()
@@ -1372,7 +1380,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_browse_process.clicked.connect(self._browse_process_file)
         self.connect_btn.clicked.connect(self._connect_backend)
         self.check_comm_btn.clicked.connect(self._check_communication)
-        self.apply_relay_btn.clicked.connect(self._apply_relays)
+        self.apply_relay_btn.clicked.connect(self._safety.test_relay)
         self.relays_off_btn.clicked.connect(self._all_relays_off)
         self.save_backend_btn.clicked.connect(self._save_backend)
 
@@ -1585,12 +1593,7 @@ class MainWindow(QtWidgets.QMainWindow):
         return self._coil_config.axial_max_monitor if self._is_axial() else self._coil_config.trans_max_monitor
 
     def _runtime_limits(self) -> AdwinCoilLimits:
-        return AdwinCoilLimits(
-            axial_ramp_max=self._coil_config.axial_max_ramp,
-            axial_monitor_max=self._coil_config.axial_max_monitor,
-            trans_ramp_max=self._coil_config.trans_max_ramp,
-            trans_monitor_max=self._coil_config.trans_max_monitor,
-        )
+        return coil_limits(self._coil_config)
 
     def _append(self, text: str) -> None:
         stamp = QtCore.QDateTime.currentDateTime().toString("HH:mm:ss")
@@ -1680,7 +1683,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._update_live_telemetry()
 
     def _build_backend_from_widgets(self) -> BackendConfig:
-        return BackendConfig(
+        return stable_backend(BackendConfig(
             board_num=self.board_num.value(),
             bin_folder=self.bin_folder.text().strip(),
             boot_file=self.boot_file.text().strip() or "ADwin9.btl",
@@ -1688,7 +1691,7 @@ class MainWindow(QtWidgets.QMainWindow):
             ramp_dac_chan=self.ramp_chan.value(),
             monitor_adc_chan=self.monitor_chan.value(),
             legacy_relay_settings=self._backend_config.legacy_relay_settings,
-        )
+        ))
 
     def _set_coil_locked(self, locked: bool, announce: bool = True) -> None:
         self.chk_lock_coils.blockSignals(True)
@@ -1721,7 +1724,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.boot_file.setText(file_path.name)
 
     def _browse_process_file(self) -> None:
-        start = self.process_file.text().strip() or str(_repo_root())
+        start = self.process_file.text().strip() or str(Path.home())
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
             self,
             "Select ADwin Process File",
@@ -1742,7 +1745,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         try:
             controller = AdwinAFController(
-                board=_ramp_board(self._backend_config),
+                board=ramp_board(self._backend_config),
                 limits=self._runtime_limits(),
             )
             try:
@@ -1818,18 +1821,20 @@ class MainWindow(QtWidgets.QMainWindow):
         self._append("Saved ADwin backend settings.")
 
     def _apply_relays(self) -> None:
-        # TODO: Move relay writes and settle waits to a worker.
+        """Run the journaled relay test after output admission."""
         if self._ctrl is None:
             self._connect_backend()
             if self._ctrl is None:
                 return
         try:
             self._ctrl.reload_confirmed_wiring(operation_active=self._worker is not None)
-            board = _ramp_board(self._build_backend_from_widgets())
+            board = ramp_board(self._build_backend_from_widgets())
             board.require_confirmed_wiring()
             if board != self._ctrl.board:
                 self._ctrl.board = board
-            with af_diagnostic_operation(self._ctrl, {"action": "relay_test", "coil": self._active_coil_name()}) as observations:
+            self._ctrl.limits = self._runtime_limits()
+            operation = {"action": "relay_test", "owner_app": APP_ID, "coil": self._active_coil_name()}
+            with af_diagnostic_operation(self._ctrl, operation) as observations:
                 self._ctrl.recover_safe_field()
                 relay_word = self._ctrl.set_af_relays(self._active_coil_name(), one_chan_on=True)
                 if self._ctrl.get_digout() != relay_word:
@@ -1841,16 +1846,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._append(f"[ERROR] Relay update failed: {exc}")
 
     def _all_relays_off(self) -> None:
-        if self._ctrl is None:
-            self._connect_backend()
-            if self._ctrl is None:
-                return
-        try:
-            recover_af_diagnostic(self._ctrl)
-            self._update_comm_snapshot(log_result=False, relay_word=0)
-            self._append("AF processes stopped, ramp output zeroed and relay clear verified.")
-        except Exception as exc:
-            self._append(f"[ERROR] Failed to turn all relays off: {exc}")
+        self._safety.recover_now()
 
     def _on_lock_toggled(self, checked: bool) -> None:
         self._set_coil_locked(checked)
@@ -1869,6 +1865,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._start_clip_test()
 
     def _start_clip_test(self) -> None:
+        self._safety.prepare_output(self._launch_clip_test)
+
+    def _launch_clip_test(self) -> None:
         min_amp = self.min_clip_amp.value()
         max_amp = self.max_clip_amp.value()
         freq_hz = self.clip_freq.value()
@@ -1913,7 +1912,7 @@ class MainWindow(QtWidgets.QMainWindow):
         worker.result_ready.connect(self._on_clip_result_ready)
         worker.failed.connect(self._on_worker_failed)
         worker.settled.connect(thread.quit)
-        thread.finished.connect(self._cleanup_worker)
+        thread.finished.connect(self._on_worker_settled)
 
         self._worker = worker
         self._worker_thread = thread
@@ -1954,6 +1953,11 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self._append(f"[ERROR] Clipping test failed: {message}")
 
+    @QtCore.Slot()
+    def _on_worker_settled(self) -> None:
+        self._safety.report_worker_cleanup()
+        self._cleanup_worker()
+
     def _cleanup_worker(self) -> None:
         if self._worker_thread is not None:
             self._worker_thread.deleteLater()
@@ -1965,14 +1969,21 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._close_after_cleanup:
             QtCore.QTimer.singleShot(0, self.close)
 
+    def _stop_workers(self) -> bool:
+        if self._worker_thread is None:
+            return True
+        self._close_after_cleanup = True
+        self._worker.stop()
+        return False
+
     def closeEvent(self, event) -> None:
-        if self._worker_thread is not None and self._worker_thread.isRunning():
-            self._close_after_cleanup = True
-            self._worker.stop()
+        if self._worker_thread is not None:
+            self._stop_workers()
             self._append("Stopping clipping test; waiting for verified output cleanup before closing.")
             event.ignore()
             return
-        event.accept()
+        self._safety.closeout.handle_close(event)
+        self._close_after_cleanup = False
 
     def _refresh_clip_plot(self) -> None:
         if self._last_result is None:

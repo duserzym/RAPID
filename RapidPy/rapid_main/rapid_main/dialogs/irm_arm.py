@@ -3,6 +3,7 @@ import threading
 
 from PySide6 import QtCore, QtWidgets
 
+from rapidpy_common.safety_ui import ask_close_unverified
 from rapid_main.diagnostic_services import IrmArmBackend, IrmArmNoCommBackend
 from rapid_main.glass_theme import set_semantic_status
 
@@ -26,6 +27,8 @@ class _TreatmentTask(QtCore.QThread):
 class IrmArmDialog(QtWidgets.QDialog):
     """IRM / ARM control dialog — replaces VB6 frmIRMARM."""
 
+    shutdown_blocked = QtCore.Signal(str)
+
     def __init__(
         self,
         parent: QtWidgets.QWidget | None = None,
@@ -44,6 +47,7 @@ class IrmArmDialog(QtWidgets.QDialog):
         self._admit_treatments = admit_treatments
         self._recovery_only = recovery_only
         self._task = None
+        self._task_error = None
         self._cancel = threading.Event()
         self._close_pending = False
         self._build_ui()
@@ -269,6 +273,7 @@ class IrmArmDialog(QtWidgets.QDialog):
 
     @QtCore.Slot(str, bool)
     def _task_result(self, message, ok):
+        self._task_error = None if ok else message or "The treatment did not complete."
         self._set_status(message, "ready" if ok else "error")
 
     def _task_finished(self):
@@ -282,30 +287,32 @@ class IrmArmDialog(QtWidgets.QDialog):
         self._sample_row.setEnabled(True)
         self._cancel_btn.setEnabled(False)
         if self._close_pending:
-            super().reject()
+            self.reject()
 
     def _cancel_treatment(self):
         self._cancel.set()
         self._set_status("Cancellation requested; waiting for cleanup and evidence publication.", "active")
 
-    def reject(self):
+    def _can_dismiss(self):
         if self._task is not None:
             self._close_pending = True
             self._cancel_treatment()
-            return
-        super().reject()
+            return False
+        self._close_pending = False
+        if self._task_error is None:
+            return True
+        decision = ask_close_unverified(self, f"Could not verify the treatment outputs. {self._task_error}")
+        if decision == "retry":
+            self._close_pending = True
+            self._reset()
+        elif decision == "cancel":
+            self.shutdown_blocked.emit("IRM / ARM field recovery still needs attention.")
+        return decision == "close_anyway"
+
+    def reject(self):
+        if self._can_dismiss():
+            super().reject()
 
     def accept(self):
-        if self._task is not None:
-            self._close_pending = True
-            self._cancel_treatment()
-            return
-        super().accept()
-
-    def closeEvent(self, event):
-        if self._task is not None:
-            self._close_pending = True
-            self._cancel_treatment()
-            event.ignore()
-            return
-        super().closeEvent(event)
+        if self._can_dismiss():
+            super().accept()

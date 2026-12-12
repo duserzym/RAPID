@@ -238,6 +238,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setAccessibleName("Manual Measurement and Holder Workflow Harness")
         self.resize(980, 700)
         self._worker: MeasurementWorker | None = None
+        self._closing = False
         workspace = QtWidgets.QWidget(self)
         root = QtWidgets.QVBoxLayout(workspace)
         root.setContentsMargins(0, 0, 0, 0)
@@ -599,6 +600,8 @@ class MainWindow(QtWidgets.QMainWindow):
         )
 
     def _start_worker(self, meta: SpecimenMeta, labels: list[str]) -> None:
+        if self._closing:
+            return
         if self._worker is not None and self._worker.isRunning():
             QtWidgets.QMessageBox.warning(self, "Workflow Busy", "A run is already active.")
             return
@@ -618,6 +621,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._worker.step_complete.connect(self._on_step_complete)
         self._worker.error_occurred.connect(self._on_error)
         self._worker.run_finished.connect(self._on_finished)
+        self._worker.finished.connect(self._thread_finished)
         self._worker.start()
         self._append(f"Started run for {meta.name} with {len(labels)} steps.")
 
@@ -668,6 +672,22 @@ class MainWindow(QtWidgets.QMainWindow):
     def _on_finished(self, aborted: bool) -> None:
         status = "aborted" if aborted else "completed"
         self._append(f"Run {status}.")
+
+    @QtCore.Slot()
+    def _thread_finished(self) -> None:
+        if self._closing:
+            self.close()
+
+    def closeEvent(self, event: QtGui.QCloseEvent) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            self._closing = True
+            self._worker.halt()
+            self.statusBar().showMessage("Stopping the simulated run and saving its files.")
+            self._worker.wait(500)
+            event.ignore()
+            return
+        self.statusBar().showMessage("Simulated run stopped.")
+        super().closeEvent(event)
 
 
 def main() -> int:

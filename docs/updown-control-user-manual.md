@@ -23,7 +23,7 @@ The app is primarily the Python replacement for the Z-axis slice of the legacy m
 7. [Velocity, Jog, And Preset Motion](#7-velocity-jog-and-preset-motion)
 8. [Vacuum Control](#8-vacuum-control)
 9. [Measurement Z Optimization Workflow](#9-measurement-z-optimization-workflow)
-10. [Safety Model](#10-safety-model)
+10. [Safety Model](#10-safety-model) · [Startup and closing](#startup-and-closing)
 11. [Files Written By The App](#11-files-written-by-the-app)
 12. [VB6 Transition Sheet](#12-vb6-transition-sheet)
 13. [Troubleshooting](#13-troubleshooting)
@@ -77,7 +77,7 @@ dist/RapidPyUpDown.exe
 On startup, the app loads:
 
 - machine-local app state from `~/.rapidpy_updown_settings.json`
-- Z-axis hardware/reference values from `VB6/settings/Paleomag_v3.INI` unless a different settings file was selected previously
+- Z-axis hardware/reference values from your selected settings file. The source default is `VB6/settings/Paleomag_v3.INI`. The Windows build defaults to `%LOCALAPPDATA%\RAPID\updown_control\Paleomag_v3.INI`. Use the station settings file if you need to load the calibrated references.
 
 ---
 
@@ -299,6 +299,14 @@ This reduces the amount of manual arithmetic the VB6 operator had to do when ref
 The Python app intentionally keeps the safety model visible.
 
 The header warning text always explains the current envelope in plain language.
+
+### Startup and closing
+
+Wait for the startup check before operating the lift or vacuum. The app makes one recovery attempt for an unfinished Up/Down operation using its original devices. A lift-only record triggers a stop check. A held-vacuum record checks that any participating lift has stopped before releasing vacuum. Keep any specimen secure. If recovery fails, follow the banner and select **Recover now** after the original devices are available. If the banner names another app, use the recovery control in that app.
+
+The app checks for unfinished work before starting an output command. It releases the previous hold before a new vacuum command. During lift work under the same valid hold, it keeps the vacuum grip on. Closing stops polling and any scan, checks pending lift or vacuum work, releases any hold it can verify, and disconnects the devices.
+
+If closeout fails, **Retry** checks again and **Cancel** keeps the window open. After **Close anyway (outputs NOT verified)**, have the station operator secure any specimen and verify the lift and vacuum state before using the instrument again.
 
 ### Current Protections
 

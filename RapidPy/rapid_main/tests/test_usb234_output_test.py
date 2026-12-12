@@ -1,12 +1,16 @@
 """The bench dialog must leave physical outputs alone until the operator acts."""
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 from uuid import uuid4
 
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtWidgets
 
 from rapid_main.app import MainWindow
+from rapidpy_common.hardware_safety import HardwareSafetyStore
 from rapidpy_common.mcc_daq import MccError
 from usb234_output_test.app import (
     AUXPORT, BIP10VOLTS, Usb234OutputTestDialog, _bench_dialog_lock, _registered_device,
@@ -21,7 +25,31 @@ class Usb234OutputTestDialogTests(unittest.TestCase):
     def setUp(self):
         self.daq = Mock()
         self.daq.analog_output.return_value = 32768
-        self.dialog = Usb234OutputTestDialog("28BCBAA", self.daq)
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        store = HardwareSafetyStore(Path(directory.name) / "safety.json")
+        self.dialog = Usb234OutputTestDialog("28BCBAA", self.daq, store=store)
+        self.addCleanup(self._finish_close)
+
+    def wait_until(self, predicate):
+        deadline = monotonic() + 10
+        while monotonic() < deadline:
+            QtCore.QCoreApplication.processEvents()
+            if predicate():
+                return
+            sleep(0.01)
+        self.fail("Timed out waiting for the bench fake.")
+
+    def _wait_for_io(self):
+        self.wait_until(lambda: not self.dialog._work_active)
+
+    def _finish_close(self):
+        self._wait_for_io()
+        with patch("rapidpy_common.safety_ui.ask_close_unverified", return_value="close_anyway"):
+            self.dialog.close()
+            self.wait_until(lambda: self.dialog._closeout._confirmed)
+        self.dialog.deleteLater()
+        QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
 
     def _all_off_calls(self):
         return [
@@ -32,6 +60,7 @@ class Usb234OutputTestDialogTests(unittest.TestCase):
 
     def _arm_bench(self):
         self.dialog._armed.setChecked(True)
+        self._wait_for_io()
         self.assertEqual(self.daq.mock_calls, self._all_off_calls())
         self.daq.reset_mock()
 
@@ -58,6 +87,7 @@ class Usb234OutputTestDialogTests(unittest.TestCase):
         self.assertFalse(high.isEnabled())
         high.click()
         self.dialog.reject()
+        self.wait_until(lambda: self.dialog._closeout._confirmed)
         self.assertEqual(self.daq.mock_calls, [])
 
     def test_can_switch_each_digital_line_low_high_and_off(self):
@@ -70,16 +100,21 @@ class Usb234OutputTestDialogTests(unittest.TestCase):
                 off = self.dialog._off_buttons[output]
                 adjacent = self.dialog._command_buttons[("digital", (bit + 1) % 8)][0]
                 low.click()
+                self._wait_for_io()
                 self.assertTrue(high.isEnabled())
-                self.assertFalse(adjacent.isEnabled())
+                self.assertTrue(adjacent.isEnabled())
                 high.click()
+                self._wait_for_io()
                 self.assertEqual(self.daq.mock_calls, [
                     call.digital_output(AUXPORT, bit, False),
+                    *self._all_off_calls(),
                     call.digital_output(AUXPORT, bit, True),
                 ])
                 self.assertTrue(off.isEnabled())
+                self.daq.reset_mock()
                 off.click()
-                self.assertEqual(self.daq.mock_calls[-1], call.release_digital_output(AUXPORT, bit))
+                self._wait_for_io()
+                self.assertEqual(self.daq.mock_calls, self._all_off_calls())
                 self.assertTrue(adjacent.isEnabled())
                 self.daq.reset_mock()
 
@@ -96,10 +131,12 @@ class Usb234OutputTestDialogTests(unittest.TestCase):
                 self.dialog._aout0_voltage.setText(text)
                 self.assertTrue(self.dialog._aout0_apply.isEnabled())
                 self.dialog._aout0_apply.click()
+                self._wait_for_io()
                 self.dialog._off_buttons[("analog", 0)].click()
+                self._wait_for_io()
                 self.assertEqual(self.daq.mock_calls, [
                     call.analog_output(0, float(text), BIP10VOLTS),
-                    call.analog_output(0, 0.0, BIP10VOLTS),
+                    *self._all_off_calls(),
                 ])
                 self.daq.reset_mock()
 
@@ -107,7 +144,9 @@ class Usb234OutputTestDialogTests(unittest.TestCase):
         self._arm_bench()
         _, one_volt = self.dialog._command_buttons[("analog", 1)]
         one_volt.click()
+        self._wait_for_io()
         self.dialog.reject()
+        self.wait_until(lambda: self.dialog._closeout._confirmed)
         self.assertEqual(self.daq.mock_calls, [call.analog_output(1, 1.0, BIP10VOLTS), *self._all_off_calls()])
 
     def test_startup_reset_attempts_all_lines_and_blocks_test_on_error(self):
@@ -117,6 +156,7 @@ class Usb234OutputTestDialogTests(unittest.TestCase):
         self.assertFalse(self.dialog._command_buttons[("digital", 2)][1].isEnabled())
         self.daq.analog_output.side_effect = None
         self.dialog._reset_button.click()
+        self._wait_for_io()
         self.assertEqual(self.daq.mock_calls, self._all_off_calls())
         self.assertTrue(self.dialog._command_buttons[("digital", 2)][1].isEnabled())
 
@@ -125,15 +165,20 @@ class Usb234OutputTestDialogTests(unittest.TestCase):
         self.daq.digital_output.side_effect = RuntimeError("write failed")
         self.daq.release_digital_output.side_effect = RuntimeError("reset failed")
         self.dialog.show()
+        self.wait_until(lambda: self.dialog._startup_done)
         _, high = self.dialog._command_buttons[("digital", 2)]
         high.click()
+        self._wait_for_io()
         self.assertIn("reset failed", self.dialog._status.text())
         self.assertFalse(high.isEnabled())
         self.assertTrue(self.dialog._reset_button.isEnabled())
-        self.dialog.close()
+        with patch("rapidpy_common.safety_ui.ask_close_unverified", return_value="cancel") as ask:
+            self.dialog.close()
+            self.wait_until(lambda: ask.called and not self.dialog._closing_requested)
         self.assertTrue(self.dialog.isVisible())
         self.daq.release_digital_output.side_effect = None
         self.dialog._reset_button.click()
+        self._wait_for_io()
         self.assertTrue(high.isEnabled())
         self.dialog.reject()
 

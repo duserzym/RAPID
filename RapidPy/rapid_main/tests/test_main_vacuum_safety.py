@@ -115,7 +115,7 @@ class MainVacuumSafetyTests(VacuumFixture, unittest.TestCase):
         self.assertIn('no pressure telemetry', record['vacuum_evidence_basis'])
         self.assertTrue(list((self.store.path.parent / 'hardware_diagnostics').glob('station-*/artifact_index.json')))
 
-    def test_failed_release_keeps_lease_and_requires_explicit_retry(self):
+    def test_failed_release_keeps_lease_and_requires_verified_off_before_new_output(self):
         self.connect()
         self.backend.set_pump(True)
         self.vacuum.failure = True
@@ -126,8 +126,9 @@ class MainVacuumSafetyTests(VacuumFixture, unittest.TestCase):
         with self.assertRaises(HardwareSafetyError):
             with self.store.operation_lease():
                 pass
-        with self.assertRaisesRegex(RuntimeError, 'failed vacuum release'):
+        with self.assertRaisesRegex(RuntimeError, 'Vacuum release remains unverified'):
             self.backend.set_pump(True)
+        self.assertEqual(self.vacuum.calls.count(('output', True)), 1)
         self.vacuum.failure = False
         self.backend.recover_release()
         self.assertIsNone(self.store.pending())
