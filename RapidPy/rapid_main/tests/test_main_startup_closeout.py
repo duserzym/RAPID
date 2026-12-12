@@ -33,6 +33,22 @@ class MainStartupCloseoutTests(unittest.TestCase):
         environment = patch.dict(os.environ, {"RAPID_SAFETY_STATE": str(self.store.path)})
         environment.start()
         self.addCleanup(environment.stop)
+        self._preserve_main_settings()
+
+    def _preserve_main_settings(self):
+        # Closing RAPID saves its window geometry; a saved geometry makes every
+        # later test window show itself, so restore the suite's settings.
+        settings = QtCore.QSettings(main_app._QSETTINGS_ORG, main_app._QSETTINGS_APP)
+        saved = {key: settings.value(key) for key in settings.allKeys()}
+
+        def restore():
+            current = QtCore.QSettings(main_app._QSETTINGS_ORG, main_app._QSETTINGS_APP)
+            current.clear()
+            for key, value in saved.items():
+                current.setValue(key, value)
+            current.sync()
+
+        self.addCleanup(restore)
 
     def wait_for(self, condition):
         deadline = time.monotonic() + 4
