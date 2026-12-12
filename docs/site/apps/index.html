@@ -563,7 +563,8 @@
           "Write DAC and the Self-Test DAC checks can run before wiring confirmation when the board reads all relays off. Before switching relays on, zero both DACs.",
           "The source update verifies outputs off at startup and close, recovers a responding board without rebooting it, and preserves manual relay and DAC settings until you clear them or start Self-Test or Sine Loopback. A board that reports it needs firmware can be booted with the configured BTL. These paths have been tested with fakes.",
           "The waveform controls in the source tree support cursor-centered time and voltage zoom, axis-specific pan and zoom, two-axis box zoom, and keyboard navigation. Use Fit, Home, or double-click to restore the full capture and automatic voltage scaling. The capture overview, 5 Periods, and sample readout work with the updated controls. Verified offscreen with synthetic captures.",
-          "Firing history tags coils-off sine captures as ADwin loopback for comparison with amplifier and coil readback. The history integration has been tested with fakes."
+          "Firing history tags coils-off sine captures as ADwin loopback for comparison with amplifier and coil readback. The history integration has been tested with fakes.",
+          "In the source tree, the left-hand controls sit in side tabs: Board, Relays, DAC / ADC, Loopback, and Device #. Each tab fits without scrolling, and the tester reopens on the last tab used. Stop Capture and Recover Outputs Off stay above the tabs. Verified offscreen with fakes."
         ],
         launch: "conda activate paleomag\npython RapidPy/adwin_comms/main.py",
         notes: [
