@@ -42,7 +42,15 @@ class QueueNativeStartup:
                 or not isinstance(operator, str) or not operator.strip()
                 or not isinstance(run_id, str) or not run_id.strip() or not isinstance(plan, dict)):
             raise HardwareSafetyError('Native startup requires a queue plan, run identity and named empty-rod confirmation.')
+        # Reject unusable acquisition geometry before cutoff, pump startup
+        # or homing. Keep recovery of an existing owner independent of this gate.
+        motion = backend._config.motion
+        if not motion.configured:
+            raise HardwareSafetyError(motion.unconfigured_reason())
         table, fields, instruments, profile = cls.station_bindings(backend, vacuum)
+        if table.geometry.use_xy_table:
+            hole = table.geometry.hole_slot
+            table.geometry.verify_empty_xy_readback(hole, *table.geometry.xy_target(hole))
         attestation = dict(schema='rapidpy.queue_empty_rod_attestation.v1', operator=operator.strip(),
             empty_rod_confirmed=True, timestamp_iso=datetime.now(timezone.utc).isoformat())
         if not table.geometry.use_xy_table:

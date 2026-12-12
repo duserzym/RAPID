@@ -1076,6 +1076,8 @@ class MeasurementWorker(QtCore.QThread):
         except (TypeError, ValueError):
             retry_limit = 2
         for attempt in range(retry_limit + 1):
+            if self._halt_flag:
+                self._raise_halted("read_squid")
             transport_recoveries_before = len(self._transport_recovery_evidence())
             read_squid = self._backend.read_squid
             if self._queue_side is not None and isinstance(self._backend, NoCommBackend):
@@ -1089,6 +1091,10 @@ class MeasurementWorker(QtCore.QThread):
                 timeout=self._get_backend_timeout("read_timeout"),
                 phase="read_squid",
             )
+            # A synchronous read can finish after Halt, even on the last
+            # average of the last step. Discard it before validation or save.
+            if self._halt_flag:
+                self._raise_halted("read_squid")
             transport_recoveries = self._transport_recovery_evidence()
             if len(transport_recoveries) > transport_recoveries_before:
                 latest = transport_recoveries[-1]

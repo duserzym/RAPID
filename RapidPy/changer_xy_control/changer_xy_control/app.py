@@ -1112,11 +1112,23 @@ class ChangerStageController:
             MoveResult(target=y_result.target, final_position=final_y, success=True),
         )
 
-    def move_axis_relative(self, key: str, delta: int, velocity: int | None = None, *, cancel=None) -> MoveResult:
+    def move_axis_relative(self, key: str, delta: int, velocity: int | None = None, *,
+                           allow_without_updown: bool = False, cancel=None) -> MoveResult:
         self._require_axes(key)
+        axes = (key,)
+        if key in ('x', 'y') and (not allow_without_updown or self.axis_connected('updown')):
+            self._require_axes('updown')
+            axes = (key, 'updown')
+
+        def jog():
+            # A single-axis jog must never implicitly home a lowered lift.
+            if key in ('x', 'y') and 'updown' in axes and self.check_status_bit('updown', 4) != 1:
+                raise HardwareError("Cannot jog XY until the lift top switch is active.")
+            return self._move_axis_relative(key, delta, velocity)
+
         return self.motors.run_motion(
-            "jog_axis", (key,), lambda: self._move_axis_relative(key, delta, velocity), cancel or Event(),
-            delta=delta, velocity=velocity,
+            "jog_axis", axes, jog, cancel or Event(),
+            delta=delta, velocity=velocity, allow_without_updown=allow_without_updown,
         )
 
     def _move_axis_relative(self, key, delta, velocity) -> MoveResult:
@@ -3466,9 +3478,11 @@ class MainWindow(QtWidgets.QMainWindow):
             self._last_live_positions[key] = result.final_position
             self._append(f"Jogged {key.upper()} by {delta}: final={result.final_position}.")
 
+        xy_only = self._xy_only_mode_enabled()
         self._run_command(
             f"Jog {key.upper()}",
-            lambda cancel: self.controller.move_axis_relative(key, delta, velocity=velocity, cancel=cancel),
+            lambda cancel: self.controller.move_axis_relative(
+                key, delta, velocity=velocity, allow_without_updown=xy_only, cancel=cancel),
             finished,
         )
 

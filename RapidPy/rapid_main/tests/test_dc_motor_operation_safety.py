@@ -146,6 +146,21 @@ class DCMotorOperationTests(unittest.TestCase):
         self.assertIn('stopped', self.store.read()['record']['error'])
         self.assertIsNone(self.backend._last_operation_result)
 
+    def test_slow_home_retry_keeps_top_switch_stop_and_requires_readback(self):
+        native = MotorSerialClient()
+        native.config.meas_pos = -97500
+        native.read_position = Mock(return_value=-1000)
+        native.check_internal_status = Mock(return_value=0)
+        native.move_motor = Mock()
+        native.zero_target_pos = Mock()
+        with self.assertRaisesRegex(HardwareError, 'did not hit switch'):
+            native.home_to_top(self.backend._axes['Up/Down'])
+        self.assertEqual(native.move_motor.call_count, 2)
+        for move in native.move_motor.call_args_list:
+            self.assertEqual(move.kwargs['stop_enable'], -1)
+            self.assertEqual(move.kwargs['stop_condition'], 1)
+        native.zero_target_pos.assert_not_called()
+
     def test_cancel_native_home_before_coordinates_are_reset(self):
         native = MotorSerialClient()
         native._motion_cancel_check = lambda: True

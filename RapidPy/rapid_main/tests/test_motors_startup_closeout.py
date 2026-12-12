@@ -223,6 +223,23 @@ class MotorLifecycleTests(unittest.TestCase):
                 self.close_window(window)
                 self.assertEqual(calls, [])
 
+    def test_xy_jog_requires_live_top_unless_explicitly_isolated(self):
+        window, motors, store, calls, _, _ = self.window(changer)
+        stage = window.controller
+        stage.connect_axis('x', 'COM41')
+        with self.assertRaisesRegex(changer.HardwareError, 'UPDOWN'):
+            stage.move_axis_relative('x', 100)
+        stage.connect_axis('updown', 'COM42')
+        motors.release_held()
+        with patch.object(stage, 'check_status_bit', return_value=0) as switch:
+            with self.assertRaisesRegex(changer.HardwareError, 'top'):
+                stage.move_axis_relative('x', 100)
+            switch.assert_called_once_with('updown', 4)
+        self.assertFalse(any(call[0] == 'move' for call in calls))
+        self.assertIsNone(store.pending())
+        self.assertTrue(stage.move_axis_relative('x', 100).success)
+        stage.shutdown()
+
     def test_prepare_output_verifies_newly_connected_axes_before_journaled_motion(self):
         for module in (changer, dc):
             with self.subTest(app=module.__name__):

@@ -116,7 +116,6 @@ def run_queue_acquisition(backend, kind, acquire, *, rod_plan=None):
     operation = dict(action=kind, sample_id=backend._sample_name, run_id=backend._run_id,
                      is_holder=getattr(geometry, 'is_holder', False),
                      specimen_geometry=geometry.context.to_dict(), positions=list(positions))
-    verify_slot = rod_plan is not None or operation['is_holder'] or not geometry.station.use_xy_table
     if rod_plan is not None:
         operation.update(purpose='rod_calibration', rod_plan=asdict(rod_plan))
         from .queue_field_outputs import field_outputs_proof
@@ -134,17 +133,18 @@ def run_queue_acquisition(backend, kind, acquire, *, rod_plan=None):
     evidence, error, result, cleanup, failures, initial = None, '', None, [], [], []
     try:
         try:
-            if verify_slot:
-                initial_errors = []
-                for key, axis in axes.items():
-                    samples, failure = verify_stopped_in_place(backend._client, axis)
-                    initial.append(dict(axis=key, samples=samples, error=failure))
-                    if failure:
-                        initial_errors.append(f'{key}: {failure}')
-                if initial_errors:
-                    raise HardwareSafetyError('; '.join(initial_errors))
-                _require_acquisition_slot(geometry, initial)
-                geometry.height(backend._sample_name, own_stage_token=token)
+            # The queue can pause after loading. Recheck the empty hole even
+            # for an ordinary XY specimen before allowing a descent.
+            initial_errors = []
+            for key, axis in axes.items():
+                samples, failure = verify_stopped_in_place(backend._client, axis)
+                initial.append(dict(axis=key, samples=samples, error=failure))
+                if failure:
+                    initial_errors.append(f'{key}: {failure}')
+            if initial_errors:
+                raise HardwareSafetyError('; '.join(initial_errors))
+            _require_acquisition_slot(geometry, initial)
+            geometry.height(backend._sample_name, own_stage_token=token)
             result = acquire()
             if rod_plan is not None:
                 evidence = asdict(result)
@@ -180,7 +180,7 @@ def run_queue_acquisition(backend, kind, acquire, *, rod_plan=None):
         if not error:
             try:
                 geometry.height(backend._sample_name, own_stage_token=token)
-                if verify_slot and not failures:
+                if not failures:
                     _require_acquisition_slot(geometry, cleanup)
             except Exception as exc:
                 error = str(exc) or type(exc).__name__

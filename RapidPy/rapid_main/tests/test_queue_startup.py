@@ -126,6 +126,18 @@ class QueueStartupFixture(backend_fixture.QueueBackendCoordinatorFixture):
         return patch.object(self.motor, 'connect', side_effect=connect)
 
 class QueueStartupTests(QueueStartupFixture, unittest.TestCase):
+    def test_missing_acquisition_geometry_blocks_before_new_root_or_io(self):
+        config = self.backend._config
+        before = self.store.read(), len(self.commands), len(self.vacuum_serial.writes)
+        with patch.object(config.motion, 'zero_pos', 0):
+            with self.assertRaisesRegex(HardwareSafetyError, 'lift positions'):
+                self.prepare()
+        station = config.motor_station
+        del station.xy_positions[str(station.hole_slot)]
+        with self.assertRaisesRegex(ValueError, 'coordinate pair'):
+            self.prepare()
+        self.assertEqual((self.store.read(), len(self.commands), len(self.vacuum_serial.writes)), before)
+
     def test_retained_squid_handle_blocks_preparation_before_new_root_or_io(self):
         raw = self.backend._measurement.prepare_raw_client()
         raw._serial = object()
