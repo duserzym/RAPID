@@ -23,11 +23,12 @@ from rapid_main.twin import TwinFeed, TwinStore
 from rapid_main.twin.model import Mode, Provenance, Source
 from rapid_main.twin.producers import MotorFeedObserver
 from rapid_main.twin.simulation import make_twin_view
+from rapidpy_common.adwin_af import AdwinBoardConfig
 from rapidpy_common.hardware import HardwareError, MotorAxisConfig, MotorControllerConfig, MotorSerialClient
 from rapidpy_common.squid_stream import PositionSample, SquidReadTiming, SquidStreamSample, SquidTrace
 
 from tests.acquisition_fakes import FakeClock, counts_with_step
-from tests.af_fakes import configured_af
+from tests.af_fakes import configured_af, confirmed_relay_wiring
 from tests.test_acquisition import ARCHIVED_CALIBRATION, _build_service, _stable_observations
 from tests import test_af_treatment as af_fixtures
 from tests import test_arm_bias as arm_fixtures
@@ -187,6 +188,7 @@ def af_run(feed, *, fails=False):
     clock = FakeClock()
     cfg = configured_af()
     controller = fixture.controller()
+    controller.board = AdwinBoardConfig.for_station()
     journal = Mock()
     controller.get_data_long = Mock(side_effect=lambda number, start, count: [32768] * count)
     for name in ("boot_board", "set_af_relays", "clear_all_processes", "load_process", "set_fpar",
@@ -195,7 +197,17 @@ def af_run(feed, *, fails=False):
     journal.attach_mock(controller._dll, "board")
     controller.test_version = Mock(return_value=91)
     journal.attach_mock(controller.test_version, "probe")
-    controller.get_par.side_effect = lambda register: 7 if register == 4 else 20
+
+    def read_par(register):
+        if register < 0:
+            return 0
+        if register == 4:
+            if fails:
+                raise RuntimeError("status read lost")
+            return 7
+        return 20
+
+    controller.get_par.side_effect = read_par
 
     def read_fpar(register):
         coil = controller.set_af_relays.call_args.args[0]
@@ -204,9 +216,23 @@ def af_run(feed, *, fails=False):
 
     controller.get_fpar = Mock(side_effect=read_fpar)
     journal.attach_mock(controller.get_fpar, "get_fpar")
-    controller.set_af_relays.return_value = 0
-    if fails:
-        controller.get_par.side_effect = RuntimeError("status read lost")
+    relay_word = 0
+
+    def write_relays(word, _device):
+        nonlocal relay_word
+        relay_word = word
+        return 0
+
+    def select_relays(coil, one_chan_on=True):
+        masks = {"axial": controller.board.axial_relay_mask, "transverse": controller.board.trans_relay_mask}
+        word = masks[coil] if one_chan_on else 0
+        controller._dll.Set_Digout(word, controller.board.board_num)
+        return word
+
+    controller._dll.Set_Digout.side_effect = write_relays
+    controller.set_af_relays.side_effect = select_relays
+    controller.get_digout.side_effect = lambda: relay_word
+    controller.clear_all_processes.side_effect = lambda: setattr(controller, "_process_running", False)
     backend = AfDemagBackendAdapter(cfg, controller=controller)
     backend.set_twin_feed(feed)
     vertical, turning = Mock(), Mock()
@@ -393,6 +419,7 @@ class TwinTransparencyTests(unittest.TestCase):
         self.assertEqual(capture_run(new_feed(new_store(), Source.CAPTURE), enabled=False), (0, [], ()))
 
     def test_adwin_registers_and_af_evidence_on_success_and_failure(self):
+        self.enterContext(confirmed_relay_wiring())
         for fails in (False, True):
             with self.subTest(ramp_failure=fails):
                 traffic, _, record, error, _ = self.assert_transparent(
@@ -400,15 +427,23 @@ class TwinTransparencyTests(unittest.TestCase):
                 reads = [entry for entry in traffic if entry[0] == "get_data_long"]
                 if fails:
                     self.assertEqual(reads, [])
-                    self.assertIsNotNone(error)
+                    self.assertIn("status read lost", error[1])
                 else:
+                    self.assertIsNone(error)
                     self.assertEqual(reads, [call.get_data_long(31, 1, 18), call.get_data_long(32, 1, 18)] * 3)
                     self.assertEqual(record.completed_passes, 3)
 
     def test_irm_and_arm_outputs_and_recovery(self):
+        self.enterContext(confirmed_relay_wiring())
         for fails in (False, True):
             with self.subTest(charge_failure=fails):
-                self.assert_transparent(lambda feeds: pulse_run(feeds.get(Source.IRM), fails=fails), (Source.IRM,))
+                _, _, record, error, _ = self.assert_transparent(
+                    lambda feeds: pulse_run(feeds.get(Source.IRM), fails=fails), (Source.IRM,))
+                self.assertEqual(record.fired, not fails)
+                if fails:
+                    self.assertIn("charge did not stabilize", error[1])
+                else:
+                    self.assertIsNone(error)
         self.assert_transparent(lambda feeds: arm_run(feeds.get(Source.ARM)), (Source.ARM,))
 
     def test_bridge_reads_correction_fault_and_cleanup(self):

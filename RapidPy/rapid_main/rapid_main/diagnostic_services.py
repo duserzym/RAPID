@@ -972,6 +972,8 @@ class AfDemagNoCommBackend(_BaseBackend, AfDemagBackend):
 class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
     """ADwin-backed AF demagnetizer treatment backend."""
 
+    _wiring_lock = threading.Lock()
+
     def __init__(
         self,
         cfg: AfDemagConfig | None = None,
@@ -989,7 +991,6 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         self._last_result = None
         self._status = "AF ADwin backend not connected"
         self._wiring_owner = threading.current_thread()
-        self._wiring_lock = threading.Lock()
         self.history_warning = None
         self.commissioning = AfCommissioningSession()
         self._ramp_xml = []

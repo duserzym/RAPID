@@ -5,6 +5,7 @@ from unittest.mock import Mock, call, patch
 from rapidpy_common.adwin_af import AdwinAFController, AdwinBoardConfig, AdwinRampRequest
 from rapidpy_common.hardware import MotorAxisConfig, MotorSerialClient
 from updown_control.app import VacuumController
+from tests.af_fakes import confirmed_relay_wiring
 
 
 class MotorWireTests(unittest.TestCase):
@@ -77,17 +78,24 @@ class VacuumWireTests(unittest.TestCase):
 
 
 class AdwinWireTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(confirmed_relay_wiring())
+
     def test_ramp_parameter_order_and_legacy_rounded_periods(self):
         with patch("rapidpy_common.adwin_af._AdwinDll") as dll_factory:
-            controller = AdwinAFController(board=AdwinBoardConfig(
+            controller = AdwinAFController(board=AdwinBoardConfig.for_station(
                 board_num=6, ramp_dac_chan=2, monitor_adc_chan=3))
         commands = Mock()
         commands.start.return_value = 0
+        commands.relays.return_value = controller.board.trans_relay_mask
         commands.read_par.side_effect = {4: 7, 5: 25, 6: 30, 7: 3, 8: 4}.__getitem__
         commands.read_fpar.return_value = 1.0
         dll_factory.return_value.ADB_Start = commands.start
+        dll_factory.return_value.Set_DAC.return_value = 0
+        dll_factory.return_value.ADGetErrorCode.return_value = 0
         controller.boot_board = commands.boot
         controller.set_af_relays = commands.relays
+        controller.get_digout = Mock(return_value=controller.board.trans_relay_mask)
         controller.clear_all_processes = commands.clear
         controller.load_process = commands.load
         controller.set_par = commands.par

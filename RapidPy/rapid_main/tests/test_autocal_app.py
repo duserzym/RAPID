@@ -23,6 +23,7 @@ from rapid_main.release_smoke import _check_instrument_monitor
 from rapid_main.update_gate import busy_reason
 from rapidpy_common.hardware import HardwareError
 
+from tests.af_fakes import confirmed_relay_wiring
 from test_autocal_af import configured, curve_request
 
 
@@ -76,6 +77,7 @@ class AutocalAppTests(unittest.TestCase):
         self.assertEqual(AppConfig.load(), self.config)
 
     def test_live_mount_challenge_requires_commissioning_acknowledgement_before_firing(self):
+        self.enterContext(confirmed_relay_wiring())
         window = self.window()
         config = configured()
         config.general.nocomm = False
@@ -230,6 +232,7 @@ class AutocalAppTests(unittest.TestCase):
         self.assertFalse(path.exists())
 
     def test_mismatched_intent_blocks_af_and_only_exact_apply_config_can_close(self):
+        self.enterContext(confirmed_relay_wiring())
         window = self.window()
         restored = deepcopy(self.config)
         restored.af_demag.axial_max_mT = 20.
@@ -238,6 +241,7 @@ class AutocalAppTests(unittest.TestCase):
         wrong.af_demag.axial_max_mT = 10.
         self.assertTrue(window._operating_mode_change_blocker(True, restored=wrong))
         adapter = object.__new__(AfDemagBackendAdapter)
+        adapter._cfg = self.config.af_demag
         adapter._controller = Mock()
         adapter.set_af_admission(window._autocal.af_admission_reason)
         with self.assertRaisesRegex(HardwareError, "reconciliation"):

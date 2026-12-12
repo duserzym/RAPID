@@ -6,7 +6,7 @@ from rapid_main.config import AppConfig
 from rapid_main.diagnostic_services import AfDemagBackendAdapter
 from rapid_main.legacy_ini import import_vb6_ini
 from rapidpy_common.adwin_af import AdwinRampRequest
-from tests.af_fakes import configured_af
+from tests.af_fakes import configured_af, confirmed_relay_wiring
 
 
 class InjectedDaq:
@@ -47,6 +47,7 @@ class AfThermalTest(unittest.TestCase):
         return protection, daq, sleeps, notices
 
     def test_temperature_gate_precedes_adwin_and_honors_hysteresis(self):
+        self.enterContext(confirmed_relay_wiring())
         protection, daq, sleeps, notices = self.make_protection([40, 20, 34, 36, 34, 34])
 
         class Controller:

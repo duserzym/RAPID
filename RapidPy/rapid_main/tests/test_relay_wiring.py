@@ -31,6 +31,7 @@ from rapidpy_common.relay_wiring import (
     CONFIRM_WIRING_MESSAGE, RelayWiring, load_relay_wiring, relay_wiring_path, save_relay_wiring,
 )
 from tests.acquisition_fakes import FakeClock
+from tests.af_fakes import confirmed_relay_wiring
 from tests.test_pulse_circuit import circuit_config
 
 
@@ -374,6 +375,16 @@ class RelayWiringTests(unittest.TestCase):
         relay_wiring_path().write_text("{", encoding="utf-8")
         with self.assertRaisesRegex(RuntimeError, "Invalid station relay wiring"):
             adapter.require_relay_wiring()
+
+    def test_adapter_wiring_gate_also_works_when_init_is_bypassed(self):
+        adapter = object.__new__(AfDemagBackendAdapter)
+        adapter._controller = Mock()
+        adapter._cfg = AfDemagConfig()
+        with self.assertRaisesRegex(RuntimeError, CONFIRM_WIRING_MESSAGE):
+            adapter.require_relay_wiring()
+        with confirmed_relay_wiring():
+            adapter.require_relay_wiring()
+        self.assertFalse(relay_wiring_path().exists())
 
     def test_pulse_relay_write_passes_through_the_controller_interlock(self):
         confirmed = self.wiring.confirmed_in_tester()

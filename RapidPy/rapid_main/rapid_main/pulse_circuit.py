@@ -40,6 +40,12 @@ def validate_pulse_bindings(cfg, *, require_irm=True):
     return wiring
 
 
+def pulse_relay_mask(wiring, plan):
+    if plan.backfield:
+        raise ValueError("Backfield IRM requires a verified polarity route. Relay Wiring Setup has no polarity role.")
+    return wiring.irm_mask
+
+
 @dataclass(frozen=True)
 class PulsePhase:
     name: str
@@ -93,8 +99,7 @@ class PulseCircuit:
 
     def pulse_relay_word(self, plan):
         wiring = validate_pulse_bindings(self.cfg)
-        if plan.backfield:
-            raise ValueError("Backfield IRM requires a verified polarity route. Relay Wiring Setup has no polarity role.")
+        word = pulse_relay_mask(wiring, plan)
         if isinstance(self.relays, AdwinAFController):
             self.relays.reload_confirmed_wiring(safety_path=self._safety_path)
         board = getattr(self.relays, "board", None)
@@ -102,7 +107,7 @@ class PulseCircuit:
             raise ValueError("Pulse IRM requires the confirmed station relay wiring on the ADwin controller.")
         if isinstance(self.relays, AdwinAFController):
             self.relays.verify_relay_setup_ready(require_zero=False)
-        return wiring.irm_mask
+        return word
 
     @pin_epoch
     def recover_safe_state(self,*,sample_id,run_id,clear_relays=True):

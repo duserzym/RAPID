@@ -27,8 +27,8 @@ from rapidpy_common.gaussmeter import GaussmeterReading
 from rapidpy_common.hardware import HardwareError, MotorControllerConfig, MoveResult, convert_angle_to_pos
 from rapidpy_common.hardware_safety import HardwareSafetyError, HardwareSafetyStore
 
-from test_af_treatment import configured_af
 from test_autocal_af import curve_request
+from tests.af_fakes import configured_af, confirmed_relay_wiring
 
 
 class NativeTransverseScanTests(unittest.TestCase):
@@ -97,7 +97,12 @@ class NativeTransverseScanTests(unittest.TestCase):
                                             meter_factory=lambda **_: self.meter, wait=lambda *_: None)
         self.options = dict(cancelled=lambda: self.cancel, progress=lambda _: None)
 
+    def confirm_wiring(self):
+        self.enterContext(confirmed_relay_wiring())
+        self.af._controller.board = AdwinBoardConfig.for_station()
+
     def test_autocal_mode_two_capture_and_separate_recovery_route(self):
+        self.confirm_wiring()
         native = NativeStation(self.station, calibrated_capture_qualified=True)
         controller = self.af._controller
         expected = AdwinRampResult(100, 100, 20, 35, 1.25, 1.25, .1, .001, 10.)
@@ -146,6 +151,7 @@ class NativeTransverseScanTests(unittest.TestCase):
         self.assertEqual(controller.run_ramp.call_count, 1)
 
     def test_autocal_measurement_error_is_recorded_with_successful_native_cleanup(self):
+        self.confirm_wiring()
         native = NativeStation(self.station)
         meter = Mock()
         meter.connect.side_effect = RuntimeError("fixture meter connection failure")
@@ -167,6 +173,7 @@ class NativeTransverseScanTests(unittest.TestCase):
         self.af._controller.run_ramp.assert_not_called()
 
     def test_field_calibration_uses_both_coils_without_rotating_the_probe(self):
+        self.confirm_wiring()
         for coil in ("axial", "transverse"):
             with self.subTest(coil=coil):
                 readings = iter([0., -12., 0., -20., 0., -39.])
@@ -195,6 +202,7 @@ class NativeTransverseScanTests(unittest.TestCase):
                 self.events.clear()
 
     def test_field_calibration_refuses_to_start_without_commissioning_acknowledgement(self):
+        self.confirm_wiring()
         self.config.af_demag.axial_drive_calibration = []
         with self.assertRaisesRegex(ValueError, "Readback guard in commissioning mode.*axial"):
             self.station.calibrate("axial", .1, .3, 3, 14, **self.options)
@@ -202,6 +210,7 @@ class NativeTransverseScanTests(unittest.TestCase):
         self.meter.connect.assert_not_called()
 
     def test_calibration_refuses_excess_drive_and_nonincreasing_field(self):
+        self.confirm_wiring()
         with self.assertRaisesRegex(ValueError, "limit"):
             self.station.calibrate("transverse", .1, 10., 3, 14, **self.options)
         self.assertIsNone(self.store.pending())
@@ -217,6 +226,7 @@ class NativeTransverseScanTests(unittest.TestCase):
         self.assertEqual(self.events[-1][0], "field_off")
 
     def test_signed_peak_and_separate_bounded_apply(self):
+        self.confirm_wiring()
         result = self.station.scan(self.plan, **self.options)
         self.assertEqual(self.actual, 90.)
         self.assertAlmostEqual(result.best.peak_mT, -1.2)
@@ -235,6 +245,7 @@ class NativeTransverseScanTests(unittest.TestCase):
                          [("ramp", 0.), ("ramp", 45.), ("ramp", 90.)])
 
     def test_rejects_wrong_lift_height_and_unbounded_start_before_motion(self):
+        self.confirm_wiring()
         self.height -= 1001
         with self.assertRaisesRegex(HardwareError, "AF height"):
             self.station.scan(self.plan, **self.options)
@@ -247,6 +258,7 @@ class NativeTransverseScanTests(unittest.TestCase):
         self.assertIsNone(self.store.pending())
 
     def test_cancelled_acquisition_checks_safe_state_without_next_ramp(self):
+        self.confirm_wiring()
         self.station.wait = lambda seconds, _: setattr(self, "cancel", seconds == .5)
         with self.assertRaisesRegex(HardwareError, "stopped"):
             self.station.scan(self.plan, **self.options)
@@ -255,6 +267,7 @@ class NativeTransverseScanTests(unittest.TestCase):
         self.meter.disconnect.assert_called_once()
 
     def test_pause_flushes_completed_reading_and_holds_station_until_resume(self):
+        self.confirm_wiring()
         pause = TransverseScanPause()
         checkpoints = []
 
@@ -283,6 +296,7 @@ class NativeTransverseScanTests(unittest.TestCase):
         self.assertIn({"readings_checkpoint": checkpoints[0]}, self.store.read()["record"]["observations"])
 
     def test_pose_change_while_paused_preserves_partial_and_skips_next_ramp(self):
+        self.confirm_wiring()
         pause = TransverseScanPause()
 
         def progress(message):
@@ -300,6 +314,7 @@ class NativeTransverseScanTests(unittest.TestCase):
         self.assertEqual(len(Path(checkpoint).read_text().splitlines()), 2)
 
     def test_recovery_preserves_checkpoint_when_shutdown_requires_retry(self):
+        self.confirm_wiring()
         paths = []
 
         def sampled(_point, checkpoint):
@@ -320,6 +335,7 @@ class NativeTransverseScanTests(unittest.TestCase):
         self.af._controller.run_ramp.assert_called_once()
 
     def test_recovery_requires_both_channels_and_never_replays_motion(self):
+        self.confirm_wiring()
         self.af_failure = self.stop_failure = True
         with self.assertRaisesRegex(HardwareSafetyError, "recovery required"):
             self.station.scan(self.plan, **self.options)
@@ -357,6 +373,7 @@ class NativeTransverseScanTests(unittest.TestCase):
         self.assertIsNone(self.store.pending())
 
     def test_range_change_stops_the_scan_and_retains_signed_reading(self):
+        self.confirm_wiring()
         self.meter.read.side_effect = [
             GaussmeterReading(0., 0., 1, "G", "G", 1, "DC Peak", 3, None),
             GaussmeterReading(-2., -2., 1, "G", "G", 1, "DC Peak", 2, None),

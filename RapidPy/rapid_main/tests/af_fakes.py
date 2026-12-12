@@ -1,5 +1,30 @@
 """Reviewed AF fixture; never opens hardware."""
+from contextlib import contextmanager
+import os
+
 from rapid_main.config import AfDemagConfig
+from rapidpy_common.relay_wiring import RelayWiring, relay_wiring_path, save_relay_wiring
+
+
+@contextmanager
+def confirmed_relay_wiring():
+    """Confirm the test station's AF and IRM roles for one test."""
+    if not os.environ.get("RAPID_STATION_DATA_DIR", "").strip():
+        raise RuntimeError("Relay wiring fixtures require an isolated RAPID_STATION_DATA_DIR.")
+    path = relay_wiring_path()
+    try:
+        previous = path.read_bytes()
+    except FileNotFoundError:
+        previous = None
+    wiring = RelayWiring(("af_common", "axial", "transverse", "irm", "unused", "unused"))
+    try:
+        save_relay_wiring(wiring.confirmed_in_tester())
+        yield
+    finally:
+        if previous is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_bytes(previous)
 
 
 def configured_af(**overrides):

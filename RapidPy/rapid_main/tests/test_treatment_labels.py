@@ -4,10 +4,12 @@ from dataclasses import asdict
 from PySide6 import QtWidgets
 from rapid_main.treatment_labels import parse_field_treatment
 from rapid_main.data_model import RockmagStep
+from rapid_main.hardware_contracts import HardwareError
 from rapid_main.panels.sequence import SequencePanel
+from rapid_main.pulse_irm import plan_pulse_irm
 from rapid_main.rockmag import rockmag_the_works, compile_rockmag_routine
 from tests import test_live_treatment_validation
-from tests.af_fakes import configured_af
+from tests.af_fakes import configured_af, confirmed_relay_wiring
 
 
 class TreatmentLabelTests(unittest.TestCase):
@@ -34,6 +36,7 @@ class TreatmentLabelTests(unittest.TestCase):
             with self.subTest(label=label), self.assertRaises(ValueError): parse_field_treatment(label)
 
     def test_gauss_irm_executes_correct_mT_and_explicit_axis_without_config_mutation(self):
+        self.enterContext(confirmed_relay_wiring())
         for label, coil, orientation, requested in (("IRMZ100G", "axial", 0, 10), ("IRMY100G", "transverse", 90, 10), ("IRMX100G", "transverse", 0, 10)):
             with self.subTest(label=label):
                 backend = test_live_treatment_validation.LiveTreatmentValidationTests().backend()
@@ -44,14 +47,22 @@ class TreatmentLabelTests(unittest.TestCase):
                 self.assertEqual((record.circuit.plan.field_mT, record.circuit.plan.coil, record.orientation_deg), (requested, coil, orientation))
                 self.assertEqual(asdict(backend._config), previous)
 
-    def test_negative_gauss_uses_backfield_gate_and_retains_signed_mT(self):
+    def test_negative_gauss_retains_signed_mT_and_requires_a_polarity_route(self):
+        self.enterContext(confirmed_relay_wiring())
+        label = "IRMZ-100G"
         backend = test_live_treatment_validation.LiveTreatmentValidationTests().backend()
-        self.assertFalse(backend.validate_treatment_plan(("IRMZ-100G",)).ok)
-        backend._config.pulse_irm.backfield_enabled = True
-        backend.set_demag_step("IRMZ-100G")
-        plan = backend.pulse_treatment_records[-1].circuit.plan
+        self.assertFalse(backend.validate_treatment_plan((label,)).ok)
+        cfg = backend._config.pulse_irm
+        cfg.backfield_enabled = True
+        plan = plan_pulse_irm(parse_field_treatment(label).field_mT, "axial", cfg)
         self.assertEqual(plan.field_mT, -10)
         self.assertTrue(plan.backfield)
+        readiness = backend.validate_treatment_plan((label,))
+        self.assertFalse(readiness.ok)
+        self.assertIn("verified polarity route", readiness.blockers[0])
+        with self.assertRaisesRegex(HardwareError, "verified polarity route"):
+            backend.set_demag_step(label)
+        backend._pulse_irm.make_circuit.assert_not_called()
 
     def test_arm_peak_and_bias_have_independent_units_and_survive_execution(self):
         backend = test_live_treatment_validation.LiveTreatmentValidationTests().backend()

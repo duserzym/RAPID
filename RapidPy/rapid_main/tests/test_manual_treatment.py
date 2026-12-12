@@ -12,6 +12,7 @@ from rapid_main.manual_treatment import ManualArmTreatment
 from rapid_main.dialogs.irm_arm import IrmArmDialog
 from rapid_main.diagnostic_services import IrmArmNoCommBackend
 from tests import test_live_treatment_validation
+from tests.af_fakes import confirmed_relay_wiring
 
 
 class ManualTreatmentTests(unittest.TestCase):
@@ -73,6 +74,7 @@ class ManualTreatmentTests(unittest.TestCase):
         backend._arm_bias.set_bias_mT.assert_not_called()
 
     def test_manual_pulse_uses_actual_circuit_and_restores_axis(self):
+        self.enterContext(confirmed_relay_wiring())
         backend = self.backend()
         old_axis = backend._config.irm_arm.irm_axis
         with tempfile.TemporaryDirectory() as directory:

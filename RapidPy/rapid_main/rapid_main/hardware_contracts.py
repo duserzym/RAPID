@@ -1556,7 +1556,7 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
 
     def _plan_pulse_treatment(self,field, *, axis=None):
         from .pulse_irm import plan_pulse_irm
-        from .pulse_circuit import validate_pulse_bindings
+        from .pulse_circuit import pulse_relay_mask, validate_pulse_bindings
         from .pulse_treatment import pulse_motion_target
         axis = str(self._config.irm_arm.irm_axis if axis is None else axis).upper().strip()
         if axis.startswith("Z"):
@@ -1566,9 +1566,11 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         else:
             raise ValueError("Pulse IRM axis must be Z, X or Y.")
         cfg = self._config.pulse_irm
-        validate_pulse_bindings(cfg)
+        wiring = validate_pulse_bindings(cfg)
         pulse_motion_target(cfg,self._sample_height())
-        return plan_pulse_irm(field,coil,cfg),angle
+        plan = plan_pulse_irm(field,coil,cfg)
+        pulse_relay_mask(wiring, plan)
+        return plan, angle
 
     def _execute_pulse_treatment(self,field, *, axis=None):
         from .pulse_treatment import PulseTreatmentService,PulseTreatmentError

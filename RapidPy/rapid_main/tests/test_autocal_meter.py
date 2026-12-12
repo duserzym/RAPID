@@ -11,6 +11,7 @@ from rapid_main.autocal.meter import (
 from rapid_main.config import AppConfig
 from rapidpy_common.adwin_af import AdwinAFController, AdwinBoardConfig, AdwinError, AdwinRampRequest
 from rapidpy_common.gaussmeter import GaussmeterClient, GaussmeterReading, GaussmeterTimeoutError
+from tests.af_fakes import confirmed_relay_wiring
 
 
 class MeterTests(unittest.TestCase):
@@ -103,8 +104,11 @@ class MeterTests(unittest.TestCase):
 
 
 class MonitorCaptureTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(confirmed_relay_wiring())
+
     def test_capture_only_in_modes_two_and_three(self):
-        controller = Mock(board=AdwinBoardConfig(), _coil_limits=lambda _: (10., 10.))
+        controller = Mock(board=AdwinBoardConfig.for_station(), _coil_limits=lambda _: (10., 10.))
         controller._dll.ADB_Start.return_value = 0
         controller.get_par.side_effect = {4: 7, 5: 13, 6: 13, 7: 1, 8: 2}.__getitem__
         controller.get_fpar.return_value = 0.1

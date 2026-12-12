@@ -11,9 +11,13 @@ from rapid_main.pulse_irm import plan_pulse_irm
 from rapid_main.pulse_treatment import PulseTreatmentService, PulseTreatmentError
 from tests.test_pulse_circuit import circuit_config
 from tests.acquisition_fakes import FakeClock
+from tests.af_fakes import confirmed_relay_wiring
 
 
 class ZeroIrmTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(confirmed_relay_wiring())
+
     def fixture(self, coil="axial"):
         self.cfg = circuit_config(axial_calibrated=False, transverse_calibrated=False)
         self.log = []
@@ -68,7 +72,7 @@ class ZeroIrmTests(unittest.TestCase):
         service = self.fixture("transverse")
         record = self.execute(service)
         self.assertEqual(record.circuit.plan.fire_hold_s, 3)
-        self.assertIn(("relay", 19), self.log)
+        self.assertIn(("relay", 1 << 3), self.log)
         self.assertGreaterEqual(sum(self.clock.slept), 9)
 
     def test_direct_zero_without_load_lifecycle_fails_before_all_outputs(self):

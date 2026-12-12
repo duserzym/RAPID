@@ -22,7 +22,7 @@ from rapid_main.twin.producers import MotorFeedObserver
 from rapidpy_common.hardware import MotorAxisConfig
 
 from tests.acquisition_fakes import FakeRawSquidClient
-from tests.af_fakes import configured_af
+from tests.af_fakes import configured_af, confirmed_relay_wiring
 from tests.test_acquisition import _build_service, _stable_observations
 from tests import test_pulse_circuit as pulse_fixtures
 from tests import test_queue_hardware_backend as backend_fixtures
@@ -110,6 +110,7 @@ class TwinFeedTests(unittest.TestCase):
                          [alarm.code for alarm in render_state(snapshot, now_s=self.feed_clock()).alarms])
 
     def test_af_adapter_ramp_uses_effective_request_and_separates_off_proofs(self):
+        self.enterContext(confirmed_relay_wiring())
         cfg = configured_af()
         board = Mock()
         board.test_version.return_value = 91
@@ -169,6 +170,7 @@ class TwinFeedTests(unittest.TestCase):
                       [alarm.code for alarm in render_state(self.store.snapshot(), now_s=self.feed_clock()).alarms])
 
     def test_irm_fire_at_load_and_specimen_are_distinct_and_arm_is_requested(self):
+        self.enterContext(confirmed_relay_wiring())
         feed = self.feed(Source.IRM)
         fixture = pulse_fixtures.PulseCircuitTests()
         circuit = fixture.circuit([0] * 9 + [.5] * 4 + [0] * 3)
