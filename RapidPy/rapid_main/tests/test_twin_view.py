@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
@@ -248,13 +249,18 @@ class TwinViewTests(unittest.TestCase):
             self.app.processEvents()
             self.assertTrue(card.is_reflowed())
 
-            page.show()
-            page.resize(1080, 720)
-            self.app.processEvents()
-            self.assertFalse(page.is_stacked_narrow())
-            page.resize(720, 520)
-            self.app.processEvents()
-            self.assertTrue(page.is_stacked_narrow())
+            # The shared bounds guard otherwise fits both sizes to Qt's 800px offscreen desktop.
+            desktop = QtCore.QRect(0, 0, 1920, 1080)
+            with patch("rapidpy_common.ui._screen_area_for_widget", return_value=desktop):
+                page.show()
+                page.resize(1080, 720)
+                self.app.processEvents()
+                self.assertEqual(page.width(), 1080)
+                self.assertFalse(page.is_stacked_narrow())
+                page.resize(720, 520)
+                self.app.processEvents()
+                self.assertEqual(page.width(), 720)
+                self.assertTrue(page.is_stacked_narrow())
 
             # Required accessible names.
             self.assertEqual(card.accessibleName(), "Instrument twin summary")

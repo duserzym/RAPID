@@ -26,6 +26,10 @@ class NativeWorkerOwnershipTests(QueueLiftFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.load()
+        # Finish the coordinator's transfer from the pickup cup before acquisition.
+        with self.session.claim():
+            self.table.move_to_slot(self.session, self.geometry.hole_slot,
+                                    reference_verified=True, field_outputs_off_verified=True)
         self.backend._safety_store = self.session.child_store
         with self.session.claim(): self.backend.bind_specimen_geometry(self.session)
         self.backend._holder_store = SimpleNamespace(require_valid=lambda **kw: SimpleNamespace(

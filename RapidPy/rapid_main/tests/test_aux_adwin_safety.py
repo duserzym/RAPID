@@ -301,9 +301,18 @@ class AuxiliaryUiTests(DiagnosticFixture, unittest.TestCase):
                 self.app.processEvents()
                 self.assertLessEqual(window.width(), 736)
                 self.assertLessEqual(window.height(), 720)
-                self.assertEqual(window._compact_tabs.count(), 2)
-                self.assertIs(window._compact_tabs.widget(0), window._controls_scroll)
-                window._compact_tabs.setCurrentIndex(1)
-                self.app.processEvents()
-                self.assertTrue(window._plot_card.isVisible())
+                if isinstance(window, comms.AdwinCommsApp):
+                    window.show_control_tab('board')
+                    self.app.processEvents()
+                    for key, widget in (('controls', window._spin_board), ('plot', window._plot.viewport())):
+                        card = window._workspace.cards[key]
+                        self.assertTrue(card.isAncestorOf(widget))
+                        self.assertTrue(widget.isVisible(), key)
+                        self.assertTrue(widget.visibleRegion().contains(widget.rect().center()), key)
+                else:
+                    self.assertEqual(window._compact_tabs.count(), 2)
+                    self.assertIs(window._compact_tabs.widget(0), window._controls_scroll)
+                    window._compact_tabs.setCurrentIndex(1)
+                    self.app.processEvents()
+                    self.assertTrue(window._plot_card.isVisible())
                 window.close()

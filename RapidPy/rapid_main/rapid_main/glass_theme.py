@@ -284,6 +284,12 @@ QPushButton {{
     padding: 8px 13px;
     color: {TOKENS.ink};
 }}
+QDialog#glassDialog QPushButton {{
+    padding: 5px 6px;
+}}
+QDialog#glassDialog QPushButton:focus {{
+    padding: 4px 5px;
+}}
 QPushButton:hover {{
     background: rgba(255, 255, 255, 226);
     border-color: rgba(122, 2, 25, 105);
@@ -369,7 +375,7 @@ QLabel#valuePill, QLabel#valueMonospace, QLabel#readingDisplay {{
     border-radius: 10px;
 }}
 StepMonitorDialog QLabel#valuePill {{
-    padding: 6px 10px;
+    padding: 3px 10px;
 }}
 QHeaderView::section {{
     background: rgba(255, 255, 255, 205);
