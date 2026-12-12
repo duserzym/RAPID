@@ -558,8 +558,9 @@
         description: [
           "Intended as a pre-flight hardware validation app before running AF demagnetisation routines.",
           "Supports high-density captures and exportable plots for troubleshooting DAC/ADC timing and digital lines.",
-          "Coil relay presets follow the December 2026 station rewiring. Axial uses bits 0+1 and transverse uses bits 0+2 on the ADwin-light-16. The source update was tested with fakes.",
+          "On the Windows ADwin-light-16 station, use Relay Wiring Setup with amplifier drive off. Confirm both coil selections, test each IRM and unused output alone, and retest any unknown outputs before saving. The source workflow was tested with fakes.",
           "A source update tested with fakes caps sine loopback, direct DAC writes, and Self-Test at a configurable 1.0 V by default, with confirmation required for full-range jumpered loopback with the station cable unplugged.",
+          "Write DAC and the Self-Test DAC checks can run before wiring confirmation when the board reads all relays off. Before switching relays on, zero both DACs.",
           "The source update verifies outputs off at startup and close, recovers a responding board without rebooting it, and preserves manual relay and DAC settings until you clear them or start Self-Test or Sine Loopback. A board that reports it needs firmware can be booted with the configured BTL. These paths have been tested with fakes.",
           "The waveform controls in the source tree support cursor-centered time and voltage zoom, axis-specific pan and zoom, two-axis box zoom, and keyboard navigation. Use Fit, Home, or double-click to restore the full capture and automatic voltage scaling. The capture overview, 5 Periods, and sample readout work with the updated controls. Verified offscreen with synthetic captures.",
           "Firing history tags coils-off sine captures as ADwin loopback for comparison with amplifier and coil readback. The history integration has been tested with fakes."
@@ -575,6 +576,7 @@
           ["Dense-plot benchmark", "tools/bench_dense_plot.py", "https://github.com/duserzym/RAPID/blob/main/tools/bench_dense_plot.py"],
           ["Dependencies", "RapidPy/adwin_comms/requirements.txt", "https://github.com/duserzym/RAPID/blob/main/RapidPy/adwin_comms/requirements.txt"],
           ["User manual", "docs/adwin-comms-user-manual.md", "https://github.com/duserzym/RAPID/blob/main/docs/adwin-comms-user-manual.md"],
+          ["Relay wiring setup", "ADwin tester user manual", "https://github.com/duserzym/RAPID/blob/main/docs/adwin-comms-user-manual.md#relay-wiring-setup"],
           ["Loopback wiring (section 9.0)", "docs/adwin-comms-user-manual.md", "https://github.com/duserzym/RAPID/blob/main/docs/adwin-comms-user-manual.md#90-dac--adc-loopback-wiring-adwin-light-16"],
           ["ADwin manuals and pinouts", "docs/vendor/adwin", "https://github.com/duserzym/RAPID/tree/main/docs/vendor/adwin"],
           ["Firing history and fault isolation", "docs/design/af-firing-history.md", "https://github.com/duserzym/RAPID/blob/main/docs/design/af-firing-history.md"]
@@ -691,6 +693,7 @@
         notes: [
           "Uses the shared ADwin backend and shared RapidPy theming.",
           "From the RAPID checkout, run python RapidPy/rapidpy_common/af_history.py list to browse records, or use the export subcommand for CSV. The reader uses standard Python and opens no hardware.",
+          "The hardware panel shows shared relay wiring. Confirm it on the ADwin-light-16 in the tester before auto-tuning. The source update was tested with fakes.",
           "Auto-tuning requires matching ADwin station wiring and configured coil DAC limits. Acknowledge commissioning once per app session, and pair recorded firings with 908A peaks to build a transfer for operator review.",
           "On Windows, history defaults to %LOCALAPPDATA%/RAPID/af_history. Set RAPID_AF_HISTORY_DIR to use another local folder. RAPID_AF_HISTORY_DISABLED=1 skips routine recording; commissioning still records."
         ],
@@ -700,6 +703,30 @@
           ["Firing history design and reader", "docs/design/af-firing-history.md", "https://github.com/duserzym/RAPID/blob/main/docs/design/af-firing-history.md"],
           ["README", "RapidPy/af_tuner/README.md", "https://github.com/duserzym/RAPID/blob/main/RapidPy/af_tuner/README.md"]
         ]
+      },
+      "af-clip-test": {
+        title: "AF Clip Test",
+        status: "In Progress",
+        statusClass: "wip",
+        summary: "Board-timed AF clipping scans and waveform preview.",
+        placeholderIcon: "?",
+        facts: [["Backend", "ADwin-light-16"]],
+        description: ["Confirm the shared relay wiring in the ADwin tester before running a clipping scan. The source update was tested with fakes."],
+        launch: "python RapidPy/af_clip_test/main.py",
+        notes: ["Requires the ADwin driver on Windows for live scans."],
+        links: [["README", "RapidPy/af_clip_test/README.md", "https://github.com/duserzym/RAPID/blob/main/RapidPy/af_clip_test/README.md"]]
+      },
+      "settings-editor": {
+        title: "Settings Editor",
+        status: "In Progress",
+        statusClass: "wip",
+        summary: "Edit RAPID INI settings and review shared station relay wiring.",
+        placeholderIcon: "?",
+        facts: [["Module", "RapidPy/settings_editor"]],
+        description: ["Edit proposed relay roles offline, then confirm them on the station in the ADwin tester. The source update was tested with fakes."],
+        launch: "python RapidPy/settings_editor/main.py",
+        notes: [],
+        links: [["README", "RapidPy/settings_editor/README.md", "https://github.com/duserzym/RAPID/blob/main/RapidPy/settings_editor/README.md"]]
       },
       "changer-xy-control": {
         title: "Changer XY Control",
@@ -782,6 +809,7 @@
         notes: [
           "For integrated diagnostics, install RapidPy and launch rapid-main. In Hardware mode with the station INI and MCC Universal Library for Windows, open Diagnostics → Vacuum and choose Release / all vacuum outputs OFF. Secure any specimen independently before release.",
           "The action verifies MCC valve and pump OFF and can clear an interrupted vacuum stage. The queue still requires station recovery. PCI-DAS6030 bench verification is pending. With an empty rod and the station idle, use Diagnostics → Read Configured DAQ Channel to check AUX bits 5, 6 and 2 (DO-0-CH5, DO-0-CH6 and DO-0-CH2).",
+          "In rapid-main, Settings → AF Demag shows station relay wiring. Confirm wiring in the ADwin tester before live AF treatment or calibration. RAPID main loads confirmed changes when idle. The source update was tested with fakes.",
           "Desktop pilot in the integration source. In rapid-main, open Calibration Center → Automated calibration, or Diagnostics → AF Field Calibration. Choose AF coil curve or Verify AF curve, select axial or transverse, and review the plan before confirming the probe. No-Comm runs use simulated data. Applying an approved live curve saves settings and closes RAPID.",
           "The live AF calibration pilot requires signed-in operation, accepted ADwin and motor station settings, a mounted Hall probe and cooling. Select Hirst 908A (serial) and save the qualified probe and COM port in hirst_meter_profile in RAPID config.json. The Hirst integration has been tested with fakes and needs station qualification. USB peak acquisition awaits qualification. Live verification also requires the SHA-256 of the qualified ADwin process in af_demag.calibration_capture_sha256.",
           "The pilot records calibration and verification firings in AF history with the qualified peak meter reading. Live sweeps require the readback guard or an acknowledged commissioning session. Applying an approved curve installs the measured drive, monitor, and field calibration for the guard. The integration is tested with fakes.",

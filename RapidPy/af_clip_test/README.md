@@ -5,7 +5,7 @@ Python subsystem app modeled after the clipping-test half of `VB6/frmAFTuner`.
 ## Focus
 
 - VB6-style auto clipping test with ramp-up and ramp-down passes
-- Shared ADwin backend configuration with `af_tuner`. The hardware panel shows axial bits 0+1 (word 3) and transverse bits 0+2 (word 5) by default.
+- The hardware panel shows the shared station relay roles, words and confirmation. Use **Edit wiring...** to propose changes offline. Confirm in [Relay Wiring Setup](../../docs/adwin-comms-user-manual.md#relay-wiring-setup) on the Windows ADwin station before starting a clipping scan.
 - Sine-fit monitor amplitude plus residual RMS versus ramp voltage plotting
 - Highest-voltage waveform preview using the shared board-timed capture path
 - Save-back of active coil max ramp/max monitor limits into the shared AF tuner config

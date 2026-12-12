@@ -403,6 +403,9 @@ class AfTreatmentService:
                 raise ValueError("AF treatment requires sample and run identities.")
             if not self.adapter.is_connected():
                 raise RuntimeError("AF adapter is disconnected.")
+            require_wiring = getattr(type(self.adapter), "require_relay_wiring", None)
+            if require_wiring and any(item.ramp.field_mT > 0 for item in plan.passes):
+                require_wiring(self.adapter)
             cancelled()
             if self.cooler_enabled and any(item.ramp.field_mT > 0 for item in plan.passes):
                 phase("cooler_on", lambda: cooler.enter_context(self.adapter.cooling()))

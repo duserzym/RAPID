@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 from rapidpy_common.adwin_af import AdwinAFController, AdwinBoardConfig, AdwinRampRequest, AdwinError
+from rapidpy_common.relay_wiring import RelayWiring
 
 from rapid_main.af_treatment import (AfTreatmentService, AfTreatmentError,
     plan_af_treatment, plan_calibrated_af_ramp, write_af_treatment_record)
@@ -137,14 +138,18 @@ class AfTreatmentTests(unittest.TestCase):
 
     def controller(self):
         controller = object.__new__(AdwinAFController)
-        controller.board = AdwinBoardConfig()
+        controller.board = AdwinBoardConfig(wiring=RelayWiring().confirmed_in_tester())
         controller._dll = Mock()
         controller._dll.ADB_Start.return_value = 0
         controller._dll.ADB_Stop.return_value = 0
+        controller._dll.Set_DAC.return_value = 0
         for name in ("boot_board", "set_af_relays", "clear_all_processes", "load_process", "set_fpar", "set_par"):
             setattr(controller, name, Mock())
+        controller.set_af_relays.return_value = 3
+        controller.get_digout = Mock(return_value=3)
         controller._coil_limits = Mock(return_value=(10,10))
         controller.get_par = Mock(return_value=0)
+        controller._raise_if_error = Mock()
         return controller
 
     def request(self):

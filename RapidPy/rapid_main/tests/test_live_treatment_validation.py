@@ -1,8 +1,10 @@
 """Requests must fail before any live ramp or configuration mutation."""
 from contextlib import nullcontext
 from dataclasses import asdict
+import os
+import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from tests.af_fakes import configured_af
 from tests.acquisition_fakes import FakeClock, FakeMotorSerialClient
 from rapidpy_common.hardware import MotorAxisConfig
@@ -15,6 +17,14 @@ from rapid_main.hardware_contracts import HardwareError, QueueHardwareBackend
 
 
 class LiveTreatmentValidationTests(unittest.TestCase):
+    def setUp(self):
+        from rapidpy_common.relay_wiring import RelayWiring, save_relay_wiring
+
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, RAPID_STATION_DATA_DIR=directory))
+        save_relay_wiring(RelayWiring(("af_common", "axial", "transverse", "unused", "irm", "unused"))
+                          .confirmed_in_tester())
+
     def test_axial_and_maximum_af_labels_preserve_the_requested_field(self):
         for label in ("AF25", "AFZ25", "AFMAX25"):
             with self.subTest(label=label):

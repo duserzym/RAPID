@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import os
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest import mock
 
 from rapidpy_common.hardware import HardwareError, MotorAxisConfig, MotorTelemetry
+from rapidpy_common.relay_wiring import RelayWiring, save_relay_wiring
 
 from rapid_main.config import (
     AfDemagConfig,
@@ -43,6 +46,11 @@ from rapid_main.diagnostic_services import (
 
 
 class TestDiagnosticServices(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.dict(os.environ, RAPID_STATION_DATA_DIR=directory))
+        save_relay_wiring(RelayWiring().confirmed_in_tester())
+
     @staticmethod
     def _adwin_result() -> SimpleNamespace:
         return SimpleNamespace(

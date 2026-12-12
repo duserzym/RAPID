@@ -69,7 +69,7 @@ class QueueFieldOutputs:
             arm=asdict(self.arm.cfg)))
 
     def _validate_circuits(self):
-        validate_pulse_bindings(self.pulse.cfg)
+        validate_pulse_bindings(self.pulse.cfg, require_irm=False)
         cfg, arm = self.pulse.cfg, self.arm.cfg
         if (self.pulse.daq.board != cfg.board or self.pulse.relays.board.board_num != cfg.relay_board
                 or self.arm.controller.board != arm.arm_board

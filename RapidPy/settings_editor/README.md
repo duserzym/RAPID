@@ -11,6 +11,10 @@ RapidPy Settings Editor is a standalone operator tool for viewing and editing RA
 - Imports JSON back into the editor and writes it back out as INI
 - Captures the previous INI into an internal snapshot history before every save
 
+## Station relay wiring
+
+The station summary shows the six ADwin output roles, AF and IRM words, and confirmation details. **Edit wiring...** saves proposed roles to the shared station file and requires reconfirmation on the board. Legacy INI relay entries are retained for VB6 compatibility and can seed migration. Confirm the proposal in the [ADwin tester](../../docs/adwin-comms-user-manual.md#relay-wiring-setup).
+
 ## Versioning Behavior
 
 The editor uses an internal snapshot history instead of scattering timestamped `.bak` files beside the active INI.

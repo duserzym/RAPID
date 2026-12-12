@@ -4,6 +4,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 import json
 
+from rapidpy_common.adwin_af import AdwinAFController
 from rapidpy_common.hardware_safety import HardwareSafetyError
 from rapidpy_common.queue_safety import QueueSafetyStore, QueueWorkflowSession
 from .af_treatment import QueueRunCooler
@@ -106,8 +107,14 @@ class QueueNativeStartup:
         pulse = getattr(backend, '_pulse_irm', None)
         if pulse is None or not callable(getattr(pulse, 'make_circuit', None)):
             raise HardwareSafetyError('Original participating pulse cutoff circuitry is required before startup.')
-        fields = QueueFieldOutputs(getattr(backend._af_demag, '_controller', None),
-            pulse.make_circuit(), backend._arm_bias)
+        af = getattr(backend._af_demag, '_controller', None)
+        circuit = pulse.make_circuit()
+        if saved_profile is None:
+            # Refresh confirmed wiring before capturing the queue's fixed bindings.
+            for controller in (af, circuit.relays):
+                if isinstance(controller, AdwinAFController):
+                    controller.reload_confirmed_wiring(required=False, safety_path=backend._safety_store.path)
+        fields = QueueFieldOutputs(af, circuit, backend._arm_bias)
         if (asdict(fields.pulse.cfg) != asdict(backend._config.pulse_irm)
                 or asdict(fields.arm.cfg) != asdict(backend._config.irm_arm)):
             raise HardwareSafetyError('Restore the original accepted ARM and pulse configuration before startup.')

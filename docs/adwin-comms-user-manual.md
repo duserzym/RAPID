@@ -308,7 +308,7 @@ Recommended normal workflow:
 
 ## 8.2 Relay Test (Digital Outputs)
 
-This card controls the six ADwin-light-16 digital outputs. The station relay wiring changed on 2026-12-11.
+This card controls the six ADwin-light-16 digital outputs. Labels and presets follow the shared station wiring. The local wiring was verified on 2026-12-11.
 
 | Selection | Outputs high | Decimal word |
 |---|---|---:|
@@ -318,7 +318,21 @@ This card controls the six ADwin-light-16 digital outputs. The station relay wir
 
 Each preset writes the complete word and verifies its readback. Bits 3–5 are unused in the station wiring. Individual toggles let you check one output at a time while watching the relay-box LEDs. **Read State** queries the board and updates the toggles and Digout display.
 
-Manual relay and DAC commands preserve the other manually held outputs. **Recover Outputs Off** zeros both DACs and clears all relays. Self-Test and Sine Loopback verify that held outputs are off before starting. Sine Loopback keeps the relays off throughout capture.
+Before any nonzero relay write, the tester must have successfully set both DACs to 0 V since connecting or booting. It checks that all ten ADwin process slots are stopped or empty immediately before the write. **All Relays Off** remains available. **Recover Outputs Off** stops processes, zeros both DACs and clears all relays.
+
+With unconfirmed wiring, only the all-off word and individual bits are available. During the wizard's confirmation step, the tester can also switch on the proposed axial or transverse word. Nonzero direct DAC output, coil firing and output processes require confirmed wiring. The Sine Loopback test can run with digital outputs verified at zero. Direct ADC reads remain available.
+
+### Relay wiring setup
+
+1. Open **ADwin Communications Tester** on the Windows station with the ADwin-light-16 and its driver installed. Wait for **Board ready**. Set both DACs to 0 V, stop any sine capture, use the limited drive mode, and switch off amplifier drive at the instrument.
+2. In **Relay Test (Digital Outputs)**, select **Relay Wiring Setup...** and attest that amplifier drive is off. Keep the drive off throughout setup. The tester verifies the outputs are off before proceeding.
+3. Select **Identify each output**. Switch on each bit alone, watch the relay box, then assign Axial AF, Transverse AF, AF common, IRM, or Nothing. Choose **Not sure** if the observation is uncertain. The review lists which unknown bits you must retest before confirming. The tester switches each bit off and verifies the readback before continuing.
+4. Review each bit's role and the proposed output words. Select Axial AF and answer **Yes** only if the relay box shows the axial coil alone. Repeat for Transverse AF. Test each IRM bit alone and answer **Yes** only if it switches the IRM relay without switching an AF coil relay. Then test each unused bit alone and answer **No** to “Did any coil relay or LED change?” A failed check returns you to identification. The tester saves the wiring after every check passes and it verifies the outputs off. In confirmed wiring, unused bits may be on alone or with other unused bits.
+5. For an existing proposal, use **Confirm current wiring** to review its roles and repeat the coil, IRM, and unused-bit checks. The operator name is optional. The tester records the UTC confirmation time.
+
+**Cancel** discards the proposal and checks that outputs are off. If verification fails, choose **Retry** or **Close anyway (outputs NOT verified)**. Closing anyway is logged and leaves the tester in recovery status.
+
+On Windows, the shared file is `%LOCALAPPDATA%/RAPID/station/relay_wiring.json`. Existing masks provide an unconfirmed proposal. Offline edits in the other RAPID apps require live reconfirmation. RAPID main, AF Tuner and AF Clip Test load confirmed changes when idle. If the file changes during an unfinished tester operation, restore the original file or select **Force reboot** and use **Connect / Boot** with the original board and firmware. The tester must verify outputs off before it clears the pending operation.
 
 ## 8.3 Device # Diagnostics
 
@@ -398,6 +412,8 @@ Status line examples:
 ### Drive limit
 
 The tester starts in **Amplifier connected** mode on every launch. In **Direct DAC / ADC**, set **Amplifier cap** from 0.05 to 9.999 V. The default is 1.0 V, which is also used if the saved setting is missing or invalid. The cap applies to the sine peak amplitude and to both polarities of either direct DAC channel. Self-Test scales its ±5 V checks to the cap and marks the scaled points in the results.
+
+**Write DAC** and the Self-Test DAC loopback steps can drive within the selected limit before relay wiring is confirmed when the board reads back all relays off. Zero both DACs before switching relays on.
 
 For a jumpered bench test with the station cable unplugged and the amplifier disconnected or switched off, select **Loopback only - full range (amplifier unplugged)** and confirm **Use full range**. This allows up to 9.999 V of sine amplitude and ±10 V on a direct DAC write. The mode stays visible above the controls. If a held DAC output exceeds a newly selected cap, the tester verifies the outputs off before applying the change.
 

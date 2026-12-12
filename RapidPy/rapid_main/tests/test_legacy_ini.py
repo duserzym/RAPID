@@ -1,24 +1,27 @@
 """Tests for VB6 legacy INI import migration."""
 from __future__ import annotations
 
+import os
 import sys
 import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from rapid_main.config import AppConfig
 from rapid_main.legacy_ini import import_vb6_ini
+from rapidpy_common.relay_wiring import load_relay_wiring
 
 
 class TestLegacyIniImport(unittest.TestCase):
-    def test_af_relay_masks_round_trip_from_editor_ini_and_json(self):
+    def test_legacy_relay_masks_seed_only_the_shared_unconfirmed_wiring(self):
         from settings_editor.settings_editor.app import (
             document_from_json_payload, document_to_json_payload, load_ini_document, save_ini_document,
         )
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, RAPID_STATION_DATA_DIR=directory):
             path = Path(directory) / "station.ini"
             path.write_text("[Channels]\nAFAxialRelay=DO-1-CH4\nAFTransRelay=DO-1-CH5\nIRMRelay=DO-1-CH0\n")
             cfg = AppConfig()
@@ -28,9 +31,10 @@ class TestLegacyIniImport(unittest.TestCase):
 
             document = load_ini_document(path)
             entries = {entry.key: entry for entry in document.sections[0].entries}
-            self.assertEqual(entries["AFAxialRelayMask"].value, "3")
-            self.assertEqual(entries["AFTransRelayMask"].value, "5")
-            entries["AFAxialRelayMask"].value = "17"
+            self.assertNotIn("AFAxialRelayMask", entries)
+            self.assertNotIn("AFTransRelayMask", entries)
+            path.write_text(path.read_text() + "AFAxialRelayMask=17\nAFTransRelayMask=5\n")
+            document = load_ini_document(path)
             payload = json.loads(json.dumps(document_to_json_payload(document)))
             save_ini_document(document_from_json_payload(payload), path)
             import_vb6_ini(cfg, path)
@@ -38,9 +42,11 @@ class TestLegacyIniImport(unittest.TestCase):
             cfg.save(saved)
             cfg = AppConfig.load(saved)
             self.assertEqual((cfg.af_demag.axial_relay_mask, cfg.af_demag.transverse_relay_mask), (17, 5))
-            saved.write_text(json.dumps({"af_demag": {"axial_relay_bit": 4, "transverse_relay_bit": 5}}))
+            self.assertNotIn("axial_relay_mask", json.loads(saved.read_text())["af_demag"])
+            self.assertFalse(load_relay_wiring().confirmed)
+            saved.write_text(json.dumps({"af_demag": {"axial_relay_mask": 3, "transverse_relay_mask": 5}}))
             cfg = AppConfig.load(saved)
-            self.assertEqual((cfg.af_demag.axial_relay_mask, cfg.af_demag.transverse_relay_mask), (3, 5))
+            self.assertEqual((cfg.af_demag.axial_relay_mask, cfg.af_demag.transverse_relay_mask), (17, 5))
 
     def test_import_from_paleomag_v3_ini(self) -> None:
         ini_path = Path(__file__).resolve().parents[3] / "VB6" / "settings" / "Paleomag_v3.INI"

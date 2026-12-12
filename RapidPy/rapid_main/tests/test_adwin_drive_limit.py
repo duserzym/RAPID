@@ -17,11 +17,13 @@ from PySide6.QtTest import QTest
 
 from adwin_comms import app as comms
 from tests.test_aux_adwin_safety import DiagnosticFixture
+from rapidpy_common.relay_wiring import RelayWiring
 
 
 class DriveLimitTests(DiagnosticFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
+        self.ctrl.board.wiring = RelayWiring().confirmed_in_tester()
         self.app = comms.QtWidgets.QApplication.instance() or comms.QtWidgets.QApplication([])
         original_font = self.app.font()
         font_path = Path("C:/Windows/Fonts/segoeui.ttf")
@@ -166,6 +168,7 @@ class DriveLimitTests(DiagnosticFixture, unittest.TestCase):
         self.assertIsNone(self.store.pending())
 
     def test_self_test_uses_both_capped_polarities_and_records_plan(self):
+        self.ctrl.set_af_relays.side_effect = {"axial": 3, "transverse": 5, "off": 0}.__getitem__
         voltage = 0.0
 
         def set_voltage(_, value):

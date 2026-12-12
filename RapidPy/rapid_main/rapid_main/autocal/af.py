@@ -8,6 +8,7 @@ from statistics import mean, stdev
 from rapid_main.af_treatment import plan_af_calibration_ramp, plan_calibrated_af_ramp
 from rapid_main.config import AfDemagConfig
 from rapid_main.transverse_scan import calibration_drive_points
+from rapidpy_common.relay_wiring import load_relay_wiring
 
 from .model import (
     ActiveCurve, AfPoint, CalibrationPreconditionError, CurveFit, CurveProposal,
@@ -77,6 +78,10 @@ def station_profile(config, request, cap, identity):
     }
     if request.meter_choice == MeterChoice.HIRST_SERIAL and config.hirst_meter_profile:
         profile["hirst_meter_profile"] = config.hirst_meter_profile
+    try:
+        profile["relay_wiring"] = load_relay_wiring(asdict(config.af_demag)).to_dict()
+    except ValueError:
+        profile["relay_wiring"] = None
     return profile
 
 

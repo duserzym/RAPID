@@ -11,7 +11,7 @@ Python subsystem app modeled after `VB6/frmAFTuner.frm`.
 - Board-timed dense firing capture for clip / waveform inspection
 - Lightweight dual-plot panel for waveform and sweep response review
 - Runtime-configurable ADWIN board/process parameters
-- Six-bit relay masks in the hardware panel. Station defaults select axial with bits 0+1 (word 3) and transverse with bits 0+2 (word 5).
+- The hardware panel shows the shared station relay roles, words and confirmation. Use **Edit wiring...** to propose changes offline. Confirm in [Relay Wiring Setup](../../docs/adwin-comms-user-manual.md#relay-wiring-setup) on the Windows ADwin station before firing or auto-tuning.
 - Coil-specific max ramp/monitor limits fed directly into ADWIN `FPAR` settings
 - Website-style AF tuner icon generated from `tools/generate_icon.py`
 

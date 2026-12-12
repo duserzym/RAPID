@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from rapidpy_common.af_relay_settings import AXIAL_RELAY_MASK, TRANSVERSE_RELAY_MASK, station_relay_masks
+from rapidpy_common.relay_wiring import load_relay_wiring, preserve_relay_migration
 
 
 CONFIG_BACKUP_SCHEMA = "rapidpy.config.backup.v1"
@@ -552,7 +553,12 @@ class AppConfig:
     def save(self, path: Path | str | None = None) -> None:
         """Save config to *path* (or ``default_path()``)."""
         p = Path(path) if path else self.default_path()
-        _atomic_write_json(p, asdict(self))
+        payload = asdict(self)
+        preserve_relay_migration(payload["af_demag"])
+        for section in ("af_demag", "pulse_irm"):
+            for name in ("axial_relay_mask", "transverse_relay_mask", "irm_relay_bit"):
+                payload[section].pop(name, None)
+        _atomic_write_json(p, payload)
 
     # ── Internal helpers ──────────────────────────────────────────────────────
 
@@ -564,9 +570,17 @@ class AppConfig:
             filtered = {k: v for k, v in src.items() if k in known}
             return dc_class(**filtered)
 
+        relay_settings = d.get("af_demag", {})
+        try:
+            wiring = load_relay_wiring(relay_settings)
+            axial, transverse = wiring.axial_mask, wiring.transverse_mask
+        except ValueError:
+            axial, transverse = station_relay_masks(relay_settings)
+
         def relay_config(dc_class, src):
-            axial, transverse = station_relay_masks(src)
-            return _merge(dc_class, dict(src, axial_relay_mask=axial, transverse_relay_mask=transverse))
+            src = dict(src, axial_relay_mask=axial, transverse_relay_mask=transverse)
+            src.pop("irm_relay_bit", None)
+            return _merge(dc_class, src)
 
         profile = d.get("twin_display", {})
         twin_display = _merge(TwinDisplayConfig, profile) if isinstance(profile, dict) else TwinDisplayConfig()

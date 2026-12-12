@@ -1,5 +1,6 @@
 """Original native startup with injected DLLs and serial transports only."""
 import copy
+import os
 import unittest
 from unittest.mock import patch
 
@@ -9,8 +10,10 @@ from rapid_main.pulse_circuit import PulseCircuit
 from rapid_main.queue_command_worker import QueueCommandWorker
 from rapid_main.queue_restart import QueueRestartRecovery
 from rapid_main.queue_startup import QueueNativeStartup
+from rapidpy_common.adwin_af import AdwinBoardConfig
 from rapidpy_common.hardware_safety import HardwareSafetyError
 from rapidpy_common.queue_safety import QueueWorkflowSession
+from rapidpy_common.relay_wiring import RelayWiring, save_relay_wiring
 from tests import test_queue_backend_coordinator as backend_fixture
 from tests.test_queue_vacuum import SerialInterface
 
@@ -159,6 +162,21 @@ class QueueStartupTests(QueueStartupFixture, unittest.TestCase):
         self.assertEqual(set(state['profile']['stage_profiles']),
             {'motion', 'vacuum', 'field_outputs', 'acquisition', 'af', 'arm', 'pulse', 'rrm'})
         self.assertIs(self.backend._safety_store, startup.session.child_store)
+
+    def test_prepare_refreshes_confirmed_wiring_and_queue_recovery_requires_the_same_file(self):
+        self.enterContext(patch.dict(os.environ, RAPID_STATION_DATA_DIR=str(self.store.path.parent)))
+        self.af.board = AdwinBoardConfig.for_station()
+        wiring = RelayWiring(("af_common", "axial", "transverse", "irm", "unused", "unused")).confirmed_in_tester()
+        save_relay_wiring(wiring)
+        before = list(self.commands)
+        startup = self.prepare()
+        profile = startup.session.store.read()["profile"]
+        self.assertEqual(profile["stage_profiles"]["pulse"]["relay_wiring"], wiring.to_dict())
+        self.assertEqual(self.commands, before)
+        save_relay_wiring(RelayWiring().confirmed_in_tester())
+        with self.assertRaisesRegex(HardwareSafetyError, r"relay_wiring.json.*Saved roles:.*bit 3=irm.*Current roles:.*bit 3=unused.*RAPID main") as caught:
+            startup.session.store.pending(profile)
+        self.assertNotIn("reboot", str(caught.exception))
 
     def test_restart_verifies_cooler_off_for_a_legacy_pending_treatment(self):
         daq, events = self.use_cooler()

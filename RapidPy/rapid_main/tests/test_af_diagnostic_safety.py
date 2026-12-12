@@ -12,6 +12,7 @@ from rapidpy_common.af_diagnostic_safety import (
     af_diagnostic_operation, recover_af_diagnostic, recover_af_diagnostic_by_boot, station_profile,
 )
 from rapidpy_common.hardware_safety import HardwareSafetyStore, HardwareSafetyError
+from rapidpy_common.relay_wiring import RelayWiring, save_relay_wiring
 from rapid_main.hardware_contracts import QueueHardwareBackend
 from rapid_main.config import AppConfig
 
@@ -29,6 +30,17 @@ class AfDiagnosticFixture:
 
 
 class AfDiagnosticSafetyTests(AfDiagnosticFixture, unittest.TestCase):
+    def test_older_profile_allows_off_only_recovery_on_same_board_and_masks(self):
+        board = station_profile(self.controller)["adwin_board"]
+        for key in ("wiring", "station_bound", "wiring_error"):
+            board.pop(key)
+        profile = {"adwin_board": board, "limits": asdict(self.controller.limits)}
+        self.store.begin("af_diagnostic", self.operation, profile)
+        self.controller.board = AdwinBoardConfig(wiring=RelayWiring().confirmed_in_tester())
+        recover_af_diagnostic(self.controller, store=self.store)
+        self.controller.recover_safe_field.assert_called_once_with()
+        self.assertIsNone(self.store.pending())
+
     def test_latch_exists_before_diagnostic_output_and_verified_cleanup_clears(self):
         with af_diagnostic_operation(self.controller, self.operation, store=self.store):
             self.assertEqual(HardwareSafetyStore(self.path).pending()["family"], "af_diagnostic")
@@ -191,6 +203,8 @@ class AfTunerWorkerSafetyTests(AfDiagnosticFixture, unittest.TestCase):
         self.environment = patch.dict(os.environ, {"RAPID_SAFETY_STATE": str(self.path)})
         self.environment.start()
         self.addCleanup(self.environment.stop)
+        self.enterContext(patch.dict(os.environ, RAPID_STATION_DATA_DIR=self.directory.name))
+        save_relay_wiring(RelayWiring().confirmed_in_tester())
         factory = patch.object(tuner, "AdwinAFController", return_value=self.controller)
         self.controller_factory = factory.start()
         self.addCleanup(factory.stop)
@@ -256,7 +270,8 @@ class AfTunerWorkerSafetyTests(AfDiagnosticFixture, unittest.TestCase):
         self.assertIsNone(self.store.pending())
 
     def test_capture_journals_before_relay_and_cleans_before_ready_signal(self):
-        worker = self.capture(backend=self.tuner.BackendConfig(axial_relay_mask=17, trans_relay_mask=5))
+        save_relay_wiring(RelayWiring.from_masks(17, 5).confirmed_in_tester())
+        worker = self.capture()
         self.observe(worker)
         ready = []
         worker.capture_ready.connect(lambda *_: ready.append(self.store.pending()))
@@ -317,7 +332,7 @@ class AfTunerWorkerSafetyTests(AfDiagnosticFixture, unittest.TestCase):
     def fake_window(self):
         from types import SimpleNamespace
         backend = self.tuner.BackendConfig(process_file="sineout.T91")
-        return SimpleNamespace(_backend_config=backend, _ctrl=None, _connected=False, _last_version=0,
+        return SimpleNamespace(_backend_config=backend, _ctrl=None, _worker=None, _connected=False, _last_version=0,
                                _build_backend_from_widgets=lambda: backend, _runtime_limits=lambda: AdwinCoilLimits(),
                                _active_coil_name=lambda: "axial", _set_backend_status=Mock(), _append=Mock(),
                                _update_comm_snapshot=Mock(), _set_comm_summary=Mock(), _set_relay_status=Mock())
@@ -336,12 +351,18 @@ class AfTunerWorkerSafetyTests(AfDiagnosticFixture, unittest.TestCase):
     def test_ui_relay_test_returns_outputs_off_and_preserves_readback(self):
         window = self.fake_window()
         window._ctrl = self.controller
-        self.controller.set_af_relays.return_value = 3
-        self.controller.get_digout.return_value = 3
+        board = self.tuner._ramp_board(window._backend_config)
+        self.controller.board = board
+        save_relay_wiring(RelayWiring.from_masks(17, 5).confirmed_in_tester())
+        self.controller.set_af_relays.return_value = 17
+        self.controller.get_digout.return_value = 17
         self.tuner.MainWindow._apply_relays(window)
-        self.controller.recover_safe_field.assert_called_once()
+        self.assertIsNot(self.controller.board, board)
+        self.assertEqual(board.axial_relay_mask, 3)
+        self.assertEqual(self.controller.board.axial_relay_mask, 17)
+        self.assertEqual(self.controller.recover_safe_field.call_count, 2)
         window._update_comm_snapshot.assert_called_once_with(log_result=False, relay_word=0)
-        self.assertEqual(self.store.read()["record"]["observations"], [{"selected_relay_word": 3}])
+        self.assertEqual(self.store.read()["record"]["observations"], [{"selected_relay_word": 17}])
 
     def test_ui_close_waits_for_active_worker_cleanup_without_thread_termination(self):
         from types import SimpleNamespace

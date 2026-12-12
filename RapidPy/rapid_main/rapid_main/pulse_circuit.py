@@ -6,7 +6,8 @@ import math
 import time
 import uuid
 
-from rapidpy_common.af_relay_settings import valid_relay_masks
+from rapidpy_common.adwin_af import AdwinAFController, AdwinBoardConfig
+from rapidpy_common.relay_wiring import load_relay_wiring, require_confirmed_wiring
 
 from .twin.model import Channel, FieldKind, FieldPhase, ValueKind
 from .twin.producers import field_event, scope, pin_epoch
@@ -14,16 +15,16 @@ from .twin.producers import field_event, scope, pin_epoch
 from .pulse_irm import plan_pulse_irm
 
 
-def validate_pulse_bindings(cfg):
+def validate_pulse_bindings(cfg, *, require_irm=True):
     integers = (cfg.board,cfg.dac_channel,cfg.capacitor_adc_channel,cfg.voltage_range,
                 cfg.digital_port,cfg.fire_bit,cfg.trim_bit,cfg.relay_board)
     if any(not isinstance(value,int) or isinstance(value,bool) or value < 0 for value in integers):
         raise ValueError("Pulse IRM MCC/ADwin boards and channels must be explicitly configured.")
-    if not valid_relay_masks(cfg.axial_relay_mask, cfg.transverse_relay_mask):
-        raise ValueError("Pulse coil relay masks must be distinct integer output words in 1..63.")
-    bit = cfg.irm_relay_bit
-    if type(bit) is not int or not 0 <= bit <= 5 or (1 << bit) & (cfg.axial_relay_mask | cfg.transverse_relay_mask):
-        raise ValueError("Pulse IRM requires an explicitly configured relay bit outside the AF coil masks.")
+    wiring = load_relay_wiring() if require_irm else None
+    if require_irm:
+        if not wiring.irm_mask:
+            raise ValueError("Pulse IRM is disabled until an IRM relay is assigned in Relay Wiring Setup.")
+        require_confirmed_wiring(wiring)
     if cfg.fire_bit == cfg.trim_bit:
         raise ValueError("Pulse fire and trim must use distinct MCC output bits.")
     if any(not math.isfinite(float(value)) or value <= 0 for value in
@@ -36,6 +37,7 @@ def validate_pulse_bindings(cfg):
             raise ValueError("Enabled pulse temperature channels must be configured.")
         if not all(math.isfinite(float(value)) for value in (cfg.temperature_slope,cfg.temperature_offset,cfg.temperature_hot_c)) or cfg.temperature_slope<=0:
             raise ValueError("Enabled pulse temperature sensors require finite calibration and a positive slope.")
+    return wiring
 
 
 @dataclass(frozen=True)
@@ -80,12 +82,27 @@ class PulseCircuitError(RuntimeError):
 class PulseCircuit:
     simulated = False
 
-    def __init__(self,cfg,daq,relays,*,should_cancel=None,sleep=time.sleep,monotonic=time.monotonic,clock=None, twin_feed=None):
+    def __init__(self,cfg,daq,relays,*,should_cancel=None,sleep=time.sleep,monotonic=time.monotonic,clock=None,
+                 twin_feed=None,safety_path=None):
         self._twin_feed = twin_feed
         self.cfg,self.daq,self.relays = cfg,daq,relays
+        self._safety_path = safety_path
         self.should_cancel = should_cancel or (lambda:False)
         self.sleep,self.monotonic = sleep,monotonic
         self.clock = clock or (lambda:datetime.now(timezone.utc))
+
+    def pulse_relay_word(self, plan):
+        wiring = validate_pulse_bindings(self.cfg)
+        if plan.backfield:
+            raise ValueError("Backfield IRM requires a verified polarity route. Relay Wiring Setup has no polarity role.")
+        if isinstance(self.relays, AdwinAFController):
+            self.relays.reload_confirmed_wiring(safety_path=self._safety_path)
+        board = getattr(self.relays, "board", None)
+        if isinstance(board, AdwinBoardConfig) and board.relay_wiring() != wiring:
+            raise ValueError("Pulse IRM requires the confirmed station relay wiring on the ADwin controller.")
+        if isinstance(self.relays, AdwinAFController):
+            self.relays.verify_relay_setup_ready(require_zero=False)
+        return wiring.irm_mask
 
     @pin_epoch
     def recover_safe_state(self,*,sample_id,run_id,clear_relays=True):
@@ -109,7 +126,7 @@ class PulseCircuit:
                 errors.append(f"{name}: {exc}")
                 return None
         try:
-            validate_pulse_bindings(self.cfg)
+            validate_pulse_bindings(self.cfg, require_irm=False)
             if not math.isfinite(self.cfg.feedback_v_per_capacitor_v) or self.cfg.feedback_v_per_capacitor_v <= 0:
                 raise ValueError("Capacitor feedback calibration is required for discharge recovery.")
         except Exception as exc:
@@ -235,7 +252,7 @@ class PulseCircuit:
         configuration_json = ""
         try:
             configuration_json = json.dumps(asdict(self.cfg),allow_nan=False,sort_keys=True)
-            validate_pulse_bindings(self.cfg)
+            word = self.pulse_relay_word(plan)
             if plan_pulse_irm(plan.field_mT,plan.coil,self.cfg) != plan:
                 raise ValueError("Pulse calibration changed after planning.")
             if plan.operation == "zero_field" and position_for_pulse is None:
@@ -251,10 +268,9 @@ class PulseCircuit:
             phase("charge_zero",lambda:voltage(0))
             phase("initial_trim",lambda:trim(True))
             phase("initial_discharge",discharge)
-            phase("relay_boot",self.relays.boot_board)
-            # IRM axial selects the transverse relay HIGH, and vice versa.
-            coil_mask = self.cfg.transverse_relay_mask if plan.coil == "axial" else self.cfg.axial_relay_mask
-            word = coil_mask | (0 if plan.backfield else 1 << self.cfg.irm_relay_bit)
+            boot = (self.relays.boot_for_relay_selection if isinstance(self.relays, AdwinAFController)
+                    else self.relays.boot_board)
+            phase("relay_boot",boot)
             phase("relay_select",lambda:self.relays.set_digout(word))
             actual = phase("relay_readback",self.relays.get_digout)
             if actual != word:

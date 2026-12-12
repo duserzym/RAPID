@@ -3,7 +3,7 @@ from __future__ import annotations
 import csv
 import json
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -18,8 +18,9 @@ def _bootstrap_common_imports() -> None:
 
 
 _bootstrap_common_imports()
-from rapidpy_common.af_relay_settings import AXIAL_RELAY_MASK, TRANSVERSE_RELAY_MASK, station_relay_masks
-from rapidpy_common.af_relay_widget import RelayMaskControl
+from rapidpy_common.af_relay_settings import relay_migration_settings
+from rapidpy_common.af_relay_widget import RelayWiringSummary
+from rapidpy_common.relay_wiring import preserve_relay_migration
 from rapidpy_common.adwin_af import (  # noqa: E402
     AdwinAFController,
     AdwinBoardConfig,
@@ -449,8 +450,7 @@ class BackendConfig:
     process_file: str = ""
     ramp_dac_chan: int = 1
     monitor_adc_chan: int = 1
-    axial_relay_mask: int = AXIAL_RELAY_MASK
-    trans_relay_mask: int = TRANSVERSE_RELAY_MASK
+    legacy_relay_settings: dict = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -505,11 +505,10 @@ def _copy_config(obj):
 
 
 def _ramp_board(backend):
-    return AdwinBoardConfig(
-        board_num=backend.board_num, bin_folder=backend.bin_folder, boot_file=backend.boot_file,
+    return AdwinBoardConfig.for_station(
+        legacy=backend.legacy_relay_settings, board_num=backend.board_num, bin_folder=backend.bin_folder, boot_file=backend.boot_file,
         process_file=backend.process_file or _default_process_file(), ramp_dac_chan=backend.ramp_dac_chan,
-        monitor_adc_chan=backend.monitor_adc_chan, axial_relay_mask=backend.axial_relay_mask,
-        trans_relay_mask=backend.trans_relay_mask,
+        monitor_adc_chan=backend.monitor_adc_chan,
     )
 
 
@@ -523,7 +522,7 @@ def load_dataclass(path: Path, cls):
             if key in data:
                 defaults[key] = data[key]
         if cls is BackendConfig:
-            defaults['axial_relay_mask'], defaults['trans_relay_mask'] = station_relay_masks(data)
+            defaults["legacy_relay_settings"] = relay_migration_settings(data)
         return cls(**defaults)
     except (OSError, json.JSONDecodeError, TypeError):
         return cls()
@@ -531,8 +530,10 @@ def load_dataclass(path: Path, cls):
 
 def save_dataclass(path: Path, obj) -> None:
     try:
-        path.write_text(json.dumps(asdict(obj), indent=2, sort_keys=True), encoding="utf-8")
-    except OSError:
+        payload = asdict(obj)
+        preserve_relay_migration(payload.pop("legacy_relay_settings", None))
+        path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    except (OSError, ValueError, RuntimeError):
         return
 
 
@@ -574,6 +575,7 @@ class AutoTuneWorker(QtCore.QObject):
 
     def prepare(self, confirm=None):
         board = _ramp_board(self._backend)
+        board.require_confirmed_wiring()
         duration_s = max(float(self._hold_ms) / 1000.0, 0.001)
         slope = self._ramp_peak_v / duration_s
         if not (0 < self._low <= self._high and self._step > 0 and self._low + self._step > self._low):
@@ -699,6 +701,7 @@ class DenseCaptureWorker(QtCore.QObject):
 
     def prepare(self, confirm=None):
         board = _ramp_board(self._backend)
+        board.require_confirmed_wiring()
         guard = accepted_guard(load_guard_station(board), self._coil, self._freq_hz, session=self._commissioning)
         if isinstance(guard, AfCommissioningGuard):
             guard.require_acknowledgement(confirm)
@@ -1364,15 +1367,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self._configure_spinbox(self.monitor_chan, accessible_name="Monitor ADC channel number")
         self.monitor_chan.setMinimumWidth(72)
 
-        self.axial_relay_mask = RelayMaskControl("Axial", AXIAL_RELAY_MASK)
-        self.trans_relay_mask = RelayMaskControl("Transverse", TRANSVERSE_RELAY_MASK)
+        self.relay_wiring = RelayWiringSummary(legacy=self._backend_config.legacy_relay_settings)
 
         num_grid.addWidget(self._labeled_field("Board #", self.board_num), 0, 0)
         num_grid.addWidget(self._labeled_field("Ramp DAC Chan", self.ramp_chan), 0, 1)
         num_grid.addWidget(self._labeled_field("Monitor ADC Chan", self.monitor_chan), 0, 2)
         layout.addLayout(num_grid)
-        layout.addWidget(self.axial_relay_mask)
-        layout.addWidget(self.trans_relay_mask)
+        layout.addWidget(self.relay_wiring)
 
         self.bin_folder = QtWidgets.QLineEdit()
         self.bin_folder.setPlaceholderText("ADwin Bin / BTL directory")
@@ -1845,8 +1846,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.process_file.setText(self._backend_config.process_file or _default_process_file())
         self.ramp_chan.setValue(self._backend_config.ramp_dac_chan)
         self.monitor_chan.setValue(self._backend_config.monitor_adc_chan)
-        self.axial_relay_mask.setValue(self._backend_config.axial_relay_mask)
-        self.trans_relay_mask.setValue(self._backend_config.trans_relay_mask)
+        self.relay_wiring.refresh()
         self._refresh_telemetry()
 
     def _build_backend_from_widgets(self) -> BackendConfig:
@@ -1858,8 +1858,7 @@ class MainWindow(QtWidgets.QMainWindow):
             process_file=process_path,
             ramp_dac_chan=self.ramp_chan.value(),
             monitor_adc_chan=self.monitor_chan.value(),
-            axial_relay_mask=self.axial_relay_mask.value(),
-            trans_relay_mask=self.trans_relay_mask.value(),
+            legacy_relay_settings=self._backend_config.legacy_relay_settings,
         )
 
     def _set_coil_locked(self, locked: bool, announce: bool = True) -> None:
@@ -1917,7 +1916,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         try:
             controller = AdwinAFController(
-                board=AdwinBoardConfig(**asdict(self._backend_config)),
+                board=_ramp_board(self._backend_config),
                 limits=self._runtime_limits(),
             )
             try:
@@ -1995,13 +1994,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self._append("Saved ADwin backend settings.")
 
     def _apply_relays(self) -> None:
+        # TODO: Move relay writes and settle waits to a worker.
         if self._ctrl is None:
             self._connect_backend()
             if self._ctrl is None:
                 return
         try:
-            self._ctrl.board = AdwinBoardConfig(**asdict(self._build_backend_from_widgets()))
+            self._ctrl.reload_confirmed_wiring(operation_active=self._worker is not None)
+            board = _ramp_board(self._build_backend_from_widgets())
+            board.require_confirmed_wiring()
+            if board != self._ctrl.board:
+                self._ctrl.board = board
             with af_diagnostic_operation(self._ctrl, {"action": "relay_test", "coil": self._active_coil_name()}) as observations:
+                self._ctrl.recover_safe_field()
                 relay_word = self._ctrl.set_af_relays(self._active_coil_name(), one_chan_on=True)
                 if self._ctrl.get_digout() != relay_word:
                     raise RuntimeError("Selected coil relay readback did not match.")

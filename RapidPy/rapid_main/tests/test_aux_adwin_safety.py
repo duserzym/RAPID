@@ -12,6 +12,7 @@ from rapidpy_common.adwin_af import (AdwinAFController, AdwinBoardConfig, AdwinC
                                      AdwinDenseCaptureResult, AdwinError, validate_dense_capture_request)
 from rapidpy_common.af_diagnostic_safety import ManualAdwinDiagnostic
 from rapidpy_common.hardware_safety import HardwareSafetyStore, HardwareSafetyError
+from rapidpy_common.relay_wiring import RelayWiring, save_relay_wiring
 from af_clip_test import app as clip
 from adwin_comms import app as comms
 
@@ -21,7 +22,8 @@ class DiagnosticFixture:
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.path = Path(self.directory.name) / 'safety.json'
-        self.env = patch.dict(os.environ, RAPID_SAFETY_STATE=str(self.path))
+        self.env = patch.dict(os.environ, RAPID_SAFETY_STATE=str(self.path),
+                              RAPID_STATION_DATA_DIR=self.directory.name)
         self.env.start()
         self.addCleanup(self.env.stop)
         self.store = HardwareSafetyStore(self.path)
@@ -94,7 +96,8 @@ class AuxiliaryWorkerTests(DiagnosticFixture, unittest.TestCase):
 
     def test_full_clipping_range_and_zero_baseline_cleanup_before_success(self):
         config = clip.ClipTestConfig(scan_points=3)
-        backend = clip.BackendConfig(axial_relay_mask=3, trans_relay_mask=17)
+        save_relay_wiring(RelayWiring.from_masks(3, 17).confirmed_in_tester())
+        backend = clip.BackendConfig()
         worker = clip.AutoClipWorker(backend, self.ctrl.limits, 'transverse', config)
         results, settled, failed = [], [], []
         worker.result_ready.connect(lambda result: (self.assertIsNone(self.store.pending()), results.append(result)))
@@ -255,6 +258,7 @@ class AuxiliaryUiTests(DiagnosticFixture, unittest.TestCase):
         self.app.processEvents()
 
     def test_manual_outputs_lock_station_settings_and_reset_releases(self):
+        self.ctrl.board.wiring = RelayWiring().confirmed_in_tester()
         window = self.make_comms()
         window._spin_dac_v.setValue(0.5)
         window._write_dac()

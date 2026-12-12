@@ -17,8 +17,8 @@ def _bootstrap_common_imports() -> None:
 
 
 _bootstrap_common_imports()
-from rapidpy_common.af_relay_settings import RELAY_MASK_KEYS, station_relay_masks  # noqa: E402
-from rapidpy_common.af_relay_widget import RelayMaskControl  # noqa: E402
+from rapidpy_common.af_relay_settings import RELAY_MASK_KEYS, LEGACY_RELAY_KEYS, relay_migration_settings  # noqa: E402
+from rapidpy_common.af_relay_widget import RelayWiringSummary  # noqa: E402
 from rapidpy_common.glass import (  # noqa: E402
     GLASS,
     apply_glass_shadow,
@@ -447,18 +447,6 @@ class IniDocument:
     sections: list[IniSection] = field(default_factory=list)
 
 
-def _with_af_relay_masks(sections: list[IniSection]) -> IniDocument:
-    for section in sections:
-        if section.name != "Channels":
-            continue
-        entries = {entry.key: entry.value for entry in section.entries}
-        if entries.keys() & {*RELAY_MASK_KEYS, "AFAxialRelay", "AFTransRelay"}:
-            for key, mask in zip(RELAY_MASK_KEYS, station_relay_masks(entries)):
-                if key not in entries:
-                    section.entries.append(IniEntry(key, str(mask)))
-    return IniDocument(sections=sections)
-
-
 def load_ini_document(path: Path) -> IniDocument:
     sections: list[IniSection] = []
     current: IniSection | None = None
@@ -474,7 +462,7 @@ def load_ini_document(path: Path) -> IniDocument:
             continue
         key, value = raw_line.split("=", 1)
         current.entries.append(IniEntry(key=key.strip(), value=value.strip()))
-    return _with_af_relay_masks(sections)
+    return IniDocument(sections=sections)
 
 
 def save_ini_document(document: IniDocument, path: Path) -> None:
@@ -549,7 +537,7 @@ def document_from_json_payload(payload: object) -> IniDocument:
             value = entry_payload.get("value", "")
             entries.append(IniEntry(key=key, value="" if value is None else str(value)))
         sections.append(IniSection(name=name, entries=entries))
-    return _with_af_relay_masks(sections)
+    return IniDocument(sections=sections)
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -649,6 +637,9 @@ class MainWindow(QtWidgets.QMainWindow):
             "neutral",
             accessible_name="Document save state",
         )
+
+        self._relay_wiring = RelayWiringSummary()
+        layout.addWidget(self._relay_wiring)
 
         # Top telemetry strip: active file path, document counts, and snapshot count
         summary_row = QtWidgets.QHBoxLayout()
@@ -1111,6 +1102,9 @@ class MainWindow(QtWidgets.QMainWindow):
         return section_count, key_count
 
     def _refresh_ui(self, preferred_section: str | None = None) -> None:
+        channels = next((section.entries for section in self.document.sections if section.name == "Channels"), [])
+        self._relay_wiring.legacy = relay_migration_settings({entry.key: entry.value for entry in channels})
+        self._relay_wiring.refresh()
         self._refresh_summary_labels()
         self._refresh_section_list(preferred_section)
         self._refresh_history_list()
@@ -1199,18 +1193,10 @@ class MainWindow(QtWidgets.QMainWindow):
             value_item.setFont(self._mono_font)
             self.entry_table.setItem(row, 0, key_item)
             self.entry_table.setItem(row, 1, value_item)
-            if section.name == "Channels" and entry.key in RELAY_MASK_KEYS:
-                coil = "Axial" if entry.key == RELAY_MASK_KEYS[0] else "Transverse"
-                try:
-                    mask = int(entry.value, 10)
-                except ValueError:
-                    mask = 0
-                control = RelayMaskControl(coil, mask, stacked=True)
-                control.valueChanged.connect(lambda word, item=value_item: item.setText(str(word)))
-                self.entry_table.setCellWidget(row, 1, control)
-                self.entry_table.setRowHeight(row, control.sizeHint().height() + 4)
-            elif section.name == "Channels" and entry.key in {"AFAxialRelay", "AFTransRelay"}:
-                key_item.setToolTip("Legacy channel ignored by Python after the station relay rewiring.")
+            if section.name == "Channels" and entry.key in (*RELAY_MASK_KEYS, *LEGACY_RELAY_KEYS, "IRMRelay"):
+                for item in (key_item, value_item):
+                    item.setFlags(item.flags() & ~QtCore.Qt.ItemFlag.ItemIsEditable)
+                    item.setToolTip("Legacy entry. Use Edit wiring to change RAPID station wiring.")
         self._updating_entries = False
         if section.entries:
             self.entry_table.selectRow(0 if preferred_row is None else max(0, min(preferred_row, len(section.entries) - 1)))

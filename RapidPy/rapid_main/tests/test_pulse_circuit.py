@@ -1,6 +1,10 @@
 from collections import deque
+import os
+import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+
+from rapidpy_common.relay_wiring import RelayWiring, save_relay_wiring
 
 from rapid_main.pulse_circuit import PulseCircuit, PulseCircuitError, validate_pulse_bindings
 from rapid_main.pulse_irm import plan_pulse_irm
@@ -17,6 +21,12 @@ def circuit_config(**overrides):
 
 
 class PulseCircuitTests(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, RAPID_STATION_DATA_DIR=directory))
+        save_relay_wiring(RelayWiring(("af_common", "axial", "transverse", "unused", "irm", "unused"))
+                          .confirmed_in_tester())
+
     def circuit(self,values=None,**overrides):
         self.cfg = circuit_config(**overrides)
         self.journal = []
@@ -43,7 +53,7 @@ class PulseCircuitTests(unittest.TestCase):
         self.assertTrue(record.fired)
         self.assertTrue(record.safe_state_confirmed)
         self.assertEqual(record.schema,"rapidpy.irm.pulse.v1")
-        self.assertIn(("relays",21),self.journal)
+        self.assertIn(("relays",16),self.journal)
         self.assertEqual(self.journal[-1],("relays",0))
         phases = [p.name for p in record.phases]
         self.assertEqual(phases.count("charge_readback"),3)
@@ -51,11 +61,18 @@ class PulseCircuitTests(unittest.TestCase):
         self.assertGreater(phases.index("relay_clear"),phases.index("final_discharge"))
         self.assertEqual(record.to_dict()["configuration"]["feedback_v_per_capacitor_v"],.01)
 
-    def test_backfield_changes_polarity_relay_instead_of_negative_dac_voltage(self):
-        record = self.run_plan(self.circuit(backfield_enabled=True),-50)
-        self.assertTrue(record.plan.backfield)
-        self.assertIn(("relays",5),self.journal)
-        self.assertTrue(all(entry[1]>=0 for entry in self.journal if entry[0]=="dac"))
+    def test_backfield_refused_before_io_without_polarity_role(self):
+        circuit = self.circuit(backfield_enabled=True)
+        with self.assertRaisesRegex(PulseCircuitError, "verified polarity route"):
+            self.run_plan(circuit, -50)
+        self.assertEqual(self.journal, [])
+
+    def test_no_irm_role_refuses_pulse_before_io(self):
+        save_relay_wiring(RelayWiring().confirmed_in_tester())
+        circuit = self.circuit()
+        with self.assertRaisesRegex(PulseCircuitError, "IRM is disabled"):
+            self.run_plan(circuit)
+        self.assertEqual(self.journal, [])
 
     def test_charge_timeout_never_fires_and_keeps_failure_evidence(self):
         circuit = self.circuit([0]*30)
@@ -79,7 +96,7 @@ class PulseCircuitTests(unittest.TestCase):
         self.assertTrue(outcome.exception.record.fired)
         self.assertFalse(outcome.exception.record.discharged)
         self.assertFalse(outcome.exception.record.safe_state_confirmed)
-        self.assertEqual(self.word,21)
+        self.assertEqual(self.word,16)
 
     def test_relay_mismatch_blocks_charge_and_firing(self):
         circuit = self.circuit()
@@ -125,7 +142,7 @@ class PulseCircuitTests(unittest.TestCase):
         self.assertFalse(outcome.exception.record.safe_state_confirmed)
 
     def test_invalid_bindings_and_changed_calibration_precede_all_output(self):
-        for overrides in ({"fire_bit":-1},{"fire_bit":3},{"irm_relay_bit":9},{"poll_s":0}):
+        for overrides in ({"fire_bit":-1},{"fire_bit":3},{"poll_s":0}):
             with self.subTest(overrides=overrides),self.assertRaises(ValueError):
                 validate_pulse_bindings(circuit_config(**overrides))
         circuit = self.circuit()

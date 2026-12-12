@@ -20,6 +20,7 @@ from rapid_main import software_version
 from rapid_main.communication_log import CommunicationLogger
 from rapid_main.config import AppConfig
 from rapid_main.queue_compiler import validate_average_count
+from rapidpy_common.relay_wiring import RelayWiring
 from rapidpy_common.af_history import firing_context
 from .twin.model import Axis, ChangerReading, Source, SquidReading, SusceptibilityReading, ValueKind, WorkflowReading
 from .twin.producers import MotorFeedObserver, emit
@@ -648,6 +649,11 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         for key in ("ramp_dac_chan", "monitor_adc_chan"):
             if af[key] == 1:
                 af.pop(key)
+        if saved_profile is None or "relay_wiring" in saved_profile:
+            adapter = getattr(self, "_af_demag", None)
+            board = getattr(getattr(adapter, "_controller", None), "board", None)
+            wiring = getattr(board, "wiring", None)
+            profile["relay_wiring"] = wiring.to_dict() if isinstance(wiring, RelayWiring) else None
         return profile
 
     def _acquisition_safety_profile(self):
@@ -1571,9 +1577,12 @@ class QueueHardwareBackend(MeasurementAutomationBackend):
         plan,angle = self._plan_pulse_treatment(field, axis=axis)
         self._ensure_connected()
         options = {"should_cancel":self._halt_check}
+        if (store := getattr(self, "_safety_store", None)) is not None:
+            options["safety_path"] = store.path
         if self._acquisition_clock is not None:
             options.update(sleep=self._acquisition_clock.sleep,monotonic=self._acquisition_clock.monotonic,clock=self._acquisition_clock.now)
         circuit = self._pulse_irm.make_circuit(**options)
+        circuit.pulse_relay_word(plan)
         if (feed := self._twin_source(Source.IRM)) is not None:
             circuit._twin_feed = feed
         service = PulseTreatmentService(circuit,MotorVerticalController(self._client,self._axes["updown"]),

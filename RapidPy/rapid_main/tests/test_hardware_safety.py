@@ -191,6 +191,12 @@ class SafetyStoreTests(unittest.TestCase):
 
 class QueueRestartSafetyTests(unittest.TestCase):
     def setUp(self):
+        from rapidpy_common.relay_wiring import RelayWiring, save_relay_wiring
+
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, RAPID_STATION_DATA_DIR=directory))
+        save_relay_wiring(RelayWiring(("af_common", "axial", "transverse", "unused", "irm", "unused"))
+                          .confirmed_in_tester())
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.path = Path(self.directory.name) / "safety.json"

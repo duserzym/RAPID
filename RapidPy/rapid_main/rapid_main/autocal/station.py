@@ -103,6 +103,7 @@ class NativeStation:
     def run(self, operation, body, *, before_finish):
         if operation["action"] not in AUTOCAL_ACTIONS:
             raise ValueError("Unsupported automatic calibration station operation.")
+        self.scan.af.require_relay_wiring()
         if operation["action"] == "autocal_af_verify":
             qualified = self.calibrated_capture_qualified
             if (qualified() if callable(qualified) else qualified) is not True:

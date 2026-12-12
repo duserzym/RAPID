@@ -449,7 +449,7 @@ recorded bench cases and attachment hashes for the candidate revision.
 ## Remaining full-replacement gates
 
 This is a **pilot candidate**. Calibrated axial and transverse AF, independent
-MCC ARM bias, capacitor pulse IRM with a dedicated backfield polarity relay,
+MCC ARM bias, capacitor pulse IRM with a confirmed dedicated IRM relay,
 and synchronized RRM have native execution and recovery paths. Each requires
 accepted station configuration, physical interlock tests, and reference results.
 
@@ -483,3 +483,8 @@ uses the Windows ICU API. Reproduce the checks with:
 
 This validates offline launch on this computer; it does not replace a fresh
 Windows deployment or instrument/scientific acceptance.
+
+
+## Station relay wiring
+
+In `rapid-main`, open **Settings → AF Demag** to view the six relay roles, the output words and who confirmed them. **Edit wiring...** saves a proposal and blocks AF firing until an operator confirms the wiring on the ADwin-light-16. Open **Relay Wiring Setup...** in the ADwin tester on the station. RAPID main loads the confirmed wiring when idle. This applies to live AF treatment and automated field calibration. Pulse IRM requires a confirmed IRM output. Backfield operation requires a separate verified polarity route. [ADwin tester instructions](adwin-comms-user-manual.md#relay-wiring-setup)

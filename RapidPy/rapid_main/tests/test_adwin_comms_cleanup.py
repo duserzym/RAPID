@@ -12,11 +12,14 @@ from adwin_comms import app as comms
 from rapidpy_common.adwin_af import AdwinError
 from rapidpy_common.af_diagnostic_safety import station_profile
 from tests.test_aux_adwin_safety import DiagnosticFixture
+from rapidpy_common.relay_wiring import RelayWiring, save_relay_wiring
 
 
 class AdwinCommsCleanupTests(DiagnosticFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
+        self.ctrl.board.wiring = RelayWiring().confirmed_in_tester()
+        save_relay_wiring(self.ctrl.board.wiring)
         self.app = comms.QtWidgets.QApplication.instance() or comms.QtWidgets.QApplication([])
         original_font = self.app.font()
         self.addCleanup(lambda: self.app.setFont(original_font))
@@ -251,51 +254,96 @@ class AdwinCommsCleanupTests(DiagnosticFixture, unittest.TestCase):
         self.assertIsNone(self.store.pending())
         self.assertEqual(self.ctrl.recover_safe_field.call_count, 2)
 
-    def test_migrates_only_exact_old_labels(self):
-        old = comms._OLD_DEFAULT_BIT_LABELS
-        self.config_path.write_text(json.dumps({"bit_labels": old}), encoding="utf-8")
-        self.assertEqual(comms._load_config().bit_labels, comms._DEFAULT_BIT_LABELS)
-        custom = dict(old, **{"5": "My output"})
-        self.config_path.write_text(json.dumps({"bit_labels": custom}), encoding="utf-8")
-        self.assertEqual(comms._load_config().bit_labels, custom)
+    def test_unconfirmed_direct_dac_uses_live_relay_readback_and_interlocks_relay_switch(self):
+        from rapidpy_common.adwin_af import AdwinBoardConfig
+        from tests.test_relay_wiring import FakeAdwin
 
-    def test_relay_presets_write_configured_words_and_verify_off_ui_thread(self):
-        self.config_path.write_text(json.dumps({"AFTransRelayMask": 17}), encoding="utf-8")
-        self.ctrl.board.trans_relay_mask = 17
+        save_relay_wiring(RelayWiring())
+        fake = FakeAdwin(AdwinBoardConfig.for_station())
         window = self.make_window(startup=False)
-        buttons = {button.text(): button for button in window._booted_widgets
-                   if isinstance(button, comms.QtWidgets.QPushButton)}
+        window._ctrl = fake.controller
+        self.write_dac(window)
+        self.assertEqual(fake.dll.Set_DAC.call_args.args, (1, fake.controller.voltage_to_count(.5), 1))
+        self.assertEqual(window._manual_dac_voltages[1], .5)
+        fake.word = 1
+        fake.dll.Set_DAC.reset_mock()
+        self.write_dac(window, .6)
+        fake.dll.Set_DAC.assert_not_called()
+        self.assertEqual(window._manual_dac_voltages[1], .5)
+
+        fake.word = 0
+        fake.dll.Set_Digout.reset_mock()
+        window._relay_toggled(0, True)
+        self.wait_for(lambda: window._output_worker is None)
+        fake.dll.Set_Digout.assert_not_called()
+        self.assertEqual(fake.word, 0)
+        self.write_dac(window, 0)
+        self.assertIsNone(self.store.pending())
+
+    def test_wizard_close_anyway_leaves_tester_in_recovery(self):
+        window = self.make_window(startup=False)
+        dialog = Mock(outputs_verified_off=False)
+        dialog.exec.return_value = False
+        with patch.object(comms, "RelayWiringSetup", return_value=dialog):
+            window._open_relay_wiring_setup()
+        self.assertFalse(window._booted)
+        self.assertIn("outputs NOT verified", window._lbl_boot_status.text())
+        self.assertIs(window._close_controller, self.ctrl)
+
+    def test_role_labels_follow_shared_wiring_instead_of_legacy_labels(self):
+        self.config_path.write_text(json.dumps({"bit_labels": {"4": "My output"}}), encoding="utf-8")
+        save_relay_wiring(RelayWiring.from_masks(3, 17).confirmed_in_tester())
+        window = self.make_window(startup=False)
+        self.assertIn("Bit 4 - Transverse AF", window._relay_btns[4].text())
+
+    def test_tester_toggle_refuses_other_coil_while_axial_is_selected(self):
+        from rapidpy_common.adwin_af import AdwinBoardConfig
+        from tests.test_relay_wiring import FakeAdwin
+
+        save_relay_wiring(RelayWiring().confirmed_in_tester())
+        fake = FakeAdwin(AdwinBoardConfig.for_station())
+        window = self.make_window(startup=False)
+        window._ctrl = fake.controller
+        window._relay_toggled(1, True)
+        self.wait_for(lambda: window._output_worker is None)
+        self.assertEqual(fake.word, 2)
+        writes = fake.dll.Set_Digout.call_count
+        with patch.object(window, "_log") as log:
+            window._relay_toggled(2, True)
+            self.wait_for(lambda: window._output_worker is None)
+            self.assertTrue(any("both be connected" in str(entry) for entry in log.call_args_list))
+        self.assertEqual(fake.dll.Set_Digout.call_count, writes)
+        self.assertEqual(fake.word, 2)
+        window._select_af_relay("off")
+        self.wait_for(lambda: window._output_worker is None)
+        self.assertEqual(fake.word, 0)
+
+    def test_relay_presets_use_safe_switch_over_off_ui_thread(self):
+        save_relay_wiring(RelayWiring.from_masks(3, 17).confirmed_in_tester())
+        window = self.make_window(startup=False)
         traffic = []
         ui_thread = threading.get_ident()
-        self.ctrl.set_digout.side_effect = lambda word: traffic.append(("write", word, threading.get_ident()))
 
-        def read():
-            word = traffic[-1][1]
-            traffic.append(("read", word, threading.get_ident()))
-            return word
+        def select(coil):
+            traffic.append((coil, threading.get_ident()))
+            return {"axial": 3, "transverse": 17}[coil]
 
-        self.ctrl.get_digout.side_effect = read
-        self.write_dac(window)
-        for text, expected in (("Select Axial AF (bits 0+1)", 3),
-                               ("Select Transverse AF (bits 0+4)", 17), ("All Relays Off", 0)):
-            buttons[text].click()
+        self.ctrl.set_af_relays.side_effect = select
+        for coil, expected in (("axial", 3), ("transverse", 17), ("off", 0)):
+            window._wiring_presets[coil].click()
             self.wait_for(lambda: window._output_worker is None)
             self.assertEqual(window._digout_state, expected)
-        self.assertEqual([(action, word) for action, word, _ in traffic],
-                         [("write", 3), ("read", 3), ("write", 17), ("read", 17), ("write", 0), ("read", 0)])
-        self.assertTrue(all(thread != ui_thread for _, _, thread in traffic))
-        self.assertTrue(window._outputs_owned())
-        self.assertEqual(window._manual_dac_voltages, {1: .5})
+        self.assertEqual([coil for coil, _ in traffic], ["axial", "transverse"])
+        self.assertTrue(all(thread != ui_thread for _, thread in traffic))
+        self.assertFalse(window._outputs_owned())
 
     def test_relay_preset_readback_mismatch_enters_recovery(self):
+        save_relay_wiring(RelayWiring().confirmed_in_tester())
         window = self.make_window(startup=False)
-        self.ctrl.get_digout.return_value = 1
-        button = next(button for button in window._booted_widgets if isinstance(button, comms.QtWidgets.QPushButton)
-                      and button.text() == "Select Axial AF (bits 0+1)")
-        button.click()
+        self.ctrl.set_af_relays.side_effect = AdwinError("Selected AF coil relay readback did not match.")
+        window._wiring_presets["axial"].click()
         self.wait_for(lambda: window._output_worker is None)
-        self.ctrl.set_digout.assert_called_once_with(3)
-        self.ctrl.get_digout.assert_called_once()
+        self.ctrl.set_af_relays.assert_called_once_with("axial")
         self.assertFalse(window._booted)
 
     def test_zero_with_no_held_outputs_verifies_without_opening_manual_record(self):

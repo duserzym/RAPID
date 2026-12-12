@@ -6,13 +6,16 @@ from rapidpy_common.adwin_af import (AdwinAFController, AdwinBoardConfig, AdwinC
                                      AdwinDenseCaptureRequest, AdwinRampRequest, AdwinError, validate_dense_capture_request)
 
 
+from rapidpy_common.relay_wiring import RelayWiring
+
+
 class DenseCaptureContractsTests(unittest.TestCase):
     def request(self, **changes):
         return replace(AdwinDenseCaptureRequest(800., .5, 10000., .1, active_coil="axial"), **changes)
 
     def controller(self):
         controller = object.__new__(AdwinAFController)
-        controller.board = AdwinBoardConfig()
+        controller.board = AdwinBoardConfig(wiring=RelayWiring().confirmed_in_tester())
         controller.limits = AdwinCoilLimits()
         controller._dll = Mock()
         self.word = 0
@@ -27,12 +30,16 @@ class DenseCaptureContractsTests(unittest.TestCase):
             self.journal.append(("start", self.word))
             return 0
         controller.boot_board = Mock(side_effect=boot)
-        controller.set_digout = Mock(side_effect=digital)
+        controller._write_digout = Mock(side_effect=digital)
         controller.get_digout = Mock(side_effect=lambda: self.word)
-        controller.clear_all_processes, controller.load_process = Mock(), Mock()
+        def clear_processes():
+            controller._process_running = False
+        controller.clear_all_processes = Mock(side_effect=clear_processes)
+        controller.load_process = Mock()
         controller.set_par, controller.set_fpar = Mock(), Mock()
+        controller._write_dac = Mock()
         controller._dll.ADB_Start.side_effect = start
-        controller.get_par = Mock(side_effect=lambda index: {4: 7, 5: 12, 6: 12, 7: 0, 8: 1}[index])
+        controller.get_par = Mock(side_effect=lambda index: 0 if index < 0 else {4: 7, 5: 12, 6: 12, 7: 0, 8: 1}[index])
         controller.get_fpar = Mock(side_effect=lambda index: {6: .0001, 7: 12.5}[index])
         controller.get_data_long = Mock(return_value=[32768, 33000])
         return controller
@@ -52,14 +59,16 @@ class DenseCaptureContractsTests(unittest.TestCase):
 
     def test_station_relay_words_are_exclusive_and_verified(self):
         controller = self.controller()
+        for channel in (1, 2):
+            controller.set_dac(channel, 0)
         with patch("rapidpy_common.adwin_af.time.sleep") as settle:
             for coil, word in (("axial", 3), ("transverse", 5), ("off", 0)):
                 self.assertEqual(controller.set_af_relays(coil, one_chan_on=False), word)
-                controller.set_digout.assert_called_with(word)
-        self.assertEqual([call.args for call in settle.call_args_list], [(1.0,), (1.0,)])
+                controller._write_digout.assert_called_with(word)
+        self.assertEqual([call.args for call in settle.call_args_list], [(1.0,)] * 4)
         controller.get_digout.side_effect = lambda: 7
         with patch("rapidpy_common.adwin_af.time.sleep"):
-            with self.assertRaisesRegex(AdwinError, "relay readback"):
+            with self.assertRaisesRegex(AdwinError, "relay-off readback"):
                 controller.set_af_relays("axial")
         with self.assertRaisesRegex(AdwinError, "relay-off readback"):
             controller.set_af_relays("off")
@@ -80,7 +89,7 @@ class DenseCaptureContractsTests(unittest.TestCase):
                 with self.assertRaises(AdwinError):
                     controller.run_dense_loopback(self.request(**changes))
                 controller.boot_board.assert_not_called()
-                controller.set_digout.assert_not_called()
+                controller._write_digout.assert_not_called()
                 controller._dll.ADB_Start.assert_not_called()
 
     def test_timeout_and_pre_cancel_are_validated_before_any_output(self):
@@ -109,7 +118,7 @@ class DenseCaptureContractsTests(unittest.TestCase):
     def test_invalid_counts_or_timing_are_rejected_before_bulk_read(self):
         for counts, timestep in (({5: 2000010, 6: 12}, .0001), ({5: 10, 6: 12}, .0001), ({5: 12, 6: 12}, float("nan"))):
             controller = self.controller()
-            controller.get_par.side_effect = lambda index: {4: 7, 7: 0, 8: 1, **counts}[index]
+            controller.get_par.side_effect = lambda index: 0 if index < 0 else {4: 7, 7: 0, 8: 1, **counts}[index]
             controller.get_fpar.side_effect = lambda index: timestep if index == 6 else 12.5
             with patch("rapidpy_common.adwin_af.time.sleep"):
                 with self.assertRaisesRegex(AdwinError, "invalid timing"):
@@ -146,7 +155,7 @@ class DenseCaptureContractsTests(unittest.TestCase):
             controller.recover_safe_field()
         self.assertIn(-90, [call.args[0] for call in controller.get_par.call_args_list])
         self.assertEqual([call.args for call in controller.set_dac.call_args_list], [(1, 0.0), (2, 0.0)])
-        controller.set_digout.assert_not_called()
+        controller._write_digout.assert_not_called()
 
     def test_ramp_invalid_timing_or_voltage_is_rejected_before_boot(self):
         request = AdwinRampRequest(1., 1., .5, 800., .5, "axial", io_rate_hz=10000.)
@@ -156,7 +165,7 @@ class DenseCaptureContractsTests(unittest.TestCase):
             with self.assertRaises(AdwinError):
                 controller.run_ramp(replace(request, **changes))
             controller.boot_board.assert_not_called()
-            controller.set_digout.assert_not_called()
+            controller._write_digout.assert_not_called()
 
     def test_ramp_respects_coil_voltage_limit_without_clipping(self):
         controller = self.controller()

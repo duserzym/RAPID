@@ -66,7 +66,7 @@ class PulseTreatmentService:
         try:
             if not sample_id.strip() or not run_id.strip():
                 raise ValueError("Pulse requires specimen and run identities before motion.")
-            validate_pulse_bindings(self.circuit.cfg)
+            self.circuit.pulse_relay_word(plan)
             if plan_pulse_irm(plan.field_mT,plan.coil,self.circuit.cfg)!=plan:
                 raise ValueError("Pulse calibration changed after specimen planning.")
             if not math.isfinite(float(orientation_deg)) or orientation_deg not in {0,90}:
@@ -109,7 +109,7 @@ class PulseIrmBackend:
 
     def __init__(self,cfg,relay_controller,*,daq=None):
         from rapidpy_common.mcc_daq import MccDaq
-        validate_pulse_bindings(cfg)
+        validate_pulse_bindings(cfg, require_irm=False)
         if relay_controller is None:
             raise ValueError("Pulse IRM requires the configured ADwin relay board.")
         if int(relay_controller.board.board_num)!=cfg.relay_board:

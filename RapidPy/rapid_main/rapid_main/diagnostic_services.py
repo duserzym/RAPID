@@ -29,6 +29,7 @@ from typing import Mapping, Protocol, runtime_checkable
 
 from rapidpy_common.af_history import coil_calibration, run_observed
 from rapidpy_common.af_readback_guard import AfCommissioningGuard, AfCommissioningSession, accepted_guard, simulate_guarded_peak
+from rapidpy_common.relay_wiring import load_relay_wiring, require_confirmed_wiring
 from rapidpy_common.hardware import (
     HardwareError,
     MotorAxisConfig,
@@ -987,6 +988,8 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         self._controller = controller
         self._last_result = None
         self._status = "AF ADwin backend not connected"
+        self._wiring_owner = threading.current_thread()
+        self._wiring_lock = threading.Lock()
         self.history_warning = None
         self.commissioning = AfCommissioningSession()
         self._ramp_xml = []
@@ -1002,11 +1005,10 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
             raise HardwareUnavailableError("AF ADwin classes are unavailable on this host.")
         try:
             if self._controller is None:
-                board = AdwinBoardConfig(board_num=int(self._cfg.board) or 1,
+                board = AdwinBoardConfig.for_station(board_num=int(self._cfg.board) or 1,
                                          ramp_dac_chan=self._cfg.ramp_dac_chan,
                                          monitor_adc_chan=self._cfg.monitor_adc_chan,
-                                         axial_relay_mask=self._cfg.axial_relay_mask,
-                                         trans_relay_mask=self._cfg.transverse_relay_mask)
+                                         legacy=asdict(self._cfg))
                 for name in ("bin_folder", "boot_file", "process_file"):
                     if getattr(self._cfg, name):
                         setattr(board, name, getattr(self._cfg, name))
@@ -1042,11 +1044,25 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         self._af_admission = predicate
 
     def require_af_admission(self, coil, *, station_token=None):
+        self.require_relay_wiring()
         admission = getattr(self, "_af_admission", None)
         if admission is not None:
             reason = admission(coil, station_token=station_token)
             if reason:
                 raise HardwareError(reason)
+
+    def require_relay_wiring(self, *, reload_if_idle=True):
+        try:
+            with self._wiring_lock:
+                board = getattr(self._controller, "board", None)
+                if isinstance(self._controller, AdwinAFController) and reload_if_idle:
+                    self._controller.reload_confirmed_wiring()
+                elif isinstance(board, AdwinBoardConfig):
+                    board.require_confirmed_wiring()
+                else:
+                    require_confirmed_wiring(load_relay_wiring(asdict(self._cfg)))
+        except (ValueError, AdwinError) as exc:
+            raise HardwareError(str(exc)) from exc
 
     @pin_epoch
     def apply_calibrated_af_result(self, ramp, *, capture_monitor_peak: bool = False,
@@ -1134,6 +1150,7 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         self._thermal.recover_cooler()
 
     def _run_protected_ramp(self, request, *, field="", commanded_peak_mT=None, history_operation="treatment", **options):
+        self.require_relay_wiring()
         if self._cfg.ramp_dac_chan != 1:
             raise HardwareError("The shipped native AF process requires DAC 1 for verified safe zero.")
         cancelled = options.get("should_cancel")
@@ -1167,7 +1184,12 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         return guard
 
     def admit_ramp_guard(self, coil, frequency_hz, confirm=None):
-        guard = accepted_guard(asdict(self._cfg), coil, frequency_hz, session=self.commissioning)
+        self.require_relay_wiring()
+        config = asdict(self._cfg)
+        board = getattr(self._controller, "board", None)
+        if isinstance(board, AdwinBoardConfig):
+            config.update(axial_relay_mask=board.axial_relay_mask, transverse_relay_mask=board.trans_relay_mask)
+        guard = accepted_guard(config, coil, frequency_hz, session=self.commissioning)
         if isinstance(guard, AfCommissioningGuard):
             guard.require_acknowledgement(confirm)
         return guard
@@ -1226,7 +1248,10 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
         )
         self._communication_logger.sent(payload, detail="AF safe field reset")
         try:
-            relay_word = self._reset_observed(lambda: self._controller.set_af_relays("off", one_chan_on=True))
+            if isinstance(self._controller, AdwinAFController):
+                relay_word = self._reset_observed(self._controller.recover_safe_field, verify_dac=True)
+            else:
+                relay_word = self._reset_observed(lambda: self._controller.set_af_relays("off", one_chan_on=True))
             if not self._thermal.cooler_active and not self._thermal.cooler_run_owned:
                 self._thermal.verify_cooler_off()
         except Exception as exc:
@@ -1265,7 +1290,11 @@ class AfDemagBackendAdapter(_BaseBackend, AfDemagBackend):
             return result
 
     def status(self) -> str:
-        return self._status
+        try:
+            self.require_relay_wiring(reload_if_idle=threading.current_thread() is self._wiring_owner)
+        except HardwareError as exc:
+            return f"{self._status} · {exc}"
+        return f"{self._status} · Relay wiring confirmed"
 
 
 class IrmArmBackendAdapter(_BaseBackend, IrmArmBackend):
@@ -1292,7 +1321,7 @@ class IrmArmBackendAdapter(_BaseBackend, IrmArmBackend):
             raise HardwareUnavailableError("IRM / ARM ADwin classes are unavailable on this host.")
         try:
             if self._controller is None:
-                board = AdwinBoardConfig()  # defaults match adwin-comms defaults
+                board = AdwinBoardConfig.for_station()
                 self._controller = AdwinAFController(board=board, limits=AdwinCoilLimits())
             version = _verify_adwin_controller(self._controller, label="IRM / ARM")
         except Exception as exc:
@@ -1328,7 +1357,10 @@ class IrmArmBackendAdapter(_BaseBackend, IrmArmBackend):
         )
         self._communication_logger.sent(payload, detail="IRM / ARM safe field reset")
         try:
-            relay_word = self._controller.set_af_relays("off", one_chan_on=True)
+            if isinstance(self._controller, AdwinAFController):
+                relay_word = self._controller.recover_safe_field()
+            else:
+                relay_word = self._controller.set_af_relays("off", one_chan_on=True)
         except Exception as exc:
             self._status = f"IRM / ARM safe field reset failed: {exc}"
             self._communication_logger.error(

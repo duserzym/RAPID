@@ -23,6 +23,9 @@ from rapid_main.hardware_contracts import QueueHardwareBackend, build_measuremen
 from tests.af_fakes import configured_af
 
 
+from rapidpy_common.relay_wiring import RelayWiring
+
+
 class RampFake:
     def __init__(self, scale, *, nominal_limit=.8):
         self.now = 0.
@@ -36,20 +39,20 @@ class RampFake:
         self.peak_reads = []
         self.fpars = {}
         controller = self.controller = object.__new__(AdwinAFController)
-        controller.board = AdwinBoardConfig()
+        controller.board = AdwinBoardConfig(wiring=RelayWiring().confirmed_in_tester())
         controller.limits = AdwinCoilLimits(axial_ramp_max=nominal_limit)
         controller._dll = SimpleNamespace(ADB_Start=self.start, ADB_Stop=self.stop)
         controller._raise_if_error = Mock()
         controller.boot_board = lambda: self.traffic.append(("boot",))
         controller.clear_all_processes = lambda: self.traffic.append(("clear",))
         controller.load_process = lambda: self.traffic.append(("load",))
-        controller.set_digout = self.set_relays
+        controller._write_digout = self.set_relays
         controller.get_digout = lambda: self.relays
         controller.set_par = lambda index, value: self.traffic.append(("Par", index, value))
         controller.set_fpar = self.set_fpar
         controller.get_par = self.get_par
         controller.get_fpar = self.get_fpar
-        controller.set_dac = lambda channel, value: self.traffic.append(("DAC", channel, value))
+        controller._write_dac = lambda channel, value: self.traffic.append(("DAC", channel, value))
         controller.get_data_long = self.get_data
 
     def set_relays(self, word):
@@ -173,7 +176,7 @@ class AfReadbackGuardTests(unittest.TestCase):
         self.assertTrue(board.controller.last_safe_field_recovery["safe_state_confirmed"])
         self.assertEqual(board.relays, 0)
         self.assertEqual(board.bulk_reads, [])
-        self.assertEqual([event for event in board.traffic if event[0] == "DAC"], [("DAC", 1, 0.), ("DAC", 2, 0.)])
+        self.assertEqual([event for event in board.traffic if event[0] == "DAC"], [("DAC", 1, 0.), ("DAC", 2, 0.)] * 2)
         observed = writer.submit.call_args.args[0].metadata
         self.assertEqual(observed["outcome"], "aborted")
         self.assertIn("monitor too low", observed["guard_trip"])
@@ -188,20 +191,23 @@ class AfReadbackGuardTests(unittest.TestCase):
         self.assertLess(board.fpars[36], .8)
         self.assertLessEqual(board.fpars[35], board.fpars[36])
 
-    def test_healthy_ramp_retains_head_par_and_timing_traffic_byte_for_byte(self):
+    def test_healthy_ramp_keeps_process_registers_and_verifies_relay_switch_over(self):
         board = RampFake(1.)
         guard = accepted_guard(asdict(configured_af()), "axial", 100.)
         self.run_fake(board, guard=guard)
         actual = json.dumps(board.traffic, separators=(",", ":")).encode()
-        # Preserve process traffic and timing, with the rewired axial word.
+        # Preserve process traffic and timing around the verified relay change and DAC reset.
         expected = (
-            b'[["boot"],["boot"],["relay",3],["sleep",1.0],["clear"],["sleep",0.3],["load"],["FPar",31,1.0],["FPar",32,1.0],'
+            b'[["boot"],["DAC",1,0.0],["DAC",2,0.0],["relay",0],["sleep",1.0],'
+            b'["read_par",-99],["read_par",-98],["read_par",-97],["read_par",-96],["read_par",-95],'
+            b'["read_par",-94],["read_par",-93],["read_par",-92],["read_par",-91],["read_par",-90],'
+            b'["relay",3],["sleep",1.0],["clear"],["sleep",0.3],["load"],["FPar",31,1.0],["FPar",32,1.0],'
             b'["FPar",33,0.5],["FPar",34,100.0],["FPar",35,0.5],["FPar",36,0.8],["FPar",37,10.0],'
             b'["Par",31,2],["Par",32,1],["Par",33,1],["Par",34,4000],["Par",35,5],["Par",36,10],'
             b'["Par",37,50],["Par",38,1],["sleep",0.3],["start",1,1],["sleep",0.1],'
             b'["sleep",0.2],["read_par",4],["sleep",0.2],["read_par",4],["sleep",0.2],["read_par",4],'
             b'["sleep",0.3],["sleep",0.2],["read_par",5],["read_par",6],["read_par",7],["read_par",8],'
-            b'["clear"],["sleep",0.3]]'
+            b'["clear"],["DAC",1,0.0],["sleep",0.3]]'
         )
         self.assertEqual(actual, expected)
         self.assertEqual(board.bulk_reads, [(31, 1, 120, ("read_par", 8)), (32, 1, 120, ("read_par", 8))])
@@ -232,7 +238,7 @@ class AfReadbackGuardTests(unittest.TestCase):
         observed = writer.submit.call_args.args[0].metadata
         self.assertEqual(observed["outcome"], "ok")
         self.assertIn("buffer transport failed", observed["monitor_capture_warning"])
-        self.assertEqual(board.traffic[-2:], [("clear",), ("sleep", .3)])
+        self.assertEqual(board.traffic[-3:], [("clear",), ("DAC", 1, 0.0), ("sleep", .3)])
         self.assertIn("monitor capture unavailable", warning.call_args_list[0].args[0])
 
     def test_commissioning_requires_acknowledgement_and_preserves_legacy_traffic(self):

@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from rapidpy_common.af_relay_settings import RELAY_MASK_KEYS, station_relay_masks
+from rapidpy_common.relay_wiring import load_relay_wiring
 
 from .config import AppConfig
 
@@ -471,7 +472,11 @@ def import_vb6_ini(config: AppConfig, path: str | Path) -> LegacyIniImportReport
     for key in ("AFAxialRelay", "AFTransRelay"):
         if _value(parser, "Channels", key) is not None:
             relay_settings[key] = None
-    if relay_settings:
+    try:
+        wiring = load_relay_wiring(relay_settings)
+        af.axial_relay_mask, af.transverse_relay_mask = wiring.axial_mask, wiring.transverse_mask
+    except ValueError as exc:
+        warnings.append(str(exc))
         af.axial_relay_mask, af.transverse_relay_mask = station_relay_masks(relay_settings)
     wave_board = None
     wave_count = _parse_int(_value(parser, "WaveForms", "WaveFormCount"), default=0,
@@ -654,9 +659,8 @@ def import_vb6_ini(config: AppConfig, path: str | Path) -> LegacyIniImportReport
             setattr(pulse,name,-1)
             warnings.append(f"{key}: {exc}")
     # The station's old IRMRelay channel is now AF common.
-    if relay_settings:
-        pulse.axial_relay_mask = af.axial_relay_mask
-        pulse.transverse_relay_mask = af.transverse_relay_mask
+    pulse.axial_relay_mask = af.axial_relay_mask
+    pulse.transverse_relay_mask = af.transverse_relay_mask
     if _value(parser, "Channels", "IRMRelay") is not None:
         pulse.irm_relay_bit = -1
         warnings.append("IRMRelay is ignored because its former output is now AF common.")

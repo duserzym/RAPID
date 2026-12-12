@@ -1,5 +1,6 @@
 from contextlib import nullcontext
 from dataclasses import asdict
+import os
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -8,6 +9,7 @@ from rapid_main.config import AppConfig
 from rapid_main.hardware_contracts import QueueHardwareBackend
 from rapid_main.queue_specimen_geometry import QueueSpecimenGeometry
 from rapidpy_common.hardware_safety import HardwareSafetyError
+from rapidpy_common.relay_wiring import RelayWiring, save_relay_wiring
 from tests.test_queue_lift_transfer import QueueLiftFixture
 from tests.af_fakes import configured_af
 from tests.test_pulse_circuit import circuit_config
@@ -104,6 +106,9 @@ class QueueSpecimenGeometryTests(QueueLiftFixture, unittest.TestCase):
             self.assertEqual(service.return_value.execute.call_args.args[0].target_position, -18600)
 
     def test_pulse_execution_receives_measured_height_before_stage_begins(self):
+        self.enterContext(patch.dict(os.environ, RAPID_STATION_DATA_DIR=str(self.store.path.parent)))
+        save_relay_wiring(RelayWiring(("af_common", "axial", "transverse", "irm", "unused", "unused"))
+                          .confirmed_in_tester())
         with patch('rapid_main.pulse_treatment.PulseTreatmentService') as service, self.session.claim():
             service.return_value.execute.return_value = safe_record('rapidpy.irm.treatment.v1')
             self.backend._execute_pulse_treatment(50, axis='Z')
