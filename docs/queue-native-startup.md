@@ -44,9 +44,11 @@ These tests do not qualify physical top/XY switches, pressure, field strength or
 mechanical clearance. MainWindow now supplies whole-run device leases, operator
 confirmation/loading stages and dispatch through this startup API; see
 `native-main-queue.md` for the integration and remaining recovery/qualification work.
-Physically present participating circuits are currently mandatory; absent-hardware
-configuration must be distinguished from disabled treatments before optional
-circuits can be supported.
+The [supervised NRM-only exception](queue-field-outputs.md) requires a visible
+operator window for a fresh supply isolation confirmation. Preparation journals
+that decision under `plan.startup.pulse_irm_confirmation`. All other queues
+retain native pulse cutoff. For an approved sensorless station, both MCC
+outputs must pass [readback verification](queue-vacuum-binding.md).
 
 Startup also captures original scientific adapters/clients and accepted serial
 settings without opening ports, rejects retained scientific handles and serial

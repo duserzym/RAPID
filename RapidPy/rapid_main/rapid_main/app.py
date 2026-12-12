@@ -927,6 +927,7 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         self._dashboard.load_sample_requested.connect(self._load_sample_from_index)
         self._sample_queue = SampleQueuePanel()
+        self._refresh_queue_vacuum_note()
         self._sample_queue.sample_index_requested.connect(self._load_sample_from_index)
         self._sequence    = SequencePanel()
         self._measurement = MeasurementPanel()
@@ -1427,6 +1428,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.set_status(self._queue_preparation_cancel_reason or 'Queue preparation canceled for shutdown.')
         return True
 
+    def _refresh_queue_vacuum_note(self):
+        note = getattr(getattr(self, '_sample_queue', None), 'vacuum_note', None)
+        if note is not None:
+            note.setVisible(bool(self.config.vacuum.output_only_approval()))
+
     def _admit_prepared_queue(self, prepared: PreparedQueue) -> bool:
         reason = self._calibration_admission_reason()
         if reason:
@@ -1436,6 +1442,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._queue_paused = False
         self._queue_active = False
         self._queue_plan = prepared.commands
+        self._refresh_queue_vacuum_note()
         self._queue_source_indexes = prepared.source_indexes
         self._queue_legacy_up_sources = {}
         self._queue_pos = 0
@@ -1574,6 +1581,10 @@ class MainWindow(QtWidgets.QMainWindow):
             for key, source in getattr(self, '_queue_legacy_up_sources', {}).items()}, allow_nan=False))
 
     def _start_native_queue(self, samples, options):
+        from .queue_pulse_prompt import operator_present
+        if getattr(self._measurement_backend, '_pulse_irm', None) is None and not operator_present(self):
+            self.set_status('Queue refused. Pulse IRM isolation requires a present operator.')
+            return False
         missing = self._missing_required_queue_methods(self._queue_plan)
         if missing:
             self.set_flow_state('error')
@@ -1632,7 +1643,7 @@ class MainWindow(QtWidgets.QMainWindow):
                      samples=[asdict(sample) for sample in samples], options=asdict(options), file_directions=directions,
                      source_indexes=self._queue_source_indexes, legacy_up_sources=self._legacy_up_plan()),
                 run_id='queue-' + uuid.uuid4().hex, operator=self.config.general.operator,
-                empty_rod_confirmed=True, **startup_options)
+                empty_rod_confirmed=True, operator_window=self, **startup_options)
             self._queue_native_startup, self._queue_native_session = startup, startup.session
             self._queue_active = True
             self._companion_run_epoch += 1
@@ -2027,6 +2038,12 @@ class MainWindow(QtWidgets.QMainWindow):
         snapshot = self._queue_source_indexes[self._queue_current_command.file_id]['specimens'][sample_name]
         return restore_specimen_metadata(snapshot)
 
+    def queue_pulse_confirmation(self):
+        session = self._queue_native_session
+        if session is not None:
+            state = session.store._queue(session.token)
+            return deepcopy(state['plan']['startup'].get('pulse_irm_confirmation'))
+
     def queue_measurement_provenance(self, sample_name: str):
         metadata = self.queue_measurement_metadata(sample_name)
         if metadata is None:
@@ -2307,6 +2324,8 @@ class MainWindow(QtWidgets.QMainWindow):
         flip = command.command_type == 'Flip'
         message = (f'Place specimens from {command.file_id} in the tray with their arrows reversed.' if flip
                    else 'Load the specimen tray using the registered slots and the selected file orientations.')
+        if self.config.vacuum.output_only_approval():
+            message += '\n\n' + self._sample_queue.vacuum_note.text()
         answer = QtWidgets.QMessageBox.question(self, 'Flip specimen tray' if flip else 'Load specimen tray',
             message + '\n\nConfirm the tray is secured and your hands are clear before continuing.',
             QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
@@ -3121,6 +3140,7 @@ class MainWindow(QtWidgets.QMainWindow):
         measurement preflight still block.
         """
         instrument_ports = self.config.instrument_serial_ports()
+        self._refresh_queue_vacuum_note()
         del instrument_ports["vacuum"]
         self._vacuum_backend = build_backend_or_unavailable(
             "Vacuum", build_vacuum_backend, self.config.vacuum, nocomm=nocomm,

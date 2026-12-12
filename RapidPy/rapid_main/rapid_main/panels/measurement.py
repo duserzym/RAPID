@@ -846,6 +846,8 @@ class MeasurementPanel(QtWidgets.QWidget):
                 routine_context=routine_context,
                 thermal_context=thermal_context,
                 specimen_provenance=queue_provenance,
+                pulse_irm_confirmation=(mw.queue_pulse_confirmation()
+                                        if queue_run and hasattr(mw, 'queue_pulse_confirmation') else None),
                 queue_side=queue_side,
                 external_thermal=external_thermal,
                 checkpoint_profile=checkpoint_profile,

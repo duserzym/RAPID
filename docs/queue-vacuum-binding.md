@@ -8,7 +8,9 @@ token, `rapid_main_queue` helper identity, port, baud and acceptance binding bef
 opening a transport or issuing outputs.
 
 The stage profile includes the configured pressure threshold. A positive threshold
-requires available pressure telemetry; this serial controller does not provide it.
+requires available pressure telemetry unless both pump and valve have verified
+MCC readbacks and the profile has [dated output-only approval](monday-nrm-bench-plan-2026-12-14.md).
+The approval defaults off. Serial acknowledgements alone cannot satisfy that exception.
 Threshold zero is the explicit command-only mode. Changing that choice while the
 queue owns hardware cannot change its latched binding. Connecting does not reset or
 enable outputs and does not interpret the new connection's cached OFF flags as proof.

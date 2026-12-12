@@ -20,6 +20,9 @@ class QueueAcquisitionTests(QueueLiftFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.load()
+        # Complete the coordinator's transfer from the pickup cup to the empty hole.
+        with self.session.claim():
+            self.table.move_to_slot(self.session, 46, reference_verified=True, field_outputs_off_verified=True)
         self.backend._safety_store = self.session.child_store
         with self.session.claim(): self.backend.bind_specimen_geometry(self.session)
         self.backend._holder_store = SimpleNamespace(require_valid=lambda **kw: SimpleNamespace(
@@ -73,6 +76,15 @@ class QueueAcquisitionTests(QueueLiftFixture, unittest.TestCase):
         self.assertIsNone(self.backend._geometry_stage_token)
         self.assertTrue(self.vacuum.is_valve_connected())
         self.assertEqual(self.context().phase, 'lifted')
+
+    def test_loaded_xy_must_still_be_over_empty_hole_before_descent(self):
+        for port, position in zip(('COM3', 'COM4'), self.geometry.xy_target(1)):
+            self.motor._connections[port]._serial.position = position
+        with self.assertRaisesRegex(HardwareSafetyError, 'empty hole'):
+            self.read()
+        self.assertIsNone(self.squid.last_acquisition)
+        self.assertTrue(self.vacuum.is_valve_connected())
+        self.assertEqual(self.store.pending()['stage']['status'], 'pending')
 
     def test_susceptibility_settles_original_geometry_and_keeps_grip(self):
         self.assertEqual(self.susceptibility(), 1)

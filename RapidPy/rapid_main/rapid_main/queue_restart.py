@@ -10,6 +10,7 @@ from rapidpy_common.queue_safety import QueueSafetyStore, QueueWorkflowSession
 from rapidpy_common.vacuum_diagnostic_safety import vacuum_output_evidence
 from .af_treatment import QueueRunCooler
 from .queue_startup import QueueNativeStartup
+from .queue_field_outputs import verify_pulse_confirmation
 from .queue_terminal import QueueTerminalSafeStateRecord
 
 
@@ -101,12 +102,16 @@ def _terminal_record(store, state, operator):
             raise ValueError('Original stopped-axis and empty-rod clearance evidence is incomplete.')
         field_stage = store.stage_event(token, pose_event['previous'])['stage']
         field = _safe_record(field_stage, 'field_outputs', 'rapidpy.queue_field_outputs.v1')
+        required = ('af', 'arm', 'pulse')
+        if field['pulse'] is None:
+            verify_pulse_confirmation(state, field_stage['profile']['pulse']['confirmation'])
+            required = ('af', 'arm')
         proof = plan['field_outputs_proof']
         if (field['field_context'] != proof or operation['field_outputs_proof'] != proof
                 or vacuum_stage['plan']['field_outputs_proof'] != proof or proof['phase'] != 'off'
                 or proof['queue_token'] != token or proof['instance_id'] != plan['field_instance_id']
                 or field['station_profile'] != field_stage['profile'] or field['errors']
-                or any(field[name]['safe_state_confirmed'] is not True for name in ('af', 'arm', 'pulse'))
+                or any(field[name]['safe_state_confirmed'] is not True for name in required)
                 or plan['instruments']['profile'] != state['profile']['resources']['instruments']):
             raise ValueError('Original field cutoff or instrument bindings changed.')
     except (KeyError, TypeError, ValueError, AttributeError) as exc:

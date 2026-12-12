@@ -54,7 +54,7 @@ class QueueTerminalCleanup:
         self._vacuum_controller = None
         self._vacuum_binding = None
         self._motor_handles = None
-        self._field_handles = (self.fields.af, self.fields.pulse.daq, self.fields.pulse.relays, self.fields.arm.controller)
+        self._field_handles = self.fields.handles()
         self.last_record = None
         self.last_root_record = None
         self.finished = False
@@ -65,7 +65,7 @@ class QueueTerminalCleanup:
         if root['profile'] != self.profile or self.session.is_recovery:
             raise HardwareSafetyError('Terminal cleanup requires its original live queue and station profile.')
         if (self.table.motor is not self._motor or self.table._profile() != self.table.profile
-                or self._field_handles != (self.fields.af, self.fields.pulse.daq, self.fields.pulse.relays, self.fields.arm.controller)):
+                or self._field_handles != self.fields.handles()):
             raise HardwareSafetyError('Restore the original motor calibration before terminal cleanup.')
         self.fields._validate(self.session)
         self.instruments.validate()
@@ -215,7 +215,7 @@ class QueueTerminalCleanup:
                 or self._vacuum_controller._valve_connected is not False
                 or self._vacuum_controller._motor_powered is not False
                 or self.fields._profile() != self.fields.profile
-                or self._field_handles != (self.fields.af, self.fields.pulse.daq, self.fields.pulse.relays, self.fields.arm.controller)
+                or self._field_handles != self.fields.handles()
                 or self.fields.instance_id != self._close_plan['field_instance_id']):
             raise HardwareSafetyError('Exact original settled output/transport evidence is required before detaching.')
         self.session.store.verify_history(state)

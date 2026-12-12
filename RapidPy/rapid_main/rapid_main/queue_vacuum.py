@@ -168,13 +168,18 @@ def queue_vacuum_binding(adapter):
     threshold = float(adapter._cfg.warn_threshold)
     if not math.isfinite(threshold) or threshold < 0:
         raise HardwareSafetyError('Queue vacuum acceptance threshold must be finite and nonnegative.')
-    if threshold > 0 and adapter.pressure_telemetry_available is not True:
-        raise HardwareSafetyError('Queue vacuum requires pressure telemetry at a positive threshold. Explicit command-only operation uses threshold zero.')
+    approval = None
+    if adapter.pressure_telemetry_available is not True:
+        approval = adapter._cfg.output_only_approval()
+        if threshold > 0 and not approval:
+            raise HardwareSafetyError('Queue vacuum requires pressure telemetry or dated output-only approval with both MCC readbacks.')
     binding = adapter._binding()
     mcc = adapter._mcc_outputs
     if binding.get('mcc_outputs', {}) != (
             {name: list(channel) for name, channel in mcc.bindings.items()} if mcc is not None else {}):
         raise HardwareSafetyError('Restore the original configured MCC vacuum bindings before I/O.')
+    if approval:
+        binding = dict(binding, output_only_approval=approval)
     return dict(binding, warn_threshold=threshold,
         pressure_telemetry=adapter.pressure_telemetry_available is True)
 
@@ -389,7 +394,7 @@ class QueueVacuumBinding:
                     raise HardwareSafetyError('Queue vacuum hold state is unverified.')
             elif controller._valve_connected is not False or controller._motor_powered is not pump_ready:
                 raise HardwareSafetyError('The requested queue valve and pump states must both be acknowledged.')
-            if enabled and self.profile['warn_threshold'] > 0:
+            if enabled and self.profile['warn_threshold'] > 0 and not self.profile.get('output_only_approval'):
                 pressure = float(self.adapter.read_pressure())
                 if not math.isfinite(pressure) or pressure < 0 or pressure > self.profile['warn_threshold']:
                     raise HardwareSafetyError('Queue vacuum pressure is outside its original acceptance threshold.')

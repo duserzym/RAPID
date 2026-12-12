@@ -293,6 +293,24 @@ class VacuumConfig:
     dropoff_delay_s:  float = 1.0    # VB6 DropoffVacuumDelay
     enabled: bool = True
     mcc_outputs: dict[str, list[int]] = field(default_factory=dict)
+    output_only_approved: bool = False
+    output_only_approver: str = ""
+    output_only_date: str = ""
+
+    def output_only_approval(self):
+        from datetime import date
+        if (self.output_only_approved is not True or not isinstance(self.output_only_approver, str)
+                or not self.output_only_approver.strip() or self.output_only_approver.strip().startswith('<')
+                or not isinstance(self.output_only_date, str)
+                or not isinstance(self.mcc_outputs, dict) or set(self.mcc_outputs) != {'pump', 'valve'}):
+            return None
+        try:
+            approved = date.fromisoformat(self.output_only_date)
+        except ValueError:
+            return None
+        if approved.isoformat() != self.output_only_date or approved > date.today():
+            return None
+        return dict(approver=self.output_only_approver.strip(), date=self.output_only_date)
 
 
 @dataclass

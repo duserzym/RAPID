@@ -48,6 +48,11 @@ def validate_average_count(value: int) -> int:
     return value
 
 
+def is_nrm_label(label: str) -> bool:
+    """Only the NRM measurements emitted by the sequence panel."""
+    return isinstance(label, str) and label.strip().upper() in {'NRM', 'NRM-X', 'NRM-Y', 'NRM-Z'}
+
+
 def parse_queue_sequence(treatment: str) -> tuple[str, ...]:
     labels = tuple(part.strip() for part in re.split(r"→|->", treatment))
     if any(not label for label in labels):

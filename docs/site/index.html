@@ -1142,14 +1142,13 @@
         </div>
         <h3><a class="module-card-title-link" href="apps/index.html#com-port-mapper">COM Port Mapper</a></h3>
         <p>
-          Utility for detecting and assigning serial COM ports to each
-          hardware device (gaussmeter, SQUID, motor controllers) before
-          starting a measurement session.
+          Identify serial devices before a session. The bench source adds an
+          offline 2G tray editor for SQUID and motor ports with duplicate checks.
         </p>
         <ul class="module-specs">
           <li><span class="spec-key">Detection</span>Auto-probes port list</li>
           <li><span class="spec-key">Devices</span>Gaussmeter, SQUID, XY/Z motors, and an MS2 bench test</li>
-          <li><span class="spec-key">Saves</span>JSON config read by all modules</li>
+          <li><span class="spec-key">Offline editor</span><code>--tray-ports</code> edits the RAPID XY profile</li>
         </ul>
         <div class="module-card-actions">
           <a href="apps/index.html#com-port-mapper" class="module-card-link">Open app page →</a>
@@ -1310,6 +1309,9 @@
         <p>
           In the integrated <code>rapid-main</code> app, Diagnostics → Vacuum offers manual MCC vacuum OFF with
           digital readback. The feature is awaiting PCI-DAS6030 bench verification.
+          The <a href="apps/index.html#rapid-v4-main-shell">supervised NRM tray workflow</a>
+          adds per-run pulse supply confirmation and dated approval for sensorless
+          vacuum. Testing so far uses simulated hardware.
         </p>
         <p>
           The integrated desktop pilot adds AF coil calibration and curve verification in Calibration Center.

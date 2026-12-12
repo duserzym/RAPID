@@ -314,7 +314,7 @@ The routine and property names below refer to the missing behavior in the status
 
 ### Remaining operator gaps after the backend work
 
-- The native queue supports serial-only, MCC-only and configured dual vacuum. Command/readback-only acceptance requires an explicit zero pressure threshold. Confirm the installed route, board, AUX bits 5 and 6, line polarity, pump versus building vacuum, and specimen grip.
+- The native queue supports serial-only, MCC-only and configured dual vacuum. At a positive pressure threshold, operation without telemetry requires [dated approval and verified pump and valve readbacks](queue-vacuum-binding.md). Confirm the installed route, board, AUX bits 5 and 6, line polarity, pump versus building vacuum, and specimen grip.
 - Native queues with AF treatments record cooler ON and OFF readback when `af_demag.cooler_enabled` is enabled. INI import leaves it disabled. Confirm AUX bit 2, cooler interlocks and physical safe-off. Invalid-sensor acknowledgement/resume and ADwin undershoot retries remain open.
 - The explicit SQUID actions and one-second VRM ReadDelay are available. Confirm when it is safe to initialize with respect to the holder, firmware responses, and actual VRM cadence. Automatic queue initialization remains open.
 - Generic DAQ writes, waveform operator controls, MCC triggers, active native command edits, and guard-compatible motor back-off/re-square remain open. Confirm the relevant board and motor wiring and stationary-pose requirements.
