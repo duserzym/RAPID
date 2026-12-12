@@ -161,11 +161,11 @@ class ControlTabTests(DiagnosticFixture, unittest.TestCase):
         window.show_control_tab("sine")
         window._save_layout()
         saved = json.loads(self.config_path.read_text(encoding="utf-8"))
-        self.assertEqual(saved["layout"]["controls_tab"], "sine")
+        self.assertEqual(saved["layout"]["tabs"]["controls"], "sine")
         reopened = self.make_window()
         self.assertIs(reopened._control_stack.currentWidget(), reopened._control_pages["sine"])
 
-        saved["layout"]["controls_tab"] = "removed"
+        saved["layout"]["tabs"]["controls"] = "removed"
         self.config_path.write_text(json.dumps(saved), encoding="utf-8")
         fallback = self.make_window()
         self.assertEqual(fallback._control_nav.currentRow(), 0)

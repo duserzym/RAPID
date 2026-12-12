@@ -238,7 +238,8 @@ class AdwinCardLayoutTests(unittest.TestCase):
                         dict(state, slots={"left": ["plot", "plot"], "right": ["console"]}),
                         dict(state, splits=dict(state["splits"], left=-1)),
                         dict(state, geometry=[0, 0, 99999999999999, 0]),
-                        dict(state, collapsed={"plot": 1}), dict(state, diagnostics_tab=50)):
+                        dict(state, collapsed={"plot": 1}),
+                        dict(state, tabs=dict(state["tabs"], diagnostics=50))):
             with self.subTest(record=invalid):
                 payload = {"layout": invalid, "dock_state": "obsolete", "controls_tab": "sine"}
                 self.config_path.write_text(json.dumps(payload), encoding="utf-8")
