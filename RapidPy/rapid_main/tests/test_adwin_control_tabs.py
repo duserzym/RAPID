@@ -22,7 +22,7 @@ EXPECTED_TABS = {
     "board": ("Board Configuration",
               ["_spin_board", "_edit_btl", "_btn_browse_btl", "_chk_force_reboot", "_btn_boot",
                "_btn_selftest", "_lbl_boot_status", "_btn_board_retry"]),
-    "relays": ("Relay Test (Digital Outputs)", ["_wiring_banner", "_btn_read_dig"]),
+    "relays": ("Relay Test (Digital Outputs)", ["_btn_read_dig"]),
     "dac_adc": ("Direct DAC / ADC",
                 ["_combo_drive_mode", "_spin_drive_limit", "_spin_dac_direct", "_spin_dac_v",
                  "_btn_write_dac", "_spin_adc_direct", "_btn_read_adc"]),
@@ -31,10 +31,6 @@ EXPECTED_TABS = {
               "_btn_run_sig", "_lbl_sig_status"]),
     "device_scan": ("Device # Diagnostics", ["_btn_diag_scan", "_btn_diag_apply", "_tbl_diag"]),
 }
-
-# Height the left panel gets in a 1280x800 tester window (measured 636 px).
-LEFT_PANEL_HEIGHT_AT_1280x800 = 620
-
 
 class ControlTabTests(DiagnosticFixture, unittest.TestCase):
     def setUp(self):
@@ -74,7 +70,8 @@ class ControlTabTests(DiagnosticFixture, unittest.TestCase):
         self.assertEqual(keys, list(EXPECTED_TABS))
         self.assertEqual(window._control_nav.count(), len(keys))
         self.assertEqual(window._control_stack.count(), len(keys))
-        self.assertIs(window._controls_scroll.findChild(QtWidgets.QListWidget, "sideTabs"), window._control_nav)
+        panel = window._workspace.cards["controls"].body
+        self.assertIs(panel.findChild(QtWidgets.QListWidget, "sideTabs"), window._control_nav)
         for row, key in enumerate(keys):
             with self.subTest(tab=key):
                 title, controls = EXPECTED_TABS[key]
@@ -93,7 +90,7 @@ class ControlTabTests(DiagnosticFixture, unittest.TestCase):
         setup = self.wiring_setup_button(window)
         self.assertTrue(relays.isAncestorOf(setup))
         self.assertIn(setup, window._booted_widgets)
-        self.assertFalse(window._controls_scroll.isAncestorOf(window._btn_open_results))
+        self.assertFalse(panel.isAncestorOf(window._btn_open_results))
 
     def wiring_setup_button(self, window):
         buttons = [b for b in window._control_pages["relays"].findChildren(QtWidgets.QPushButton)
@@ -114,8 +111,8 @@ class ControlTabTests(DiagnosticFixture, unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         window = self.make_window()
-        panel = window._controls_scroll
-        for button in (window._btn_stop_sig, window._btn_recover_outputs):
+        panel = window._workspace.cards["controls"].body
+        for button in (window._btn_stop_sig, window._btn_recover_outputs, window._btn_wiring_setup_warning):
             self.assertFalse(panel.isAncestorOf(button))
 
         for key, *_ in window.CONTROL_TABS:
@@ -147,10 +144,12 @@ class ControlTabTests(DiagnosticFixture, unittest.TestCase):
         window = self.make_window(booted=False)
         for widget in window._booted_widgets:
             self.assertFalse(widget.isEnabled())
+        self.assertFalse(window._btn_wiring_setup_warning.isEnabled())
         window._booted = True
         window._update_hw_enabled()
         for widget in window._booted_widgets:
             self.assertTrue(widget.isEnabled())
+        self.assertTrue(window._btn_wiring_setup_warning.isEnabled())
         self.assertEqual(len(window._booted_widgets), 15)  # same set as before the side tabs
         window._ctrl = None
         window._update_hw_enabled()
@@ -160,48 +159,33 @@ class ControlTabTests(DiagnosticFixture, unittest.TestCase):
     def test_selected_tab_is_saved_and_restored(self):
         window = self.make_window()
         window.show_control_tab("sine")
-        window._sync_cfg()
-        comms._save_config(window._cfg)
-        self.assertEqual(json.loads(self.config_path.read_text(encoding="utf-8"))["controls_tab"], "sine")
+        window._save_layout()
+        saved = json.loads(self.config_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["layout"]["controls_tab"], "sine")
         reopened = self.make_window()
         self.assertIs(reopened._control_stack.currentWidget(), reopened._control_pages["sine"])
 
-        self.config_path.write_text(json.dumps({"controls_tab": "removed"}), encoding="utf-8")
+        saved["layout"]["controls_tab"] = "removed"
+        self.config_path.write_text(json.dumps(saved), encoding="utf-8")
         fallback = self.make_window()
         self.assertEqual(fallback._control_nav.currentRow(), 0)
 
-    def test_each_tab_fits_without_vertical_scrolling(self):
+    def test_each_tab_has_its_own_scrollable_page(self):
         window = self.make_window()
-        panel = window._controls_scroll
-        min_width = panel.minimumSizeHint().width()
-        # The splitter gives the left side its whole minimum as long as it is at most half the
-        # space, so a panel this narrow is never squeezed in windows down to the compact breakpoint.
-        self.assertLessEqual(min_width, 540)
-        host = QtWidgets.QWidget()
-        host.setAttribute(QtCore.Qt.WidgetAttribute.WA_DontShowOnScreen, True)
-        self.addCleanup(host.deleteLater)
-        panel.setParent(host)
-        panel.setGeometry(0, 0, min_width, LEFT_PANEL_HEIGHT_AT_1280x800)
-        host.resize(min_width, LEFT_PANEL_HEIGHT_AT_1280x800)
-        host.show()
-        panel.show()
+        window.show()
+        self.addCleanup(window.hide)
+        self.app.processEvents()
         for key, *_ in window.CONTROL_TABS:
             with self.subTest(tab=key):
                 window.show_control_tab(key)
                 self.app.processEvents()
                 page = window._control_pages[key]
                 self.assertTrue(page.isVisible())
-                self.assertGreaterEqual(page.viewport().width(), page.widget().minimumSizeHint().width())
-                self.assertEqual(page.verticalScrollBar().maximum(), 0)
-        # No confirmed wiring in this station folder: the Relays tab shows the firing-blocked
-        # banner and the setup button without scrolling.
-        window.show_control_tab("relays")
-        self.app.processEvents()
-        page = window._control_pages["relays"]
-        for widget in (window._wiring_banner, self.wiring_setup_button(window)):
-            self.assertTrue(widget.isVisible())
-            self.assertTrue(page.viewport().rect().contains(
-                widget.mapTo(page.viewport(), widget.rect().bottomRight())))
+                control = getattr(window, EXPECTED_TABS[key][1][-1])
+                if key != "board":  # The Board retry button starts hidden.
+                    page.ensureWidgetVisible(control)
+                    self.assertTrue(page.viewport().rect().contains(
+                        control.mapTo(page.viewport(), control.rect().center())))
 
 
 if __name__ == "__main__":
